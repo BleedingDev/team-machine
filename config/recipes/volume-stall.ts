@@ -112,7 +112,7 @@ function consentExpiries(text: string): Map<number, number> | undefined {
   return complete ? byPid : undefined
 }
 
-export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume[]) => void) => {
+export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume[]) => void, lost?: (mount: string) => void) => {
   const report = join(ctx.stateDir, 'stalled-volumes.json')
   const temp = `${report}.${process.pid}.tmp`
   const reports = Bun.file(report)
@@ -232,6 +232,17 @@ export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume
     const needsMounts = [...targets.values()].some(Boolean)
     const mounts = needsMounts ? await mountedPaths(ctx.platform) : []
     if (needsMounts && !mounts.length) throw new Error('empty mount snapshot')
+    if (darwin && lost) {
+      // only a mount-table transition proves a loss. a slow probe or a missing subdirectory does not.
+      const previous = state.get<string[]>('mounted-external') ?? []
+      const present = required.filter(path => path.startsWith('/Volumes/') && mounts.includes(path))
+      for (const path of previous) {
+        if (required.includes(path) && !present.includes(path)) lost(path)
+      }
+      if (previous.length !== present.length || present.some(path => !previous.includes(path))) {
+        state.put('mounted-external', present)
+      }
+    }
     control ??= startProbe(tmpdir(), undefined, [])
     const samples = Array.from(targets, ([path, required]) => {
       const probe = probes.get(path) ?? startProbe(path, required, mounts)

@@ -1,11 +1,9 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { commandBodyMaxBytes, commandBodyReference, createCloudCommandBodies } from '../../../features/tm/cloud/commandBodies'
 import { encryptCloudCommand, encryptCloudCommandResult } from '../../../features/tm/encryption/commandEnvelope'
 import { parseCloudCommandEnvelope } from '../../../features/tm/cloud/controlProtocol'
 import { startIsolatedEdge } from './isolated-edge'
+import { sqliteTestDir } from './sqlite-test-dir'
 
 const networkID = `rollout-${crypto.randomUUID()}`
 const deviceID = 'phone-1'
@@ -32,7 +30,8 @@ function push(value: unknown, id: number, name = 'cloud_command.enqueue', writer
 }
 
 test('prepare Worker preserves old daemons; activation migrates accepted commands and results without losing identity', async () => {
-  const stateDirectory = await mkdtemp(join(tmpdir(), 'tm-command-rollout-'))
+  using state = sqliteTestDir()
+  const stateDirectory = state.path
   const adminKey = `admin-${crypto.randomUUID()}-${crypto.randomUUID()}`
   let edge = await startIsolatedEdge({ networkID, devices, adminKey, stateDirectory, commandStorageFormat: 'inline' })
   const send = async (value: unknown, id: number, name?: string, token = deviceToken, expectedError?: string) => {
@@ -116,7 +115,6 @@ test('prepare Worker preserves old daemons; activation migrates accepted command
     expect(await edge.adminSQL('SELECT * FROM cloud_command WHERE command_id = ?', [old.command_id])).toEqual([after[1]!])
   } finally {
     await edge.stop()
-    await rm(stateDirectory, { recursive: true, force: true })
   }
 }, 30000)
 

@@ -1097,7 +1097,7 @@ fn ensure_dir(path: &Path) -> Result<()> {
 /// from the canonicalized binary path (`.deploy/tm` → repo root). compile-time `CARGO_MANIFEST_DIR` goes
 /// stale when the release is cut from a throwaway worktree.
 pub fn repo_dir(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = running_binary().ok()?.canonicalize().ok()?;
     repo_dir_from(&exe, name)
 }
 
@@ -1159,7 +1159,7 @@ pub fn mac_app_for_binary(executable: &Path) -> Option<&Path> {
 /// must exec. inside a checkout it is always `<checkout>/.deploy/tm`, never `current_exe()`, which could be
 /// cargo's output that the next build overwrites. a binary outside any checkout names itself.
 pub fn installed_binary() -> Result<PathBuf> {
-    let exe = std::env::current_exe()
+    let exe = running_binary()
         .context("failed to resolve the current Team Machine binary")?
         .canonicalize()
         .context("failed to canonicalize the current Team Machine binary")?;

@@ -597,7 +597,7 @@ fn measure_scoped(
     scoped_phase("measurement lock")?;
     let state = crate::paths::state_dir()?;
     let lock = MaintenanceLock::lock(
-        &state.join("disk-measure.lock"),
+        &state.join(MEASURE_LOCK),
         libc::LOCK_EX | if wait { 0 } else { libc::LOCK_NB },
     )?;
     let reason = if lock.is_none() {
@@ -981,8 +981,15 @@ fn yield_while_scanning(should_yield: fn() -> bool) {
     });
 }
 
-// a whole-host reservation needs the background scan to yield before it can start.
+/// inventory generations and scoped measurements share it, so one walk at a time loads a volume.
+const MEASURE_LOCK: &str = "disk-measure.lock";
+
+// a whole-host reservation needs the background scan to yield before it can start, and a volume
+// maintenance hold (a required mount vanished) stops automatic walks until someone verifies it.
 fn inventory_should_yield() -> bool {
+    if crate::paths::state_dir().is_ok_and(|state| state.join("maintenance-volume.hold").exists()) {
+        return true;
+    }
     crate::windows::recover_quiet_pause();
     crate::windows::snapshot().is_ok_and(|state| {
         state.has_quiet()
@@ -1118,9 +1125,9 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         return Ok(());
     }
     let state = crate::paths::state_dir()?;
-    let Some(_lock) = MaintenanceLock::try_acquire(&state.join("disk-report.lock"))? else {
+    let Some(_lock) = MaintenanceLock::try_acquire(&state.join(MEASURE_LOCK))? else {
         if force {
-            bail!("disk inventory already running; no new refresh was performed");
+            bail!("disk inventory or measurement already running; no new refresh was performed");
         }
         return Ok(());
     };

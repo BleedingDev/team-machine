@@ -131,11 +131,10 @@ pub(crate) fn check_runtime_for_build(executable: &Path, git_sha: &str) -> Resul
 }
 
 pub fn check_runtime() -> Result<()> {
-    let executable = std::env::current_exe()
-        .context("resolve current Team Machine executable")?
-        .canonicalize()
-        .context("canonicalize current Team Machine executable")?;
-    check_runtime_for_build(&executable, &crate::build_info::current().git_sha)
+    check_runtime_for_build(
+        &crate::paths::running_binary()?,
+        &crate::build_info::current().git_sha,
+    )
 }
 
 pub fn require_runtime_if_configured() -> Result<()> {
@@ -146,10 +145,7 @@ pub fn require_runtime_if_configured() -> Result<()> {
 }
 
 pub(crate) fn installed_runtime() -> Result<PathBuf> {
-    let executable = std::env::current_exe()
-        .context("resolve current Team Machine executable")?
-        .canonicalize()
-        .context("canonicalize current Team Machine executable")?;
+    let executable = crate::paths::running_binary()?;
     let runtime = selected_writer_runtime(&executable, &crate::build_info::current().git_sha)?;
     if !valid_writer_runtime(&runtime) {
         bail!(
@@ -820,11 +816,7 @@ pub fn start(foreground: bool, build_sha: &str) -> Result<i32> {
     crate::cloud_outbox::CloudWriterConfig::load_installed()?
         .context("cloud writer is not configured")?;
     crate::supervisor::clear_failure(&paths.state_dir, "cloud-writer")?;
-    let executable = std::env::current_exe()
-        .context("resolve current Team Machine executable")?
-        .canonicalize()
-        .context("canonicalize current Team Machine executable")?;
-    let runtime = selected_writer_runtime(&executable, build_sha)?;
+    let runtime = selected_writer_runtime(&crate::paths::running_binary()?, build_sha)?;
     if !valid_writer_runtime(&runtime) {
         bail!(
             "cloud writer runtime not installed at {}",
@@ -1383,7 +1375,7 @@ fn reap_supervisor(
 }
 
 fn spawn_detached(paths: &WriterPaths, runtime: &Path) -> Result<()> {
-    let executable = std::env::current_exe()
+    let executable = crate::paths::running_binary()
         .context("resolve current Team Machine executable")?
         .canonicalize()
         .context("canonicalize current Team Machine executable")?;

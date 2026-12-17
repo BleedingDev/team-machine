@@ -1626,7 +1626,7 @@ async fn run_async(
         crate::search_index::SearchIndex::open_default().context("open persistent search index")?;
     // replace the prior build's supervisor before bootstrap or reconciliation can queue rows only this build understands; a failed replacement refuses startup.
     if !request.isolated && crate::commands::cloud_writer::RELEASE_RUNTIME.is_some() {
-        let executable = std::env::current_exe()?;
+        let executable = paths::running_binary()?;
         crate::commands::cloud_writer::prepare_installed_runtime(&executable, &executable)?;
     }
     crate::startup_progress::publish(Phase::Starting, Some("preparing cloud writer".into()));

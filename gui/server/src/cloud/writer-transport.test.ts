@@ -1,6 +1,4 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Zero } from 'limesync/zero'
@@ -11,6 +9,7 @@ import { queries } from 'limesync:app/server'
 import { teamMachineZeroSchema } from '../../../features/tm/zeroSchema'
 import { CLOUD_WRITER_ROLE, createCloudMutators } from './mutators'
 import { startIsolatedEdge } from './isolated-edge'
+import { sqliteTestDir } from './sqlite-test-dir'
 import { createTeamMachineCloudManifest } from './schema'
 import { createSQLiteKVStoreProvider } from './sqlite-kv'
 import type { CloudRowBatch } from './batch'
@@ -26,7 +25,7 @@ test('Zero sends cloud.applyBatch through the encrypted transport boundary', asy
     },
   })
   let pushed = ''
-  const storeRoot = await mkdtemp(join(tmpdir(), 'team-machine-cloud-zero-transport-'))
+  using store = sqliteTestDir()
   const transport = installHttpPullTransport({
     origin,
     payloadCodec: codec,
@@ -68,7 +67,7 @@ test('Zero sends cloud.applyBatch through the encrypted transport boundary', asy
       sourceID: 'machine-clear',
       networkID: 'network-1',
     },
-    kvStore: createSQLiteKVStoreProvider(storeRoot),
+    kvStore: createSQLiteKVStoreProvider(store.path),
     storageKey: 'team-machine-cloud-writer-boundary-test',
   })
   const batch: CloudRowBatch = {
@@ -114,7 +113,6 @@ test('Zero sends cloud.applyBatch through the encrypted transport boundary', asy
   } finally {
     await zero.close()
     transport.uninstall()
-    await rm(storeRoot, { recursive: true, force: true })
   }
 })
 
@@ -129,7 +127,9 @@ test('mutation recovery pulls omit rowsPatch across Zero and isolated edge', asy
     },
   })
   const recoveryToken = `machine-recovery-${crypto.randomUUID()}`
+  using scratch = sqliteTestDir()
   const edge = await startIsolatedEdge({
+    stateDirectory: scratch.path,
     networkID,
     devices: [
       {
@@ -142,7 +142,7 @@ test('mutation recovery pulls omit rowsPatch across Zero and isolated edge', asy
       },
     ],
   })
-  const storeRoot = await mkdtemp(join(tmpdir(), 'team-machine-cloud-recovery-'))
+  const storeRoot = join(scratch.path, 'writer')
   const pullRequests: Array<{ clientGroupID: string; includeRows: unknown }> = []
   const pullResponses: Array<{ clientGroupID: string; rowsPatch: unknown[]; lmidCount: number }> = []
   let failPushes = true
@@ -291,6 +291,5 @@ test('mutation recovery pulls omit rowsPatch across Zero and isolated edge', asy
     await zero2?.close().catch(() => {})
     transport.uninstall()
     await edge.stop()
-    await rm(storeRoot, { recursive: true, force: true })
   }
 }, 30_000)

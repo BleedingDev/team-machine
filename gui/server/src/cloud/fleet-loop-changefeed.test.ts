@@ -1,6 +1,4 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Zero } from 'limesync/zero'
@@ -17,6 +15,7 @@ import type { FleetLoopRow } from '../../../features/tm/zeroSchema'
 import { createFleetLoopRunner, refreshFleetLoopMutations } from './fleet-loop-runner'
 import { teamMachineZeroSchema } from '../../../features/tm/zeroSchema'
 import { startIsolatedEdge } from './isolated-edge'
+import { sqliteTestDir } from './sqlite-test-dir'
 import { CLOUD_WRITER_ROLE, createCloudMutators, type CloudWriterContext } from './mutators'
 import { createTeamMachineCloudManifest } from './schema'
 import { createSQLiteKVStoreProvider } from './sqlite-kv'
@@ -36,7 +35,9 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
       get: async (epoch) => (epoch === 1 ? contentKey : undefined),
     },
   })
+  using scratch = sqliteTestDir()
   const edge = await startIsolatedEdge({
+    stateDirectory: scratch.path,
     networkID,
     devices: [
       {
@@ -57,11 +58,6 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
       },
     ],
   })
-  const stores = await Promise.all(
-    [machineA, machineB].map((machine) =>
-      mkdtemp(join(tmpdir(), `team-machine-fleet-loop-${machine}-`)),
-    ),
-  )
   const transport = installHttpPullTransport({
     origin: edge.origin,
     payloadCodec: codec,
@@ -71,7 +67,7 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
     networkID,
     codecID: codec.compatibilityID,
   })
-  const writer = (machineID: string, token: string, store: string) =>
+  const writer = (machineID: string, token: string) =>
     new Zero({
       server: edge.origin,
       userID: machineID,
@@ -83,11 +79,11 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
         sourceID: machineID,
         networkID,
       } satisfies CloudWriterContext,
-      kvStore: createSQLiteKVStoreProvider(store),
+      kvStore: createSQLiteKVStoreProvider(join(scratch.path, machineID)),
       storageKey: `fleet-loop-${networkID}-${machineID}`,
     })
-  const writerA = writer(machineA, tokenA, stores[0])
-  const writerB = writer(machineB, tokenB, stores[1])
+  const writerA = writer(machineA, tokenA)
+  const writerB = writer(machineB, tokenB)
   const leaseA = encodeBase64URL(crypto.getRandomValues(new Uint8Array(32)))
   const leaseB = encodeBase64URL(crypto.getRandomValues(new Uint8Array(32)))
 
@@ -316,7 +312,6 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
     await Promise.all([writerA.close(), writerB.close()])
     transport.uninstall()
     await edge.stop()
-    await Promise.all(stores.map((store) => rm(store, { recursive: true, force: true })))
   }
 }, 15_000)
 

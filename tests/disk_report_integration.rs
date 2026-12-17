@@ -43,7 +43,7 @@ fn interrupted_inventory_exposes_progress_without_promoting_partial_sizes() {
     assert_eq!(value["rows"][0]["status"], "incomplete");
     assert!(value["rows"][0]["delta_bytes"].is_null());
     assert_eq!(fs::read(&path).unwrap(), encoded);
-    assert!(!state.join("disk-report.lock").exists());
+    assert!(!state.join("disk-measure.lock").exists());
 }
 
 #[test]
@@ -64,7 +64,8 @@ fn waited_refresh_advances_a_fresh_cache_and_reports_a_busy_producer() {
     fs::write(
         &cache,
         serde_json::to_vec(&serde_json::json!({
-            "generated_at_ms": generated, "volume_free_bytes": null, "rows": []
+            "generated_at_ms": generated, "attributed_storage": true,
+            "volume_free_bytes": null, "rows": []
         }))
         .unwrap(),
     )
@@ -92,7 +93,7 @@ fn waited_refresh_advances_a_fresh_cache_and_reports_a_busy_producer() {
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(state.join("disk-report.lock"))
+        .open(state.join("disk-measure.lock"))
         .unwrap();
     assert_eq!(
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
@@ -101,7 +102,8 @@ fn waited_refresh_advances_a_fresh_cache_and_reports_a_busy_producer() {
     let output = refresh();
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("disk inventory already running"),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("disk inventory or measurement already running"),
         "{output:?}"
     );
     assert_eq!(fs::read(&cache).unwrap(), after);

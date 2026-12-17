@@ -1,6 +1,4 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Zero } from 'limesync/zero'
@@ -11,6 +9,7 @@ import { queries } from 'limesync:app/server'
 import { teamMachineZeroSchema } from '../../../features/tm/zeroSchema'
 import { createFleetTaskTransport } from './fleet-task-transport'
 import { startIsolatedEdge } from './isolated-edge'
+import { sqliteTestDir } from './sqlite-test-dir'
 import { CLOUD_WRITER_ROLE, createCloudMutators, type CloudWriterContext } from './mutators'
 import { createTeamMachineCloudManifest } from './schema'
 import { createSQLiteKVStoreProvider } from './sqlite-kv'
@@ -30,7 +29,9 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
   const machines = ['machine-a', 'machine-b']
   const tokens = machines.map((machine) => `${machine}-${crypto.randomUUID()}-${crypto.randomUUID()}`)
   const operator = `operator-${crypto.randomUUID()}-${crypto.randomUUID()}`
+  using scratch = sqliteTestDir()
   const edge = await startIsolatedEdge({
+    stateDirectory: scratch.path,
     networkID,
     devices: [
       ...machines.map((machine, index) => ({
@@ -44,9 +45,6 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
       { token: operator, networkID, deviceID: 'operator', role: 'approver' },
     ],
   })
-  const stores = await Promise.all(
-    machines.map((machine) => mkdtemp(join(tmpdir(), `team-machine-fleet-task-${machine}-`))),
-  )
   const transport = installHttpPullTransport({
     origin: edge.origin,
     payloadCodec: codec,
@@ -60,7 +58,7 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
     schema: teamMachineZeroSchema,
     mutators,
     context: { role: CLOUD_WRITER_ROLE, sourceID: machine, networkID } satisfies CloudWriterContext,
-    kvStore: createSQLiteKVStoreProvider(stores[index]),
+    kvStore: createSQLiteKVStoreProvider(join(scratch.path, machine)),
     storageKey: `fleet-task-${networkID}-${machine}`,
     maxHeaderLength: CLOUD_WRITER_ZERO_MAX_HEADER_LENGTH,
   })
@@ -165,6 +163,5 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
     await Promise.all(writers.map((zero) => zero.close()))
     transport.uninstall()
     await edge.stop()
-    await Promise.all(stores.map((store) => rm(store, { recursive: true, force: true })))
   }
 }, 15_000)

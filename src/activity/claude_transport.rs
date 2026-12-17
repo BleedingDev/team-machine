@@ -1812,35 +1812,28 @@ mod tests {
             assert_eq!(invoke("PostToolUse", &path), "allow");
         }
         drop(tailer_guard);
+        bridge.cleanup();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        let completed_reads = loop {
-            let events = crate::events::read_all(&events_path).unwrap_or_default();
-            let completed = events
-                .iter()
-                .filter(|event| {
-                    matches!(
-                        event,
-                        Event::Activity {
-                            source,
-                            activity: Activity::ToolCall {
-                                tool,
-                                status: ToolStatus::Done,
-                                result: Some(crate::activity::ToolResult::Ok { .. }),
-                                ..
-                            },
-                            ..
-                        } if source == "claude_hook" && tool == "Read"
-                    )
-                })
-                .count();
-            if completed >= 2 || std::time::Instant::now() >= deadline {
-                break completed;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        assert_eq!(completed_reads, 2, "both hook results must be recorded");
         let events = crate::events::read_all(&events_path).unwrap();
+        let completed_reads = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    Event::Activity {
+                        source,
+                        activity: Activity::ToolCall {
+                            tool,
+                            status: ToolStatus::Done,
+                            result: Some(crate::activity::ToolResult::Ok { .. }),
+                            ..
+                        },
+                        ..
+                    } if source == "claude_hook" && tool == "Read"
+                )
+            })
+            .count();
+        assert_eq!(completed_reads, 2, "both hook results must be recorded");
         let assistant_texts = events
             .iter()
             .filter_map(|event| match event {
@@ -1855,7 +1848,6 @@ mod tests {
         assert!(!assistant_texts.contains(&"prior resume context"));
         assert!(assistant_texts.contains(&"first native transcript result"));
         assert!(assistant_texts.contains(&"second native transcript result"));
-        bridge.cleanup();
     }
 
     #[test]

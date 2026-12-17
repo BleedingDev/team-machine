@@ -1,7 +1,5 @@
 import { createCloudCommandBodies, withCloudCommandBodies } from '../../../features/tm/cloud/commandBodies'
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { type Transaction, Zero } from 'limesync/zero'
@@ -44,6 +42,7 @@ import {
 } from './mutators'
 import { createTeamMachineCloudManifest } from './schema'
 import { startIsolatedEdge } from './isolated-edge'
+import { sqliteTestDir } from './sqlite-test-dir'
 import {
   refreshCloudViewAfterServerMutation,
   requireCloudMutationSuccess,
@@ -80,7 +79,9 @@ test('Zero wake delivers an addressed encrypted command and its acknowledgement'
       get: async (epoch) => (epoch === 1 ? contentKey : undefined),
     },
   })
+  using scratch = sqliteTestDir()
   const edge = await startIsolatedEdge({
+    stateDirectory: scratch.path,
     networkID,
     devices: [
       {
@@ -95,11 +96,6 @@ test('Zero wake delivers an addressed encrypted command and its acknowledgement'
       { token: intruderToken, networkID, deviceID: intruderID, role: 'device' },
     ],
   })
-  const stores = await Promise.all(
-    ['writer', 'device', 'intruder'].map((name) =>
-      mkdtemp(join(tmpdir(), `team-machine-zero-command-${name}-`))
-    )
-  )
   const deviceBodies = createCloudCommandBodies({ origin: edge.origin, authorization: () => ({ auth: deviceToken }) })
   const writerBodies = createCloudCommandBodies({ origin: edge.origin, authorization: () => ({ auth: writerToken }) })
   let loseWriterCommandPull = false
@@ -157,7 +153,7 @@ test('Zero wake delivers an addressed encrypted command and its acknowledgement'
       sourceID: machineID,
       networkID,
     } satisfies CloudWriterContext,
-    kvStore: createSQLiteKVStoreProvider(stores[0]),
+    kvStore: createSQLiteKVStoreProvider(join(scratch.path, 'writer')),
     storageKey: `writer-${networkID}`,
   })
   const device = new Zero({
@@ -166,7 +162,7 @@ test('Zero wake delivers an addressed encrypted command and its acknowledgement'
     auth: deviceToken,
     schema: teamMachineZeroSchema,
     mutators: deviceMutators,
-    kvStore: createSQLiteKVStoreProvider(stores[1]),
+    kvStore: createSQLiteKVStoreProvider(join(scratch.path, 'device')),
     storageKey: `device-${networkID}`,
   })
   const intruder = new Zero({
@@ -175,7 +171,7 @@ test('Zero wake delivers an addressed encrypted command and its acknowledgement'
     auth: intruderToken,
     schema: teamMachineZeroSchema,
     mutators: deviceMutators,
-    kvStore: createSQLiteKVStoreProvider(stores[2]),
+    kvStore: createSQLiteKVStoreProvider(join(scratch.path, 'intruder')),
     storageKey: `intruder-${networkID}`,
   })
   let subscription: ReturnType<typeof startCloudCommandSubscription> | undefined
@@ -486,7 +482,6 @@ test('Zero wake delivers an addressed encrypted command and its acknowledgement'
     await Promise.all([writer.close(), device.close(), intruder.close()])
     transport.uninstall()
     await edge.stop()
-    await Promise.all(stores.map((store) => rm(store, { recursive: true, force: true })))
   }
   // covers the earlier 5s waits plus the 15s lost-pull read budget above; the
   // test timeout must exceed that budget or the read can never finish in time.
