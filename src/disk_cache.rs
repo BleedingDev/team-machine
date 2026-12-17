@@ -18,7 +18,7 @@ const MAX_ROOTS: usize = 1024;
 const MAX_TEMP_ROOTS: usize = 128;
 const MAX_WORKTREE_ROOTS: usize = 64;
 const MAX_DYNAMIC_DERIVED: usize = 16;
-const MAX_VOLUME_ROOTS: usize = 32;
+const MAX_VOLUME_ROOTS: usize = 128;
 
 const EXPLICIT_SCAN_BUDGET: Duration = Duration::from_secs(30);
 const EXPLICIT_PREP_BUDGET: Duration = Duration::from_secs(5);
@@ -35,16 +35,15 @@ const GROWTH_TOP_N: usize = 10;
 /// own pause state at once: a file holding fewer roots than the plan evicts each root's progress
 /// before its next turn, and large roots restart from zero forever. older checkpoints do not date
 /// their accumulated bytes.
-const PROGRESS_VERSION: u32 = 4;
+const PROGRESS_VERSION: u32 = 5;
 const MAX_PROGRESS_PENDING: usize = 10_000;
-const MAX_PROGRESS_SEEN: usize = 10_000;
+/// a hard-linked file's share of its allocation accumulates in 1/2^16 bytes and rounds once,
+/// after the walk, so many small shares do not each lose their fraction.
+const SHARE_BITS: u32 = 16;
 const MAX_FRONTIER_BYTES: usize = 64 * 1024;
 // parked listings can fill the frontier by themselves; stage a bounded batch anyway so a wide
 // listing is not reopened once per remaining file.
 const MIN_STAGED_BATCH: usize = 128;
-/// hard-link inodes grow on visits, not staging, so their bound is the count
-/// cap at the widest inode/allocation pair (two u64s and JSON punctuation).
-const MAX_SEEN_BYTES: usize = MAX_PROGRESS_SEEN * 44;
 /// staging can cross its threshold by one directory-entry name and then
 /// park the listing's directory. each path uses at most six JSON bytes per
 /// input byte; the kernel directory-entry storage bounds the appended name.
@@ -56,16 +55,14 @@ const MAX_PARKED_PATH_BYTES: usize = 6 * libc::PATH_MAX as usize + 3;
 /// siblings can accumulate it up to the existing parked-listing count cap.
 const RELIST_FRONTIER_OVERHEAD_BYTES: usize = 80;
 const MAX_RELIST_GROWTH_BYTES: usize = MAX_PROGRESS_PENDING * RELIST_FRONTIER_OVERHEAD_BYTES;
-const MAX_ROOT_FIELDS_BYTES: usize = b"{\"started_at_ms\":18446744073709551615,\"path\":\"\",\"root_dev\":18446744073709551615,\"root_ino\":18446744073709551615,\"bytes\":18446744073709551615,\"pending\":[],\"relist\":[],\"seen\":[],\"updated_at_ms\":18446744073709551615},".len();
-const PROGRESS_RESERVE_BYTES: usize =
-    b"{\"version\":4294967295,\"roots\":[],\"allocations\":{}}".len();
+const MAX_ROOT_FIELDS_BYTES: usize = b"{\"started_at_ms\":18446744073709551615,\"path\":\"\",\"root_dev\":18446744073709551615,\"root_ino\":18446744073709551615,\"bytes\":18446744073709551615,\"pending\":[],\"relist\":[],\"shared\":18446744073709551615,\"updated_at_ms\":18446744073709551615},".len();
+const PROGRESS_RESERVE_BYTES: usize = b"{\"version\":4294967295,\"roots\":[]}".len();
 /// the staged threshold, its reserved batch and parked directory, all listing
-/// conversions, widest hardlink inodes, and the independent root path.
+/// conversions, and the independent root path.
 const MAX_ROOT_PROGRESS_BYTES: usize = MAX_FRONTIER_BYTES
     + MIN_STAGED_BATCH * MAX_STAGED_PATH_BYTES
     + MAX_PARKED_PATH_BYTES
     + MAX_RELIST_GROWTH_BYTES
-    + MAX_SEEN_BYTES
     + MAX_ROOT_FIELDS_BYTES
     + 6 * libc::PATH_MAX as usize;
 // a walk sliced across passes can run for days on a large host (beast2), so only a checkpoint
@@ -227,18 +224,22 @@ pub fn run(command: DiskCommand) -> Result<i32> {
                         .map(crate::session_resources::format_size_bytes)
                         .unwrap_or_else(|| "unknown".into())
                 );
+                let size = |bytes: Option<u64>| {
+                    bytes
+                        .map(crate::session_resources::format_size_bytes)
+                        .unwrap_or_else(|| "unknown".into())
+                };
                 for volume in &report.volumes {
                     println!(
-                        "volume free: {} (live) {}",
-                        volume
-                            .free_bytes
-                            .map(crate::session_resources::format_size_bytes)
-                            .unwrap_or_else(|| "unknown".into()),
-                        volume.path.display()
+                        "volume free: {} (live) {}; attributed storage {} in complete top-level directories of {} used",
+                        size(volume.free_bytes),
+                        volume.path.display(),
+                        size(volume.accounted_bytes),
+                        size(volume.used_bytes),
                     );
                 }
                 println!(
-                    "accounted: {} in complete disjoint roots; volume used: {} (live); unaccounted: {}",
+                    "attributed storage: {} in complete disjoint roots; volume used: {} (live); unaccounted: {}",
                     report
                         .accounted_bytes
                         .map(crate::session_resources::format_size_bytes)
@@ -303,7 +304,7 @@ pub fn run(command: DiskCommand) -> Result<i32> {
                 }
                 print_growth(&report);
                 println!(
-                    "scanned bytes are partial inventory, never complete sizes; owner_live is sampled at cache generation; allocated bytes do not promise reclaimed space; refresh: tm machine disk refresh"
+                    "scanned bytes are partial inventory, never complete sizes; owner_live is sampled at cache generation; sizes are attributed storage (a hard-linked file's allocation splits across its links), not recoverable bytes; refresh: tm machine disk refresh"
                 );
             }
         }
@@ -652,7 +653,6 @@ fn measure_scoped(
             let saved = DiskProgress {
                 version: PROGRESS_VERSION,
                 roots: vec![paused],
-                allocations: HashMap::new(),
                 generation_started_at_ms: None,
             };
             crate::paths::atomic_write_private(&progress_path, &serde_json::to_vec(&saved)?)?;
@@ -752,6 +752,8 @@ pub struct DiskRow {
     /// first; zero means never visited.
     #[serde(default)]
     pub visited_at_ms: u64,
+    /// attributed storage: allocated blocks, with each hard-linked file's allocation split evenly
+    /// across its links. not the space removing the root would recover.
     pub bytes: Option<u64>,
     /// allocated blocks counted so far in an interrupted scan, at
     /// `visited_at_ms`. informational only: never a complete size or a
@@ -779,9 +781,6 @@ pub struct DiskRow {
     /// current minus previous in bytes. negative when the root shrank.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta_bytes: Option<i64>,
-    /// producer-only allocation proof; cached separately from the small report.
-    #[serde(skip)]
-    allocation: Option<RootAllocation>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -793,10 +792,14 @@ pub struct DiskReport {
     /// disjoint roots for accounting; detailed cache rows can overlap them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounting_roots: Vec<PathBuf>,
-    /// unique allocated bytes across complete partitions, computed by the producer.
-    /// absent when a complete observation lacks its matching inode proof.
+    /// attributed storage summed over the complete disjoint roots. hard links split their
+    /// allocation, so roots sharing a file add up to it once.
     #[serde(default)]
     pub accounted_bytes: Option<u64>,
+    /// rows hold attributed storage. reports without it counted the first link of each file
+    /// in full and are not carried into a new generation.
+    #[serde(default)]
+    pub attributed_storage: bool,
     /// live used blocks on HOME's volume, not the sum of overlapping rows.
     #[serde(default)]
     pub volume_used_bytes: Option<u64>,
@@ -818,6 +821,13 @@ pub struct VolumeFree {
     /// mount point of the volume.
     pub path: PathBuf,
     pub free_bytes: Option<u64>,
+    /// live used blocks, refreshed on reads like `free_bytes`.
+    #[serde(default)]
+    pub used_bytes: Option<u64>,
+    /// attributed storage of the volume's complete top-level directories (a managed worktree
+    /// root there counts through its measured parts), from the producer's generation.
+    #[serde(default)]
+    pub accounted_bytes: Option<u64>,
 }
 
 fn cache_path() -> Result<PathBuf> {
@@ -836,6 +846,7 @@ pub fn read() -> Result<DiskReport> {
         std::env::var_os("HOME").and_then(|home| used_bytes_at(Path::new(&home)));
     for volume in &mut report.volumes {
         volume.free_bytes = crate::machine::disk_free_bytes_at(&volume.path);
+        volume.used_bytes = used_bytes_at(&volume.path);
     }
     Ok(report)
 }
@@ -853,73 +864,12 @@ fn used_bytes_at(path: &Path) -> Option<u64> {
         .checked_mul(u64::from(stat.f_frsize))
 }
 
-/// a sized root counts only with its matching inode proof. `strict` (an aggregate's children)
-/// refuses the sum when any proof is missing; the machine total leaves such a root out.
-fn accounted_bytes(
-    rows: &[DiskRow],
-    roots: &[PathBuf],
-    allocations: &HashMap<PathBuf, RootAllocation>,
-    strict: bool,
-) -> Option<u64> {
-    let mut total = 0u64;
-    let mut shared: HashMap<(u64, u64), u64> = HashMap::new();
-    for row in rows
-        .iter()
-        .filter(|row| row.bytes.is_some() && roots.contains(&row.path))
-    {
-        let proved = allocations
-            .get(&row.path)
-            .filter(|proof| proof.matches(row))
-            .and_then(|allocation| {
-                let linked = allocation
-                    .files
-                    .iter()
-                    .try_fold(0u64, |sum, (_, bytes)| sum.checked_add(*bytes))?;
-                Some((allocation, row.bytes?.checked_sub(linked)?))
-            });
-        let Some((allocation, own)) = proved else {
-            if strict {
-                return None;
-            }
-            continue;
-        };
-        total = total.checked_add(own)?;
-        for (inode, bytes) in &allocation.files {
-            shared
-                .entry((allocation.device, *inode))
-                .and_modify(|known| *known = (*known).max(*bytes))
-                .or_insert(*bytes);
-        }
-    }
-    shared
-        .values()
-        .try_fold(total, |sum, bytes| sum.checked_add(*bytes))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RootAllocation {
-    observed_at_ms: u64,
-    device: u64,
-    files: Vec<(u64, u64)>,
-}
-
-impl RootAllocation {
-    /// the proof belongs to the row's size: a complete one, or the last complete size a root
-    /// keeps while a rescan runs, which counts until the rescan replaces it.
-    fn matches(&self, row: &DiskRow) -> bool {
-        self.observed_at_ms == row.observed_at_ms && self.fits()
-    }
-
-    fn fits(&self) -> bool {
-        self.files.len() <= MAX_PROGRESS_SEEN
-            && self
-                .files
-                .iter()
-                .map(|(inode, _)| *inode)
-                .collect::<HashSet<_>>()
-                .len()
-                == self.files.len()
-    }
+/// sizes are attributed storage, so disjoint roots add up without counting a hard link twice.
+fn accounted_bytes(rows: &[DiskRow], roots: &[PathBuf]) -> Option<u64> {
+    rows.iter()
+        .filter(|row| roots.contains(&row.path))
+        .filter_map(|row| row.bytes)
+        .try_fold(0u64, |sum, bytes| sum.checked_add(bytes))
 }
 
 fn read_cached_report<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -1180,14 +1130,15 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         return Ok(());
     }
     let previous = match read() {
-        Ok(report) => report,
+        Ok(report) if report.attributed_storage => report,
+        Ok(_) => DiskReport::default(),
         Err(error) => {
             tracing::warn!(%error, "previous disk cache unreadable: growth unknown");
             DiskReport::default()
         }
     };
     let previous_generated_at_ms = previous.generated_at_ms;
-    let mut prior: HashMap<PathBuf, DiskRow> = previous
+    let prior: HashMap<PathBuf, DiskRow> = previous
         .rows
         .iter()
         .map(|row| (row.path.clone(), row.clone()))
@@ -1245,11 +1196,15 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
     // admitted. the owner is the session whose worktree_id exactly matches; roots without a proven
     // owner are measured with ownership unknown.
     let mut trees_truncated = false;
+    // the managed root's disjoint parts; a volume holding it at its top level counts these instead.
+    let mut managed_parts = Vec::new();
     if let Some(managed) = managed_root {
         let machine = crate::machine::this_machine_id();
         let projects = crate::projects::configured_projects(machine.as_deref());
         let inventory = worktree_inventory_for_refresh(&managed, &projects, preparation_budget);
+        managed_parts.extend([managed.join(".trash"), managed.join(".archive")]);
         for root in inventory.roots {
+            managed_parts.push(root.clone());
             plan.push((root, None, PER_LARGE_ROOT_ENTRIES, large_root_budget));
         }
         root_owners.extend(inventory.owners);
@@ -1382,9 +1337,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
     });
     let global_deadline = Instant::now() + scan_budget;
     let old = read_progress_at(&progress_path()?);
-    let mut allocations = old.allocations;
     let generation_start = old.generation_started_at_ms;
-    drop_unproved_sizes(&mut prior, &allocations, &accounting_roots);
     let old_progress: HashMap<PathBuf, RootProgress> = old
         .roots
         .into_iter()
@@ -1404,20 +1357,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
     // into the next. waiting for no root to be paused never closed on a busy machine.
     let generation_floor = generation_start.unwrap_or(now_ms);
     let refresh_pending = rows.iter().any(|row| row.visited_at_ms < generation_floor);
-    for row in &rows {
-        if accounting_roots.contains(&row.path)
-            && let Some(proof) = &row.allocation
-        {
-            allocations.insert(row.path.clone(), proof.clone());
-        }
-    }
-    allocations.retain(|path, proof| {
-        accounting_roots.contains(path)
-            && rows
-                .iter()
-                .any(|row| &row.path == path && row.bytes.is_some() && proof.matches(row))
-    });
-    let accounted_bytes = accounted_bytes(&rows, &accounting_roots, &allocations, false);
+    let accounted_bytes = accounted_bytes(&rows, &accounting_roots);
     for (root, children) in aggregates {
         let mut aggregate = blank_row(&root);
         let Some(root_metadata) = root_metadata(&root, &mut aggregate) else {
@@ -1442,7 +1382,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         if child_rows.len() == children.len()
             && child_rows.iter().all(|row| row.status == "complete")
         {
-            aggregate.bytes = self::accounted_bytes(&rows, &children, &allocations, true)
+            aggregate.bytes = self::accounted_bytes(&rows, &children)
                 .and_then(|bytes| bytes.checked_add(own_bytes));
             aggregate.status = if aggregate.bytes.is_some() {
                 "complete"
@@ -1472,7 +1412,6 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         &serde_json::to_vec(&DiskProgress {
             version: PROGRESS_VERSION,
             roots: prune_progress(progress),
-            allocations,
             generation_started_at_ms: refresh_pending.then(|| generation_start.unwrap_or(now_ms)),
         })?,
     ) {
@@ -1487,7 +1426,6 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
             path,
             observed_at_ms: crate::events::now_ms(),
             visited_at_ms: 0,
-            allocation: None,
             partial_bytes: None,
             bytes: None,
             status: status.into(),
@@ -1525,7 +1463,6 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
                 path: tmp_root.clone(),
                 observed_at_ms: crate::events::now_ms(),
                 visited_at_ms: 0,
-                allocation: None,
                 partial_bytes: None,
                 bytes: Some(total),
                 status: "complete".into(),
@@ -1545,7 +1482,6 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
             path: tmp_root,
             observed_at_ms: crate::events::now_ms(),
             visited_at_ms: 0,
-            allocation: None,
             partial_bytes: None,
             bytes: None,
             status: status.into(),
@@ -1564,7 +1500,6 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
             path: managed,
             observed_at_ms: crate::events::now_ms(),
             visited_at_ms: 0,
-            allocation: None,
             partial_bytes: None,
             bytes: None,
             status: "truncated".into(),
@@ -1582,6 +1517,28 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
             .as_ref()
             .and_then(|owner| owner_liveness.get(owner).copied());
     }
+    let volumes: Vec<VolumeFree> = volumes
+        .into_iter()
+        .map(|path| {
+            let mut roots: Vec<PathBuf> = volume_roots
+                .iter()
+                .filter(|root| root.parent() == Some(path.as_path()))
+                .cloned()
+                .collect();
+            if managed
+                .as_ref()
+                .is_some_and(|root| root.parent() == Some(path.as_path()))
+            {
+                roots.extend(managed_parts.iter().cloned());
+            }
+            VolumeFree {
+                free_bytes: crate::machine::disk_free_bytes_at(&path),
+                used_bytes: used_bytes_at(&path),
+                accounted_bytes: self::accounted_bytes(&rows, &roots),
+                path,
+            }
+        })
+        .collect();
     let report = DiskReport {
         generated_at_ms: Some(crate::events::now_ms()),
         volume_free_bytes: crate::machine::disk_free_bytes_at(&home),
@@ -1589,15 +1546,10 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         previous_generated_at_ms,
         accounting_roots,
         accounted_bytes,
+        attributed_storage: true,
         volume_used_bytes: used_bytes_at(&home),
         refresh_pending,
-        volumes: volumes
-            .into_iter()
-            .map(|path| VolumeFree {
-                free_bytes: crate::machine::disk_free_bytes_at(&path),
-                path,
-            })
-            .collect(),
+        volumes,
     };
     crate::paths::atomic_write_private(&cache_path()?, &serde_json::to_vec(&report)?)?;
     // the successor waits without the lock and rechecks the latest generation under lock before
@@ -1815,8 +1767,9 @@ fn drop_stalled_volume_roots(
     });
 }
 
-/// plain top-level directories of a non-root volume from one shallow
-/// listing. hidden system directories and symlinks stay out.
+/// top-level directories of a non-root volume from one shallow listing. hidden directories count
+/// when this user owns them (`.scratch`, caches, worktree installs, the volume trash); the
+/// system's own (Spotlight, fseventsd) belong to root. symlinks stay out.
 fn volume_top_level_dirs(mount: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if mount.parent().is_none() {
@@ -1825,11 +1778,14 @@ fn volume_top_level_dirs(mount: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(mount) else {
         return dirs;
     };
+    let uid = unsafe { libc::geteuid() };
     for entry in entries.take(256).flatten() {
-        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+        let Ok(metadata) = entry.metadata() else {
             continue;
-        }
-        if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+        };
+        if metadata.is_dir()
+            && (metadata.uid() == uid || !entry.file_name().as_encoded_bytes().starts_with(b"."))
+        {
             dirs.push(entry.path());
         }
     }
@@ -2111,13 +2067,11 @@ impl ScanBudget {
     }
 }
 
-/// the live state of one bounded traversal. `seen` holds only non-directory
-/// files with more than one link: every other inode is reachable exactly once
-/// because symlinks are never followed, directories cannot be hard linked,
-/// and readdir never emits dot entries, so remembering them would only cost
-/// memory. bind mounts could alias a single-link file under two paths, but
-/// the fleet runs macos, which has none; the single-link fast path keeps the
-/// persisted resume state small enough to be bounded.
+/// the live state of one bounded traversal. symlinks are never followed, directories cannot be
+/// hard linked and readdir never emits dot entries, so each link is reached once. a file with
+/// several links adds its allocation divided by its link count (`shared`, in 1/2^`SHARE_BITS`
+/// bytes): a root holding every link counts the file once, roots holding some of its links each
+/// count their share, and nothing about the file needs remembering between pauses.
 struct TraversalState {
     started_at_ms: u64,
     root: PathBuf,
@@ -2127,7 +2081,7 @@ struct TraversalState {
     unreadable: bool,
     pending: Vec<PathBuf>,
     relist: Vec<RelistEntry>,
-    seen: HashMap<u64, u64>,
+    shared: u64,
     /// serialized JSON bytes `pending` and `relist` take in the progress
     /// file, kept by the push/pop methods below. staging stops at
     /// `MAX_FRONTIER_BYTES` and drains instead. the saved allocation also
@@ -2185,14 +2139,10 @@ impl TraversalState {
         Some(entry)
     }
 
-    /// whether `ino` was new. `MAX_PROGRESS_SEEN` bounds the saved set.
-    fn insert_seen(&mut self, ino: u64, bytes: u64) -> bool {
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.seen.entry(ino) {
-            entry.insert(bytes);
-            true
-        } else {
-            false
-        }
+    /// allocated bytes so far, shares rounded to whole bytes.
+    fn counted(&self) -> Option<u64> {
+        let shares = (u128::from(self.shared) + (1 << (SHARE_BITS - 1))) >> SHARE_BITS;
+        self.bytes.checked_add(u64::try_from(shares).ok()?)
     }
 
     /// keep a bounded batch available even when parked listings fill the
@@ -2208,7 +2158,7 @@ impl TraversalState {
             unreadable: false,
             pending: Vec::new(),
             relist: Vec::new(),
-            seen: HashMap::new(),
+            shared: 0,
             frontier_bytes: 0,
             bytes: 0,
             root_dev,
@@ -2388,7 +2338,10 @@ fn revisit_dir(
 fn traverse(state: &mut TraversalState, budget: &mut ScanBudget) -> TraversalEnd {
     loop {
         if state.relist.is_empty() && state.pending.is_empty() {
-            return TraversalEnd::Complete { bytes: state.bytes };
+            return match state.counted() {
+                Some(bytes) => TraversalEnd::Complete { bytes },
+                None => TraversalEnd::Failed("unknown"),
+            };
         }
         if budget.remaining == 0 || !budget.ready() {
             return TraversalEnd::PausedSave {
@@ -2433,19 +2386,21 @@ fn traverse(state: &mut TraversalState, budget: &mut ScanBudget) -> TraversalEnd
             }
             continue;
         }
-        if !metadata.is_dir()
-            && metadata.nlink() > 1
-            && !state.insert_seen(metadata.ino(), metadata.blocks().saturating_mul(512))
-        {
-            continue;
-        }
-        let Some(total) = state
-            .bytes
-            .checked_add(metadata.blocks().saturating_mul(512))
-        else {
-            return TraversalEnd::Failed("unknown");
+        let allocated = metadata.blocks().saturating_mul(512);
+        let counted = if !metadata.is_dir() && metadata.nlink() > 1 {
+            u64::try_from((u128::from(allocated) << SHARE_BITS) / u128::from(metadata.nlink()))
+                .ok()
+                .and_then(|share| state.shared.checked_add(share))
+                .map(|shared| state.shared = shared)
+        } else {
+            state
+                .bytes
+                .checked_add(allocated)
+                .map(|bytes| state.bytes = bytes)
         };
-        state.bytes = total;
+        if counted.is_none() {
+            return TraversalEnd::Failed("unknown");
+        }
         if metadata.is_dir() {
             let mtime_start = mtime_of(&metadata);
             match stage_children(state, budget, &path, mtime_start, 0) {
@@ -2468,7 +2423,6 @@ fn blank_row(path: &Path) -> DiskRow {
         path: path.to_path_buf(),
         observed_at_ms: crate::events::now_ms(),
         visited_at_ms: 0,
-        allocation: None,
         partial_bytes: None,
         bytes: None,
         status: "unknown".into(),
@@ -2524,7 +2478,7 @@ fn measure(path: &Path, budget: &mut ScanBudget) -> DiskRow {
 
 /// pause state of one root that outgrew a single pass. `pending` and the
 /// parked-listing directories are relative to `path` so a deep frontier
-/// stays small; `seen` is sorted on save for a stable file. partial bytes
+/// stays small. partial bytes
 /// are never report rows: they wait here until a pass completes the walk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RootProgress {
@@ -2538,7 +2492,9 @@ struct RootProgress {
     pending: Vec<PathBuf>,
     #[serde(default)]
     relist: Vec<RelistEntry>,
-    seen: Vec<(u64, u64)>,
+    /// hard-link shares counted so far, in 1/2^`SHARE_BITS` bytes.
+    #[serde(default)]
+    shared: u64,
     updated_at_ms: u64,
 }
 
@@ -2548,8 +2504,6 @@ struct DiskProgress {
     version: u32,
     #[serde(default)]
     roots: Vec<RootProgress>,
-    #[serde(default)]
-    allocations: HashMap<PathBuf, RootAllocation>,
     /// when the unfinished generation began; absent once a generation closes.
     #[serde(default)]
     generation_started_at_ms: Option<u64>,
@@ -2569,7 +2523,6 @@ fn relative_inside(entry: &Path) -> bool {
 fn root_progress_fits(progress: &RootProgress) -> bool {
     progress.pending.len() <= MAX_PROGRESS_PENDING
         && progress.relist.len() <= MAX_PROGRESS_PENDING
-        && progress.seen.len() <= MAX_PROGRESS_SEEN
         && progress.pending.iter().all(|entry| relative_inside(entry))
         && progress
             .relist
@@ -2620,10 +2573,6 @@ fn read_progress_at(path: &Path) -> DiskProgress {
             .then_with(|| left.path.cmp(&right.path))
     });
     progress.roots.truncate(MAX_PROGRESS_ROOTS);
-    progress.allocations.retain(|_, proof| proof.fits());
-    if progress.allocations.len() > MAX_ROOTS {
-        progress.allocations.clear();
-    }
     progress
 }
 
@@ -2689,7 +2638,7 @@ fn resume_state(
         unreadable: resume.unreadable,
         pending: Vec::new(),
         relist: Vec::new(),
-        seen: HashMap::new(),
+        shared: resume.shared,
         frontier_bytes: 0,
         bytes: resume.bytes,
         root_dev: root.dev(),
@@ -2703,9 +2652,6 @@ fn resume_state(
             mtime: entry.mtime,
             skip: entry.skip,
         });
-    }
-    for (inode, bytes) in &resume.seen {
-        state.insert_seen(*inode, *bytes);
     }
     state
 }
@@ -2734,12 +2680,6 @@ fn pause_progress(
             skip: entry.skip,
         });
     }
-    let mut seen: Vec<(u64, u64)> = state
-        .seen
-        .iter()
-        .map(|(inode, bytes)| (*inode, *bytes))
-        .collect();
-    seen.sort_unstable();
     let progress = RootProgress {
         started_at_ms: state.started_at_ms,
         path: path.to_path_buf(),
@@ -2749,7 +2689,7 @@ fn pause_progress(
         unreadable: state.unreadable,
         pending,
         relist,
-        seen,
+        shared: state.shared,
         updated_at_ms: now_ms,
     };
     if root_progress_fits(&progress) {
@@ -2782,23 +2722,16 @@ fn measure_resumable(
         TraversalEnd::Complete { bytes } => {
             row.bytes = Some(bytes);
             row.status = "complete".into();
-            let mut files: Vec<_> = state.seen.into_iter().collect();
-            files.sort_unstable();
-            row.allocation = Some(RootAllocation {
-                observed_at_ms: row.observed_at_ms,
-                device: root.dev(),
-                files,
-            });
             (row, None)
         }
         TraversalEnd::PausedSave { status } => {
             row.status = status.into();
-            row.partial_bytes = Some(state.bytes);
+            row.partial_bytes = state.counted();
             (row, pause_progress(path, &root, &state, now_ms))
         }
         TraversalEnd::PausedNoSave => {
             row.status = "incomplete".into();
-            row.partial_bytes = Some(state.bytes);
+            row.partial_bytes = state.counted();
             (row, None)
         }
         TraversalEnd::Failed(status) => {
@@ -2894,32 +2827,6 @@ fn measure_plan_resumable(
     (rows.into_iter().flatten().collect(), progress)
 }
 
-/// a cached size cannot join deduplicated accounting without the inode proof from its
-/// observation: a complete root rescans, and a rescanning root keeps its progress but no size.
-fn drop_unproved_sizes(
-    prior: &mut HashMap<PathBuf, DiskRow>,
-    allocations: &HashMap<PathBuf, RootAllocation>,
-    roots: &[PathBuf],
-) {
-    for root in roots {
-        let Some(row) = prior.get_mut(root) else {
-            continue;
-        };
-        if row.bytes.is_none()
-            || allocations
-                .get(root)
-                .is_some_and(|proof| proof.matches(row))
-        {
-            continue;
-        }
-        if row.status == "complete" {
-            prior.remove(root);
-        } else {
-            row.bytes = None;
-        }
-    }
-}
-
 /// a root that was only interrupted keeps its last complete size and that
 /// measurement's time; a root that vanished or failed stays unknown.
 fn carry_last_complete(mut row: DiskRow, earlier: Option<&DiskRow>) -> DiskRow {
@@ -2958,73 +2865,90 @@ mod tests {
 
     #[test]
     fn accounting_keeps_a_root_rescanning_from_its_last_complete_size() {
-        let row = |path: &str, status: &str, bytes: u64, observed_at_ms: u64| DiskRow {
+        let row = |path: &str, status: &str, bytes: u64| DiskRow {
             status: status.into(),
             bytes: Some(bytes),
-            observed_at_ms,
             ..blank_row(Path::new(path))
         };
-        let proof = |observed_at_ms: u64| RootAllocation {
-            observed_at_ms,
-            device: 1,
-            files: vec![(7, 40)],
-        };
         let rows = [
-            row("/a", "complete", 100, 5),
+            row("/a", "complete", 100),
             carry_last_complete(
                 DiskRow {
                     status: "incomplete".into(),
                     ..blank_row(Path::new("/b"))
                 },
-                Some(&row("/b", "complete", 60, 3)),
+                Some(&row("/b", "complete", 60)),
             ),
+            DiskRow {
+                status: "incomplete".into(),
+                partial_bytes: Some(500),
+                ..blank_row(Path::new("/c"))
+            },
+            row("/elsewhere", "complete", 7),
         ];
-        let roots = [PathBuf::from("/a"), PathBuf::from("/b")];
-        let mut allocations =
-            HashMap::from([(roots[0].clone(), proof(5)), (roots[1].clone(), proof(3))]);
-        // the hard-linked inode 7 is shared by both roots and counts once
+        let roots = [
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+            PathBuf::from("/c"),
+        ];
         assert_eq!(
-            accounted_bytes(&rows, &roots, &allocations, true),
-            Some(120)
+            accounted_bytes(&rows, &roots),
+            Some(160),
+            "partial bytes and rows outside the roots never count"
         );
-        allocations.insert(roots[1].clone(), proof(4));
-        assert_eq!(
-            accounted_bytes(&rows, &roots, &allocations, true),
-            None,
-            "an aggregate refuses a proof from another observation"
-        );
-        assert_eq!(
-            accounted_bytes(&rows, &roots, &allocations, false),
-            Some(100),
-            "the machine total leaves that root out and keeps the proved one"
-        );
-        // a complete walk with more linked inodes than a proof holds has no proof to count with
-        let oversized = RootAllocation {
-            files: (0..=MAX_PROGRESS_SEEN as u64)
-                .map(|inode| (inode + 100, 1))
-                .collect(),
-            ..proof(3)
+    }
+
+    #[test]
+    fn hard_link_shares_survive_pauses_and_sum_to_one_allocation_across_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        // checkpoints keep no per-file state, so any number of linked files survives a pause
+        const FILES: u64 = 300;
+        for index in 0..FILES {
+            let file = a.join(index.to_string());
+            fs::write(&file, b"x").unwrap();
+            fs::hard_link(&file, a.join(format!("{index}.link"))).unwrap();
+        }
+        fs::write(a.join("split"), vec![1u8; 64 * 1024]).unwrap();
+        fs::hard_link(a.join("split"), b.join("split")).unwrap();
+        let allocated = |path: &Path| fs::symlink_metadata(path).unwrap().blocks() * 512;
+        let (block, split) = (allocated(&a.join("0")), allocated(&a.join("split")));
+        let budget = |entries| ScanBudget {
+            deadline: Instant::now() + Duration::from_secs(10),
+            remaining: entries,
+            pace: None,
         };
-        assert!(!oversized.matches(&rows[1]));
-        allocations.insert(roots[1].clone(), oversized);
+        let now = crate::events::now_ms();
+        let (mut resume, mut pauses) = (None, 0);
+        let whole = loop {
+            let (row, paused) = measure_resumable(&a, &mut budget(60), resume.as_ref(), now);
+            match paused {
+                Some(progress) => {
+                    pauses += 1;
+                    resume = Some(progress);
+                }
+                None => break row,
+            }
+        };
+        assert!(pauses >= 5, "the walk paused {pauses} times");
+        assert_eq!(whole.status, "complete");
         assert_eq!(
-            accounted_bytes(&rows, &roots, &allocations, false),
-            Some(100)
+            whole.bytes,
+            Some(allocated(&a) + FILES * block + split / 2),
+            "a root holding every link of a file counts it once"
         );
-        assert_eq!(accounted_bytes(&rows, &roots, &allocations, true), None);
-        // a carried size from before proofs were kept loses its size, not the volume total
-        allocations.remove(&roots[1]);
-        let mut prior = HashMap::from([
-            (roots[0].clone(), rows[0].clone()),
-            (roots[1].clone(), rows[1].clone()),
-        ]);
-        drop_unproved_sizes(&mut prior, &allocations, &roots);
-        assert_eq!(prior[&roots[1]].bytes, None);
-        let carried = carry_last_complete(prior[&roots[1]].clone(), Some(&prior[&roots[1]]));
-        let rows = [prior[&roots[0]].clone(), carried];
+        let (part, _) = measure_resumable(&b, &mut budget(100), None, now);
         assert_eq!(
-            accounted_bytes(&rows, &roots, &allocations, true),
-            Some(100)
+            part.bytes,
+            Some(allocated(&b) + split / 2),
+            "a root holding some links of a file counts only their share"
+        );
+        assert_eq!(
+            whole.bytes.unwrap() - allocated(&a) + part.bytes.unwrap() - allocated(&b),
+            FILES * block + split,
+            "shares across roots total one allocation per file"
         );
     }
 
@@ -3073,7 +2997,7 @@ mod tests {
             unreadable: false,
             pending: vec![PathBuf::from("gone")],
             relist: Vec::new(),
-            seen: Vec::new(),
+            shared: 0,
             updated_at_ms,
         };
         // emptied after the checkpoint began

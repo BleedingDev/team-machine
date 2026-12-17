@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { x25519 } from '@noble/curves/ed25519.js'
@@ -12,16 +11,17 @@ import { createCapabilityProof } from '../../../features/tm/cloud/capabilityGran
 import { encodeCapabilityHeaders } from '../../../features/tm/cloud/capabilityMiddleware'
 import { verifyPinnedMachineKey } from '../../../features/tm/cloud/capabilityRoute'
 import { createMachineCapabilityAuthority } from './capability-authority'
+import { sqliteTestDir } from './sqlite-test-dir'
 
 test('machine authority mints only fixed scopes for locally paired device keys', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'agentbus-capability-authority-'))
+  using dir = sqliteTestDir()
+  const root = dir.path
   const machinePath = join(root, 'machine.json')
   const stateRoot = join(root, 'state')
   const machinePrivateKey = new Uint8Array(32).fill(3)
   const machinePublicKey = x25519.getPublicKey(machinePrivateKey)
   const devicePublicKey = x25519.getPublicKey(new Uint8Array(32).fill(4))
   const fingerprint = fingerprintPublicKey(devicePublicKey)
-  await mkdir(root, { recursive: true })
   await writeFile(
     machinePath,
     JSON.stringify({
@@ -278,6 +278,5 @@ test('machine authority mints only fixed scopes for locally paired device keys',
     ).rejects.toThrow('must target the machine')
   } finally {
     authority.close()
-    await rm(root, { recursive: true, force: true })
   }
 })
