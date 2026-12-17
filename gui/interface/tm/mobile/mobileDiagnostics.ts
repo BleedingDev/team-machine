@@ -7,7 +7,6 @@ import type {
   TeamMachineDefaultChat,
   TeamMachineDetail,
 } from '~/features/tm/store'
-import { createTask } from '~/features/tasks/taskActions'
 import { sendSupportBugReport } from '~/features/tm/support/supportApi'
 import { readSupportEntitlement } from '~/features/tm/support/supportStore'
 import type { SessionRow } from '~/features/tm/zeroSchema'
@@ -15,10 +14,9 @@ import {
   formatDiagnosticsReport,
   getDiagnosticEvents,
   getZeroDiagnostics,
-  redactUrl,
-  secretPresence,
   type TeamMachineDiagnosticsSnapshot,
 } from '~/features/tm/diagnostics'
+import { connectionSnapshot, promptIssueReport } from '~/features/tm/issueReport'
 
 import { getPerfSnapshot } from '~/features/tm/perfProbe'
 import type { ZeroReadState } from '~/features/tm/zero/zeroReadState'
@@ -73,12 +71,7 @@ function showIssueReporterSheet(report: string, status: string, supportJws: stri
   Alert.alert('Report Issue', undefined, [
     {
       text: 'Send Report',
-      onPress: () => {
-        Alert.prompt('What happened?', 'Your report and diagnostics go to the agents as a task.', [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Send', onPress: (text) => fileIssueReport(report, status, text) },
-        ])
-      },
+      onPress: () => promptIssueReport(report, status),
     },
     ...(supportJws
       ? [{
@@ -124,20 +117,6 @@ async function copyDiagnosticsReport(report: string) {
   Alert.alert('Logs copied', 'Paste them into the issue thread.')
 }
 
-// a report is a tm-defect task carrying the diagnostics, so agents pick it up
-// through the task list; the Zero mutation queues it while the daemon is away.
-function fileIssueReport(report: string, status: string, description?: string) {
-  const said = description?.trim()
-  createTask({
-    title: `Mobile issue report (${status})${said ? `: ${said.slice(0, 80)}` : ''}`,
-    body: `${said || 'No description given.'}\n\n--- diagnostics ---\n${report}`,
-    labels: ['tm-defect', 'mobile-report'],
-    priority: 2,
-  })
-  void One.Haptics.impact('soft')
-  Alert.alert('Report sent', 'It is now a task the agents will pick up.')
-}
-
 async function buildMobileDiagnosticsSnapshot(
   data: MobileDiagnosticsInput,
   connectionState: TeamMachineConnectionDiagnostics,
@@ -154,13 +133,7 @@ async function buildMobileDiagnosticsSnapshot(
   const activity = sessionId && detail ? detail.activityBySession[sessionId] ?? [] : []
 
   return {
-    connection: {
-      status: connectionState.connection.status,
-      url: redactUrl(connectionState.connection.url),
-      token: secretPresence(connectionState.connection.token),
-      pin: secretPresence(connectionState.connection.pin),
-      error: connectionState.connection.error,
-    },
+    connection: connectionSnapshot(connectionState),
     zero: getZeroDiagnostics(),
     store: {
       ...connectionState.diagnostics,

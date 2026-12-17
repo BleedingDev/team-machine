@@ -129,7 +129,6 @@ export function useVoiceTranscription({
   return {
     phase,
     available,
-    progress: 0,
     isRecording: phase === 'starting' || phase === 'recording',
     isBusy: phase === 'starting' || phase === 'stopping',
     error,

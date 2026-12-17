@@ -48,7 +48,7 @@ const STATUS_TEXT: Record<Status, string> = {
 // pan and zoom the picture in both. the first visit to a machine asks for its mac
 // account login, which stays on this phone behind face id. the card keeps this
 // one view mounted while it is docked, so minimizing keeps the connection.
-export function RemoteScreen({ host }: { host: string }) {
+export function RemoteScreen({ host, onClose }: { host: string; onClose?: () => void }) {
   const viewRef = useRef<ScreenShareViewRef>(null)
   const [status, setStatus] = useState<Status>('authenticating')
   const [message, setMessage] = useState<string>()
@@ -200,6 +200,11 @@ export function RemoteScreen({ host }: { host: string }) {
             >
               <span {...buttonText}>Connect</span>
             </UI.Button>
+            {onClose ? (
+              <UI.Button {...secondaryButton} data-testid="remote-screen-cancel" onClick={onClose}>
+                <span {...buttonText}>Cancel</span>
+              </UI.Button>
+            ) : null}
           </div>
         </div>
       ) : status !== 'connected' ? (

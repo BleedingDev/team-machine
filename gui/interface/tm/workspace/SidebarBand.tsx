@@ -2,7 +2,6 @@ import { style } from 'one'
 import * as UI from 'one/ui'
 import { useTeamMachineConnection } from '~/features/tm/store'
 import { Search, Settings } from '~/interface/icons/lucide'
-import { setChatSearchOpen, useChatSearchOpen } from '../chatSearch'
 import { column, fill, row } from '~/interface/layout'
 import { SidebarHelpAction } from './SidebarHelpAction'
 import { SessionMetaHint } from '../SessionMetaHint'
@@ -18,8 +17,7 @@ const webSidebarBand = style(row, {
   height: 44,
   alignItems: 'center',
   gap: 8,
-  paddingLeft: 14,
-  paddingRight: 12,
+  paddingInline: 10,
 })
 
 const dragFill = style(fill, { appRegion: 'drag' })
@@ -42,8 +40,7 @@ const connectionDot = style(column, {
 })
 
 // the web sidebar's own header; the Mac's controls are native toolbar items
-export function SidebarBand({ search = false }: { search?: boolean }) {
-  const searchOpen = useChatSearchOpen()
+export function SidebarBand() {
   const { connection } = useTeamMachineConnection()
   const live = connection.status === 'live'
   const openWindow = useWorkspaceWindow()
@@ -63,17 +60,9 @@ export function SidebarBand({ search = false }: { search?: boolean }) {
       </div>
       <OwnerStatusAction />
       <SavedAction />
-      {search ? (
-        <UI.Button
-          {...sidebarHeaderButton}
-          data-testid="sidebar-search"
-          aria-label="Search chats"
-          aria-pressed={searchOpen}
-          onClick={() => setChatSearchOpen(!searchOpen)}
-        >
-          <Search size={16} color="color11" />
-        </UI.Button>
-      ) : null}
+      <UI.CommandButton {...sidebarHeaderButton} command="workspace.palette" data-testid="sidebar-search" aria-label="Search">
+        <Search size={16} color="color11" />
+      </UI.CommandButton>
       <div {...dragFill} />
       <NewChatAction />
       <SidebarHelpAction />

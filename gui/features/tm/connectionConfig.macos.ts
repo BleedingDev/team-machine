@@ -7,7 +7,7 @@ import {
   STORAGE_TOKEN_KEY,
   STORAGE_URL_KEY,
 } from './connectionConfigShared'
-import { hydrateLaunchConnection } from '~/macos/launchConnection'
+import { getLaunchDaemonPairingSync, hydrateLaunchConnection, startBundledDaemon } from '~/macos/launchConnection'
 import { isFixtureLaunch } from './env'
 import { isLoopbackDaemonUrl } from './localDaemonToken'
 
@@ -16,6 +16,7 @@ export * from './connectionConfigShared'
 const values = new Map<string, string>()
 const fixtureLaunch = isFixtureLaunch()
 let hydrated = fixtureLaunch
+let hydration: Promise<void> | undefined
 let storagePrefix: string | undefined
 const keys = [STORAGE_URL_KEY, STORAGE_TOKEN_KEY, STORAGE_PIN_KEY, STORAGE_PROFILE_KEY]
 
@@ -70,9 +71,15 @@ export const connectionConfig = {
   ...localConnectionConfig(() => storage),
   async hydrate() {
     if (hydrated) return
-    hydrateSettings()
-    hydrateLaunchConnection()
-    hydrated = true
+    hydration ??= (async () => {
+      hydrateSettings()
+      hydrateLaunchConnection()
+      const startup = startBundledDaemon()
+      const url = storage.getItem(STORAGE_URL_KEY) ?? getLaunchDaemonPairingSync()?.url
+      if (!url || isLoopbackDaemonUrl(url)) await startup
+      hydrated = true
+    })()
+    return hydration
   },
   isHydrated: () => hydrated,
 }

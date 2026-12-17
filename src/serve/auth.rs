@@ -13,6 +13,49 @@ pub(super) fn request_is_tunneled(req: &axum::http::Request<axum::body::Body>) -
     req.headers().contains_key("x-team-machine-tunnel")
 }
 
+fn trusted_local_transport(loopback: bool, headers: &HeaderMap) -> bool {
+    loopback
+        && !headers.contains_key("x-team-machine-tunnel")
+        && headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(is_loopback_authority)
+}
+
+fn require_local_owner(
+    state: &AppState,
+    actor: &crate::authorization::Actor,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    action: crate::authorization::Action,
+) -> Result<(), ApiError> {
+    if !trusted_local_transport(peer.ip().is_loopback(), headers)
+        || actor.kind != crate::authorization::ActorKind::Service
+        || actor.id != format!("daemon-client@{}", state.machine_id)
+        || state.token.is_none()
+    {
+        return Err(ApiError::forbidden(
+            "open Team Machine on the computer you want to pair",
+        ));
+    }
+    require_remote_access(state, actor, action)
+}
+
+fn require_remote_access(
+    state: &AppState,
+    actor: &crate::authorization::Actor,
+    admin: crate::authorization::Action,
+) -> Result<(), ApiError> {
+    use crate::authorization::{Action, Resource, authorize};
+    let machine = Resource::machine(state.machine_id.as_ref());
+    let action = if authorize(actor, admin, &machine, session::now_ms()).allowed {
+        admin
+    } else {
+        Action::MachineRemoteAccess
+    };
+    require_actor(actor, action, &machine)
+}
+
 #[derive(Deserialize)]
 pub(super) struct CloudRowsQuery {
     pub(super) after: Option<u64>,
@@ -476,6 +519,99 @@ pub(super) async fn connect_profile_handler(
         version: 3,
         connection_url,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PhonePairingRequest {
+    start: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum PhonePairingResponse {
+    Starting,
+    Ready { qr_png: String },
+}
+
+pub(super) async fn phone_pairing_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<PhonePairingRequest>,
+) -> Result<(StatusCode, axum::Json<PhonePairingResponse>), ApiError> {
+    require_local_owner(
+        &state,
+        &actor,
+        peer,
+        &headers,
+        crate::authorization::Action::MachineAdmin,
+    )?;
+    let token = state
+        .token
+        .as_deref()
+        .ok_or_else(|| ApiError::unauthorized("daemon bearer required"))?
+        .to_string();
+    tokio::task::spawn_blocking(move || {
+        let info = ServeInfo::load().map_err(|error| ApiError::internal(format!("{error:#}")))?;
+        let address: SocketAddr = info
+            .addr
+            .parse()
+            .map_err(|_| ApiError::internal("invalid daemon address"))?;
+        if info.isolated {
+            return Err(ApiError::bad_request(
+                "this isolated daemon cannot pair a phone",
+            ));
+        }
+        if address.ip().is_loopback() {
+            if body.start {
+                crate::commands::daemon::validate_restartable()
+                    .and_then(|()| {
+                        super::federation_actions::spawn_delayed_daemon_restart(Some(
+                            std::net::Ipv4Addr::UNSPECIFIED.into(),
+                        ))
+                    })
+                    .map_err(|error| {
+                        ApiError::internal(format!("start phone pairing: {error:#}"))
+                    })?;
+            }
+            return Ok((
+                StatusCode::ACCEPTED,
+                axum::Json(PhonePairingResponse::Starting),
+            ));
+        }
+        let qr_png = crate::commands::connect::phone_qr(address.port(), &token)
+            .map_err(|error| ApiError::internal(format!("create pairing code: {error:#}")))?;
+        Ok((
+            StatusCode::OK,
+            axum::Json(PhonePairingResponse::Ready { qr_png }),
+        ))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("phone pairing: {error}")))?
+}
+
+pub(super) async fn tunnel_start_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+) -> Result<StatusCode, ApiError> {
+    require_remote_access(&state, &actor, crate::authorization::Action::MachineAdmin)?;
+    tokio::task::spawn_blocking(|| {
+        let info = ServeInfo::load().map_err(|error| ApiError::internal(format!("{error:#}")))?;
+        if info.isolated {
+            return Err(ApiError::bad_request(
+                "this isolated daemon cannot start a tunnel",
+            ));
+        }
+        match crate::commands::daemon_tunnel::start(false) {
+            Ok(0) => Ok(StatusCode::NO_CONTENT),
+            Ok(_) => Err(ApiError::internal("the tunnel did not become ready")),
+            Err(error) => Err(ApiError::bad_request(format!("{error:#}"))),
+        }
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("start tunnel: {error}")))?
 }
 
 /// reload machine record from disk for fields mutated after daemon startup (like the x25519 keypair).
@@ -1206,6 +1342,10 @@ pub(super) async fn cloud_register_trusted_device_handler(
     })
     .await;
     match outcome {
+        Ok(Ok(record @ crate::cloud_devices::DeviceRecord::Pending(_))) => {
+            *state.reference_projection_next_reconcile.lock().await = Instant::now();
+            device_record_response(record)
+        }
         Ok(Ok(record)) => device_record_response(record),
         Ok(Err(error)) => device_error_response(error),
         Err(error) => device_error_response(crate::cloud_devices::DeviceError::Storage(format!(
@@ -1237,6 +1377,43 @@ pub(super) async fn cloud_trusted_device_status_handler(
             "read trusted device request: {error}"
         ))),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApproveTrustedDevice {
+    fingerprint: String,
+    pin: Option<String>,
+}
+
+pub(super) async fn cloud_approve_trusted_device_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    axum::extract::Path(request_id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<ApproveTrustedDevice>,
+) -> Result<StatusCode, ApiError> {
+    require_local_owner(
+        &state,
+        &actor,
+        peer,
+        &headers,
+        crate::authorization::Action::CloudAdmin,
+    )?;
+    let status = tokio::task::spawn_blocking(move || {
+        crate::commands::cloud_device::approve_from_app(
+            &request_id,
+            &body.fingerprint,
+            body.pin.as_deref(),
+        )
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("approve trusted device: {error}")))??;
+    *state.reference_projection_next_reconcile.lock().await = Instant::now();
+    Ok(status)
 }
 
 /// pairing requires the literal bearer and a non-tunneled route; middleware alternatives are disallowed here.
@@ -1537,13 +1714,7 @@ pub(super) async fn auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let trusted_local = peer_is_loopback(&req)
-        && !request_is_tunneled(&req)
-        && req
-            .headers()
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(is_loopback_authority);
+    let trusted_local = trusted_local_transport(peer_is_loopback(&req), req.headers());
     if path == crate::web_assets::LOGIN_PATH {
         enforce_origin_policy(req.headers())?;
         let Some(token) = state
@@ -2901,7 +3072,12 @@ mod auth_tests {
                 RouteCredential::Principal
             );
             assert!(resolve(&Method::POST, "/api/cloud/rows").is_none());
-            assert!(resolve(&Method::POST, "/api/cloud/trusted-devices/requests/abc").is_none());
+            assert_eq!(
+                resolve(&Method::POST, "/api/cloud/trusted-devices/requests/abc")
+                    .unwrap()
+                    .credential,
+                RouteCredential::Principal
+            );
             assert!(
                 resolve(
                     &Method::GET,

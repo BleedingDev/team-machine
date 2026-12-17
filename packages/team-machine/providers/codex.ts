@@ -1,9 +1,6 @@
-import { createHash } from 'node:crypto'
 import {
-  chmodSync, constants, copyFileSync, createReadStream, existsSync, linkSync, lstatSync, mkdirSync,
-  readdirSync, readFileSync, readlinkSync, renameSync, rmSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync,
 } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, join, relative } from 'node:path'
 import {
   defineHarness,
@@ -29,65 +26,11 @@ import {
   validateJsonObject,
 } from './lib/credentials'
 import {
-  checked, findBinary, inUse, pathBinary, pointLink, pruneRetainedExecutables, reportedVersion, retainExecutable, run,
+  checked, findBinary, inUse, pathBinary, pointLink, pruneRetainedExecutables, reportedVersion, run,
 } from './lib/native'
 
 const release = /^\d+\.\d+\.\d+$/
 const packageName = '@openai/codex'
-
-type PatchPolicy = { builds: Record<string, string>; links: string[] }
-
-function patchPolicy(ctx: ScriptContext): PatchPolicy | null {
-  const { YAML } = createRequire(import.meta.url)('bun') as { YAML: { parse(s: string): unknown } }
-  const infra = join(ctx.stateDir, 'config/ops/infra.yaml')
-  const path = `${infra} (codex_patch)`
-  if (!existsSync(infra)) return null
-  const policy = ((YAML.parse(readFileSync(infra, 'utf8')) as { codex_patch?: unknown }).codex_patch ?? null) as Partial<PatchPolicy> | null
-  if (policy === null) return null
-  if (!policy?.builds || Object.keys(policy.builds).length === 0 ||
-    !Object.entries(policy.builds).every(([version, sha]) =>
-      release.test(version) && /^[a-f0-9]{64}$/.test(sha)) ||
-    !Array.isArray(policy.links) ||
-    !policy.links.every((link) => typeof link === 'string' && /^(~\/|\/)/.test(link))
-  ) {
-    throw new Error(`invalid patch policy ${path}`)
-  }
-  return { builds: policy.builds, links: policy.links }
-}
-
-async function digest(path: string): Promise<string> {
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
-  return hash.digest('hex')
-}
-
-async function applyPatch(ctx: ScriptContext, bin: string, version: string, sha: string | undefined) {
-  if (sha && await digest(bin) === sha) {
-    retainExecutable(bin)
-    return
-  }
-  const staged = join(ctx.loginHome, '.local/share/codex-patched', version, 'codex')
-  if (!sha || !existsSync(staged)) {
-    throw new Error(`patched build ${staged} is missing or does not match the codex patch policy`)
-  }
-  const candidate = `${bin}.${process.pid}.patched`
-  try {
-    copyFileSync(staged, candidate, constants.COPYFILE_FICLONE)
-    if (await digest(candidate) !== sha) {
-      throw new Error(`patched build ${staged} does not match the codex patch policy`)
-    }
-    chmodSync(candidate, 0o755)
-    if (!reportedVersion(ctx, candidate)?.endsWith(` ${version}`)) {
-      throw new Error(`patched Codex did not report version ${version}`)
-    }
-    if (!existsSync(`${bin}.vendor`)) linkSync(bin, `${bin}.vendor`)
-    else retainExecutable(bin)
-    retainExecutable(candidate)
-    renameSync(candidate, bin)
-  } finally {
-    rmSync(candidate, { force: true })
-  }
-}
 
 function vendorBinary(ctx: ScriptContext, prefix: string): string {
   const directories = [
@@ -106,14 +49,13 @@ function vendorBinary(ctx: ScriptContext, prefix: string): string {
   throw new Error(`Codex package under ${prefix} has no ${vendorPackage} binary`)
 }
 
-async function activate(ctx: ScriptContext, requested?: string) {
+function activate(ctx: ScriptContext, requested?: string) {
   const link = join(ctx.loginHome, '.local/bin/codex')
   const root = join(ctx.loginHome, '.local/share/codex-cli')
   const linkStat = lstatSync(link, { throwIfNoEntry: false })
   const bin = linkStat?.isSymbolicLink() ? readlinkSync(link) : null
   const existing = bin?.startsWith(`${root}/`) ? relative(root, bin).split('/')[0] : undefined
   const current = existing && release.test(existing) ? existing : undefined
-  const policy = patchPolicy(ctx)
   const latest = checked(
     run(ctx, 'npm', ['view', '--no-update-notifier', `${packageName}@latest`, 'version'], 120_000),
     'npm view failed',
@@ -122,16 +64,9 @@ async function activate(ctx: ScriptContext, requested?: string) {
     throw new Error('invalid Codex release version')
   }
 
-  let next = requested ?? latest
-  if (policy && !policy.builds[next]) {
-    next = current ?? Object.keys(policy.builds)
-      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]!
-  }
+  const next = requested ?? latest
   const prefix = join(root, next)
   const partial = `${prefix}.${process.pid}.partial`
-  const patchMissing = policy && !existsSync(
-    join(ctx.loginHome, '.local/share/codex-patched', next, 'codex'),
-  )
   try {
     const staged = !existsSync(prefix)
     if (staged) {
@@ -142,7 +77,6 @@ async function activate(ctx: ScriptContext, requested?: string) {
       ], 600_000), `install of Codex ${next} failed`)
     }
     const candidate = vendorBinary(ctx, staged ? partial : prefix)
-    if (policy && !patchMissing) await applyPatch(ctx, candidate, next, policy.builds[next])
     if (!reportedVersion(ctx, candidate)?.endsWith(` ${next}`)) {
       throw new Error(`installed Codex did not report version ${next}`)
     }
@@ -151,12 +85,6 @@ async function activate(ctx: ScriptContext, requested?: string) {
     mkdirSync(dirname(link), { recursive: true })
     pruneRetainedExecutables(ctx, dirname(link))
     if (bin !== target) pointLink(link, target)
-    for (const configured of policy?.links ?? []) {
-      const other = configured.startsWith('~/') ? join(ctx.loginHome, configured.slice(2)) : configured
-      if (!lstatSync(other, { throwIfNoEntry: false })?.isSymbolicLink()) continue
-      const old = readlinkSync(other)
-      if (old !== target && old.startsWith(`${root}/`)) pointLink(other, target)
-    }
     if (ctx.platform !== 'darwin') {
       const running = run(ctx, 'pgrep', ['-fl', root], 15_000)
       if (running.status === 0 || running.status === 1) {
@@ -176,9 +104,6 @@ async function activate(ctx: ScriptContext, requested?: string) {
     updated: current !== next,
     before: current,
     after: next,
-    message: patchMissing
-      ? `using vendor Codex ${next}; patched build is absent on this Mac`
-      : next !== latest ? `holding ${next} pending a patch for ${latest}` : undefined,
   }
 }
 
@@ -360,11 +285,11 @@ export default defineHarness({
   name: 'codex',
   loginHint: 'codex login',
   version,
-  async install({ ctx, version: requested }) {
+  install({ ctx, version: requested }) {
     const installed = version({ ctx })
     if (installed.installed) return installed
-    const result = await activate(ctx, requested)
-    return { ...version({ ctx }), changed: result.updated, message: result.message }
+    const result = activate(ctx, requested)
+    return { ...version({ ctx }), changed: result.updated }
   },
   update({ ctx }) {
     return activate(ctx)

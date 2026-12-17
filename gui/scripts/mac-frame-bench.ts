@@ -19,13 +19,13 @@ if (width !== undefined && (!Number.isSafeInteger(width) || width < 360)) throw 
 const scroll = values.scroll
 if (scroll !== undefined && scroll !== 'sidebar' && scroll !== 'detail') throw new Error('--scroll takes sidebar or detail')
 const mode = values.mode
-if (mode !== undefined && mode !== 'resize' && mode !== 'scrub' && mode !== 'open-close') {
-  throw new Error('--mode takes resize, scrub, or open-close')
+if (mode !== undefined && mode !== 'resize' && mode !== 'scrub' && mode !== 'open-close' && mode !== 'tabs') {
+  throw new Error('--mode takes resize, scrub, open-close, or tabs')
 }
 if (scroll && mode) throw new Error('pass either --scroll or --mode, not both')
 if (!bundle || !directory || !home) {
   throw new Error(
-    'usage: mac-frame-bench.ts <benchmark.app> <new result directory> <isolated app home> [mac-resize-capture] [--width points] [--scroll sidebar|detail] [--mode resize|scrub|open-close] [--stress]',
+    'usage: mac-frame-bench.ts <benchmark.app> <new result directory> <isolated app home> [mac-resize-capture] [--width points] [--scroll sidebar|detail] [--mode resize|scrub|open-close|tabs] [--stress]',
   )
 }
 const app = resolve(bundle)
@@ -121,6 +121,30 @@ async function runOne(spec: RunSpec) {
               Math.max(...ticks.map((tick) => tick.sidebarW ?? 0)) -
               Math.min(...ticks.map((tick) => tick.sidebarW ?? 0)),
           }
+        : spec.mode === 'tabs'
+          ? (() => {
+              const coldGaps: number[] = []
+              const warmGaps: number[] = []
+              let warmMissed = 0
+              for (let i = 0; i < ticks.length; i++) {
+                const g = ((ticks[i + 1]?.hostTime ?? end) - ticks[i].hostTime) * 1000
+                if ((ticks[i].pass ?? 0) === 0) coldGaps.push(g)
+                else {
+                  warmGaps.push(g)
+                  warmMissed += Math.max(0, Math.round(g / ticks[i].budget) - 1)
+                }
+              }
+              coldGaps.sort((a, b) => a - b)
+              warmGaps.sort((a, b) => a - b)
+              return {
+                tabSwitches: finished.tabSwitches ?? 0,
+                maxSwitchMs: Math.max(...ticks.map((tick) => tick.switchMs ?? 0)),
+                coldMaxGapMs: coldGaps.at(-1) ?? 0,
+                warmMaxGapMs: warmGaps.at(-1) ?? 0,
+                warmP95GapMs: warmGaps[Math.ceil(warmGaps.length * 0.95) - 1] ?? 0,
+                warmMissedDisplayTicks: warmMissed,
+              }
+            })()
         : (() => {
             const edgeLags = ticks.map((tick) => tick.edgeLagPt ?? 0).sort((a, b) => a - b)
             return {
@@ -195,6 +219,7 @@ if (values.stress) {
     { label: 'scroll-detail', outDir: join(rootOut, 'scroll-detail'), homeDir: join(home, 'scroll-detail'), scroll: 'detail' },
     { label: 'scroll-sidebar', outDir: join(rootOut, 'scroll-sidebar'), homeDir: join(home, 'scroll-sidebar'), scroll: 'sidebar' },
     { label: 'open-close', outDir: join(rootOut, 'open-close'), homeDir: join(home, 'open-close'), mode: 'open-close' },
+    { label: 'tabs', outDir: join(rootOut, 'tabs'), homeDir: join(home, 'tabs'), mode: 'tabs' },
   ]
   const summary: Record<string, unknown> = {}
   for (const spec of specs) {

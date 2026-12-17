@@ -30,19 +30,26 @@ fn cache_root() -> Result<PathBuf> {
 }
 
 const MAX_STORE_PACKS: usize = 256;
+const MAX_PACK_BYTES: u64 = 1 << 30;
 
-fn pack_count(repo: &Path) -> Result<usize> {
-    match fs::read_dir(repo.join("objects/pack")) {
-        Ok(entries) => {
-            let mut count = 0;
-            for entry in entries {
-                count += usize::from(entry?.path().extension().is_some_and(|ext| ext == "pack"));
+fn over_budget(repo: &Path) -> Result<bool> {
+    let entries = match fs::read_dir(repo.join("objects/pack")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let (mut count, mut bytes) = (0, 0);
+    for entry in entries {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|ext| ext == "pack") {
+            count += 1;
+            bytes += entry.metadata()?.len();
+            if count > MAX_STORE_PACKS || bytes > MAX_PACK_BYTES {
+                return Ok(true);
             }
-            Ok(count)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(error) => Err(error.into()),
     }
+    Ok(false)
 }
 
 fn lock(path: &Path) -> std::io::Result<File> {
@@ -78,7 +85,7 @@ impl OverviewStore {
         for repo in [&store.main, &store.ledger] {
             // every fetch keeps its own pack and nothing repacks, so a store only grows. it holds
             // regenerable history under the store lock, so rebuild it when its packs pile up.
-            if pack_count(repo)? > MAX_STORE_PACKS {
+            if over_budget(repo)? {
                 fs::remove_dir_all(repo)?;
             }
             if !repo.join("HEAD").is_file() {
@@ -441,6 +448,11 @@ struct FetchAttempt(Option<Attempt>);
 
 impl FetchAttempt {
     fn publish(self, repo: &Path, sha: &str) -> Result<()> {
+        // a checkout hit may be loose and invisible to the packed-only negotiation view.
+        // keep the last fetched tip so the next miss can still negotiate an incremental pack.
+        if self.0.is_none() {
+            return Ok(());
+        }
         self.publish_objects(repo)?;
         run_git_checked(
             repo,
@@ -532,10 +544,15 @@ mod tests {
             for index in 0..=MAX_STORE_PACKS {
                 fs::write(packs.join(format!("pack-{index}.pack")), b"").unwrap();
             }
-            assert_eq!(pack_count(&main).unwrap(), MAX_STORE_PACKS + 1);
+            assert!(over_budget(&main).unwrap());
             let store = OverviewStore::for_checkout(checkout.path()).unwrap();
-            assert_eq!(pack_count(&store.main).unwrap(), 0);
+            assert!(!over_budget(&store.main).unwrap());
             assert!(store.main.join("HEAD").is_file());
+            File::create(packs.join("large.pack"))
+                .unwrap()
+                .set_len(MAX_PACK_BYTES + 1)
+                .unwrap();
+            assert!(over_budget(&main).unwrap());
         }
 
         {

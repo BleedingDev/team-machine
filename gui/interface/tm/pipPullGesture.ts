@@ -1,6 +1,6 @@
 import { Gestures, type GestureScroll } from 'one/gestures'
-
-type Point = { x: number; y: number }
+import type { Point } from './floatingCardGeometry'
+import { TRASH_PEEK_START_X } from './pipTrashModel'
 
 // the card's pull-down. it runs alongside the content's own scroll: the finger
 // scrolls the content until the content reaches its top, and the rest of that
@@ -17,7 +17,7 @@ export function createPipPullGesture({
   bodyBottom: number
   // the trash hold keeps the drag on the card even when it reverses
   isLocked: () => boolean
-  onPull: (x: number, y: number, pivotX: number, pivotY: number) => void
+  onPull: (x: number, y: number, pivotX: number, pivotY: number, finger: Point) => void
   onRelease: (velocityX: number, velocityY: number, cancelled: boolean) => void
 }) {
   let scroll: GestureScroll | null = null
@@ -62,15 +62,15 @@ export function createPipPullGesture({
     if (!pulling) return
     const x = point.x - boundary.x
     const y = point.y - boundary.y
-    if (isLocked()) return onPull(x, y, pivot.x, pivot.y)
+    if (isLocked()) return onPull(x, y, pivot.x, pivot.y, point)
     if (wasPulling && y <= 0) {
       // back past the boundary in the same gesture: the content scrolls again.
       pulling = false
       scroll?.release()
       remember(point)
-      return onPull(0, 0, pivot.x, pivot.y)
+      return onPull(0, 0, pivot.x, pivot.y, point)
     }
-    onPull(x, Math.max(0, y), pivot.x, pivot.y)
+    onPull(x, Math.max(0, y), pivot.x, pivot.y, point)
   }
 
   return Gestures.pan({
@@ -94,16 +94,18 @@ export function createPipPullGesture({
         remember(point)
         return
       }
-      const dx = Math.abs(point.x - start.x)
+      const dx = point.x - start.x
       const dy = point.y - start.y
       const dist = Math.hypot(dx, dy)
-      // match rowPan's horizontal cone (1 / 1.65) in both directions with no dead zone:
-      // activate at 6pt before UIScrollView rubber-bands, and only fail once horizontal intent is clear.
-      if (dist >= 6 && Math.abs(dy) > dx * 0.6) {
-        control.activate()
-      } else if (dist >= 10 && Math.abs(dy) <= dx * 0.6) {
-        control.fail()
+      if (dist < 6) return
+      if (Math.abs(dy) > Math.abs(dx) * 0.6) return control.activate()
+      if (dist < 10) return
+      // allow a leftward pull to turn down before giving the swipe to paging.
+      if (dx < 0 && !control.scroll('x')) {
+        if (dy >= 3) return control.activate()
+        if (dx > TRASH_PEEK_START_X) return
       }
+      control.fail()
     },
     onStart: step,
     onChange: step,

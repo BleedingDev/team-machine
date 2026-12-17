@@ -604,6 +604,7 @@ function sealResponse(
 
         const current = pending;
         const next = await nextChunk();
+        lifecycle.deadline.touch();
         bodyLength += BigInt(current.byteLength);
         if (expectedLength !== undefined && bodyLength > expectedLength) {
           throw new Error("daemon response exceeds its authenticated content length");
@@ -851,18 +852,26 @@ function encodeBytes(bytes: Uint8Array): string {
 
 type CapabilityDeadline = {
   readonly setHandler: (handler: () => void) => void;
+  readonly touch: () => void;
   readonly clear: () => void;
 };
 
 function createDeadline(delayMs: number, initial: () => void): CapabilityDeadline {
   let handler = initial;
   let active = true;
-  const timeout = setTimeout(() => {
+  let timeout = setTimeout(() => {
     if (active) handler();
   }, delayMs);
   return {
     setHandler(next) {
       handler = next;
+    },
+    touch() {
+      if (!active) return;
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        if (active) handler();
+      }, delayMs);
     },
     clear() {
       active = false;

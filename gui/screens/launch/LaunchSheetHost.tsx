@@ -56,7 +56,10 @@ export type LaunchSheetRequest = {
   prompt?: string
   title?: string
   checkout?: boolean
-  chooseFolder?: boolean
+  // a new chat in this folder; empty asks for one
+  folder?: string
+  // the provider the sheet opens on
+  agent?: string
 }
 
 type LaunchSheetProps = {
@@ -186,8 +189,10 @@ export function useLaunchForm({
   const [useSourceShell, setUseSourceShell] = useState(restore?.useSourceShell ?? true)
   const [checkoutTreeId, setCheckoutTreeId] = useState(restore?.checkoutTreeId)
   const [checkoutBase, setCheckoutBase] = useState(restore?.checkoutBase)
-  const initialFolder = restore?.folder ?? (request.chooseFolder ? '' : undefined)
-  const [folder, setFolder] = useState(initialFolder)
+  const initialFolder = restore?.folder ?? request.folder
+  const [chosenFolder, setFolder] = useState(initialFolder)
+  // with no workspace to start in, a new chat starts in this machine's home folder
+  const folder = chosenFolder ?? (request.mode === 'new' && workspaces.length === 0 && !source ? '~' : undefined)
   if (applied !== requestKey) {
     setApplied(requestKey)
     setWorkspaceId(restore?.workspaceId)
@@ -252,8 +257,9 @@ export function useLaunchForm({
   const catalogProjectId = projectRows.some((row) => row.project_id === projectId) ? projectId : undefined
   const catalog = useAgentCatalog(selectedMachineId, catalogProjectId)
   const seed = useMemo(
-    () => request.mode === 'child' || request.mode === 'handoff' ? spawnDraftSeedForSession(source) : undefined,
-    [request.mode, source],
+    () => request.mode === 'child' || request.mode === 'handoff' ? spawnDraftSeedForSession(source)
+      : request.agent ? { provider: request.agent } : undefined,
+    [request.mode, request.agent, source],
   )
   const spawn = useSpawnDraft(catalog.catalog, open, seed, getLaunchRecipesPref(), restore?.draft)
   const sourceShell = seed && onSourceWorkspace && useSourceShell
@@ -327,7 +333,7 @@ export function useLaunchForm({
       return refuse(!branch ? 'Enter a branch name.' : 'New worktrees are unavailable here.')
     }
     if (folder !== undefined && (!selectedMachine?.isSelf || (cwd !== '~' && !cwd?.startsWith('/')))) {
-      return refuse('Enter an absolute folder path on this machine.')
+      return refuse('Choose a folder on this machine.')
     }
     if (!onSourceWorkspace && !treeId && !spawn.createTree && folder === undefined) {
       return refuse('Choose a workspace.')
@@ -524,6 +530,7 @@ export function useLaunchForm({
     launchContext: context,
     onLaunchContextChange: setContext,
     hasSource: !isNewChat && !!source,
+    presetProvider: !!request.agent,
     sourceSlug: !isNewChat ? (source?.slug || source?.id) : undefined,
     child: request.mode === 'child',
     task,
@@ -568,7 +575,6 @@ export function useLaunchForm({
         resetCheckout()
         setFolder(path)
       },
-      onFolderChange: setFolder,
       onBaseChange: setCheckoutBase,
     } satisfies LaunchCheckout,
   } satisfies LaunchFormFields

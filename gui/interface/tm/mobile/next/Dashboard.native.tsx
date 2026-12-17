@@ -1,7 +1,7 @@
 import { requestMachineChats } from '../machineChatFilter'
 import { onTabReselect } from '../tabReselect'
 import { openFocusedChat, showShellChats } from './openFocusedChat'
-import { type Href, One, type ScrollEvent, Stack, style, systemColor, useIsFocused, useRouter, useSafeAreaInsets, type VirtualListHandle } from 'one'
+import { type Href, One, Stack, style, systemColor, useIsFocused, useRouter, useSafeAreaInsets, type VirtualListHandle } from 'one'
 import { Skinned } from 'one/skin'
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
@@ -13,7 +13,7 @@ import { useMachineConfigCatalogGlobals } from '~/features/workspace/useWorkspac
 import { machineResourceHistory } from '~/features/tm/data/machine/queries'
 import { useQuery } from '~/features/tm/zeroClient'
 import { useZeroReadState } from '~/features/tm/zero/zeroReadState'
-import { useZeroScrollActivity } from '~/features/tm/zero/scrollUpdates'
+import { useZeroListScroll } from '~/features/tm/zero/scrollUpdates'
 import {
   PROVIDER_MARKS,
   accountAgentOptions,
@@ -311,13 +311,8 @@ const DashboardContent = memo(function DashboardContent({
         result.push({ kind: 'accounts', key: `accounts:${chunk[0].key}`, views: chunk, first: index === 0 && groupIndex === 0 })
       }
     })
-    if (accounts.error) {
-      result.push({ kind: 'accounts-error', key: 'accounts-error', message: accounts.error })
-    }
-    if (all.length > 0) result.push({ kind: 'accounts-footer', key: 'accounts-footer' })
-    if (!accounts.syncing || accounts.error) result.push({ kind: 'add-account', key: 'add-account' })
     return result
-  }, [accounts.error, accounts.syncing, all, initialRead, machines, requested])
+  }, [all, initialRead, machines, requested])
   const renderMachine = useCallback((machine: OverviewMachine) => (
     <MachineTile
       key={machine.machineId}
@@ -355,33 +350,8 @@ const DashboardContent = memo(function DashboardContent({
         return <TileRow columns={ACCOUNT_COLUMNS} testID={item.first ? 'dashboard-accounts' : undefined}>{item.views.map(renderAccount)}</TileRow>
       case 'provider':
         return <div {...providerLabel} style={FOOTNOTE}>{item.title}</div>
-      case 'accounts-error':
-        return (
-          <InsetListRow first last gap={0}>
-            <Swift.Label label={`Couldn't load accounts: ${item.message}`} systemImage="exclamationmark.triangle" />
-          </InsetListRow>
-        )
-      case 'accounts-footer':
-        return <div {...dashboardFooter} style={FOOTNOTE}>Tap an account to pause it, refresh its usage or limit it to specific agents.</div>
-      case 'add-account':
-        return (
-          <InsetListRow first last>
-            <div {...addAccountRow}>
-              <Swift.Button
-                testID="dashboard-add-account"
-                label="Add account"
-                systemImage="plus.circle"
-                swiftStyle={online.length === 0 ? { disabled: true } : undefined}
-                onPress={() => {
-                  void One.Haptics.selection()
-                  setAddOpen(true)
-                }}
-              />
-            </div>
-          </InsetListRow>
-        )
     }
-  }, [online.length, renderAccount, renderMachine])
+  }, [renderAccount, renderMachine])
   const listContentInset = useMemo(
     () => ({ top: inTab ? insets.top + 8 : 8, bottom: insets.bottom }),
     [inTab, insets.bottom, insets.top],
@@ -395,10 +365,7 @@ const DashboardContent = memo(function DashboardContent({
     [handlePullRefresh, inTab, insets.top, pullRefreshing],
   )
   const listRef = useRef<VirtualListHandle>(null)
-  const trackZeroScroll = useZeroScrollActivity(active)
-  const onListScroll = useCallback((event: ScrollEvent) => {
-    trackZeroScroll(event.phase)
-  }, [trackZeroScroll])
+  const onListScroll = useZeroListScroll(active)
   useEffect(() => {
     if (!inTab) return
     return onTabReselect('dashboard', () => {
@@ -432,6 +399,34 @@ const DashboardContent = memo(function DashboardContent({
     ) : undefined,
     [activeSessions, all, averageLoad, chat, inTab, machines, now, online.length, openAccount, openMachine, requested, requestedAgents, sessions, usable],
   )
+  const listFooter = useMemo(() => initialRead === 'loading' ? undefined : (
+    <>
+      {accounts.error ? (
+        <InsetListRow first last gap={0}>
+          <Swift.Label label={`Couldn't load accounts: ${accounts.error}`} systemImage="exclamationmark.triangle" />
+        </InsetListRow>
+      ) : null}
+      {all.length > 0 ? (
+        <div {...dashboardFooter} style={FOOTNOTE}>Tap an account to pause it, refresh its usage or limit it to specific agents.</div>
+      ) : null}
+      {!accounts.syncing || accounts.error ? (
+        <InsetListRow first last>
+          <div {...addAccountRow}>
+            <Swift.Button
+              testID="dashboard-add-account"
+              label="Add account"
+              systemImage="plus.circle"
+              swiftStyle={online.length === 0 ? { disabled: true } : undefined}
+              onPress={() => {
+                void One.Haptics.selection()
+                setAddOpen(true)
+              }}
+            />
+          </div>
+        </InsetListRow>
+      ) : null}
+    </>
+  ), [accounts.error, accounts.syncing, all.length, initialRead, online.length])
   const list = (
     <UI.VirtualList
       ref={listRef}
@@ -442,11 +437,12 @@ const DashboardContent = memo(function DashboardContent({
       estimatedRowHeight={90}
       // keep the viewport ready for tab switches; only scrolling needs the extra rows.
       overscan={inTab && !active ? 0 : undefined}
-      onScroll={active ? onListScroll : undefined}
+      onScroll={onListScroll}
       contentInset={listContentInset}
       contentStyle={listContentStyle}
       refresh={listRefresh}
       header={listHeader}
+      footer={listFooter}
     />
   )
   const addAccountSheet = (
@@ -590,9 +586,6 @@ type DashboardListItem =
   | { kind: 'machines'; key: string; machines: readonly OverviewMachine[]; first: boolean }
   | { kind: 'accounts'; key: string; views: readonly AccountView[]; first: boolean }
   | { kind: 'provider'; key: string; title: string }
-  | { kind: 'accounts-error'; key: string; message: string }
-  | { kind: 'accounts-footer'; key: string }
-  | { kind: 'add-account'; key: string }
 
 const dashboardItemKey = (item: DashboardListItem) => item.key
 // the inset grouped rows' leading inset: headers, the overview, tile contents

@@ -1,7 +1,7 @@
 import { FluidSpeech } from '../../native/FluidSpeechHost/FluidSpeech.swift'
 import type { OnDeviceSttEngineId } from '~/interface/tm/sttTypes'
 
-type Subscription = { remove(): void }
+export const loadModel = FluidSpeech.loadModel
 
 export const isModelSupported = FluidSpeech.isSupported
 export const isModelReady = FluidSpeech.isModelReady
@@ -27,15 +27,14 @@ export const deleteModel = (model: OnDeviceSttEngineId) => FluidSpeech.deleteMod
 export async function startRecording(
   model: OnDeviceSttEngineId,
   onPartial: (text: string) => void,
-): Promise<Subscription> {
+) {
   const remove = FluidSpeech.onPartial(onPartial)
   try {
-    await FluidSpeech.startRecording(model)
+    return { loaded: await FluidSpeech.startRecording(model), remove }
   } catch (error) {
     remove()
     throw error
   }
-  return { remove }
 }
 
 export const stopRecording = () => FluidSpeech.stopRecording()

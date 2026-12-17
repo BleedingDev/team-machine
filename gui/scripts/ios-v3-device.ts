@@ -6,7 +6,7 @@ import { iosDirectBundleId } from '../app.config'
 import { fetchPhoneCommits, isGitAncestor, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads } from './ios-v3-phone-paths'
 
 export { iosDirectBundleId }
-export const deviceCooldownMs = 20 * 60_000
+const deviceCooldownMs = 20 * 60_000
 const scope = 'iphone-physical'
 const staleExitCode = 76
 const cooldownExitCode = 77

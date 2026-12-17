@@ -40,8 +40,6 @@ const itemRow = style(row, {
   gap: 'var(--c-space-2)',
   padding: 'var(--c-space-2) var(--c-space-2-5)',
   borderRadius: 'var(--c-radius-4)',
-  borderWidth: 1,
-  borderStyle: 'solid',
   backgroundColor: IS_MACOS
     ? {
         default: 'light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.08))',

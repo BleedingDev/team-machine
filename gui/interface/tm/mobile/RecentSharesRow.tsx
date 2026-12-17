@@ -14,7 +14,6 @@ import {
   useTeamMachineRosterSession,
   useTeamMachineSessionsSelector,
 } from '~/features/tm/store'
-import { useAgentCatalog } from '~/features/tm/useAgentCatalog'
 import type { ShareItem } from '~/features/tm/types'
 import type { SessionRow, TaskAssignmentRow } from '~/features/tm/zeroSchema'
 import { useQuery } from '~/features/tm/zeroClient'
@@ -39,10 +38,7 @@ import { useNowTick } from '../useNowTick'
 import { formatSessionDuration } from '../overviewModel'
 import { openSessionTerminal } from './next/openSessionTerminal'
 import { ExecutionTargetMark } from '../ExecutionTargetMark'
-import { ChatControlChips } from '../ChatControlChips'
 import { CHIP_GLYPH, CHIP_OPACITY, CHIP_PAD_X, ChipBody } from '../footerChip'
-import { confirmSessionSpeed, SessionSpeedMark } from '../SessionSpeedMark'
-import { useSessionLaunchSelection } from './session/sessionLaunchSelection'
 import { useSessionShares } from '~/features/share/useShare'
 import { useMacStartupSettled } from '~/features/tm/macLaunchState'
 import { column, row } from '~/interface/layout'
@@ -174,7 +170,6 @@ const RecentSharesFooterBody = memo(function RecentSharesFooterBody({
 }) {
   const glyph = CHIP_GLYPH
   const executionTarget = session?.execution_target
-  const hasSpeedControl = !!session && session.harness === 'codex' && isLive(session)
   const shareItems = useMemo(
     () => recent.slice(0, 30).map((item) => ({ id: item.id, label: item.title, subtitle: shareKindLabel(item), symbol: shareSymbol(item) })),
     [recent]
@@ -244,25 +239,14 @@ const RecentSharesFooterBody = memo(function RecentSharesFooterBody({
         {...(inline ? composerInlineFooter : IS_MOBILE ? recentSharesFooter : desktopFeedFooter)}
         data-testid={inline ? 'composer-widgets-bar' : 'recent-shares-footer'}
       >
-        {/* single-icon controls lead at the front: status, fast mode, remote. */}
+        {/* single-icon controls lead at the front: status, remote. */}
         {session && isLive(session) ? <ChatStatusControl session={session} sessionId={sessionId} working={working} pause={agentPause} inline={inline} /> : null}
-        {hasSpeedControl ? <ChatSpeedControl session={session} /> : null}
         {executionTarget ? (
           <SectionedListChip
             testID="in-chat-execution-target-button"
             label={`Remote shell, ${executionTarget}`}
             icon={<ExecutionTargetMark size={glyph.size} color={`var(--${glyph.color})`} />}
             sections={executionTargetSections}
-          />
-        ) : null}
-        {session?.chat_controls ? (
-          <ChatControlChips
-            key={`${session.id}-throttle`}
-            session={session}
-            showThrottle
-            showRestart={false}
-            showFinalUpdates={false}
-            footer
           />
         ) : null}
         {onOpenBoard ? (
@@ -460,7 +444,6 @@ export const RecentSharesRow = memo(function RecentSharesRow({
   }, [])
 
   const executionTarget = session?.execution_target
-  const hasSpeedControl = !!session && session.harness === 'codex' && isLive(session)
   // the tasks tile is always there, so any chat can be handed a task.
   if (!sessionId || !session) return null
 
@@ -670,44 +653,6 @@ function StatusGrid({ color }: { color: string }) {
     </svg>
   )
 }
-
-const ChatSpeedControl = memo(function ChatSpeedControl({ session }: { session: SessionRow }) {
-  const { catalog, error, loading } = useAgentCatalog(session.machine_id ?? undefined, session.project_id ?? undefined)
-  const selection = useSessionLaunchSelection({ session, catalog, catalogError: error, catalogLoading: loading })
-  const glyph = CHIP_GLYPH
-  if (selection.speedOptions.length < 2) return null
-  const current = selection.speedOptions.find((option) => option.id === selection.serviceTier)
-  const isFast = selection.serviceTier === 'fast' || selection.serviceTier === 'ultrafast'
-  return (
-    <ComposerActionMenu
-      label={`Speed, ${current?.label ?? 'Standard'}`}
-      testID="chat-speed-button"
-      actions={[
-        {
-          kind: 'section',
-          id: 'speed',
-          title: 'Speed',
-          items: selection.speedOptions.map((option) => ({
-            id: option.id,
-            title: option.label,
-            checked: option.id === selection.serviceTier,
-            disabled: selection.disabled,
-            onSelect: () => {
-              if (option.id !== selection.serviceTier) {
-                confirmSessionSpeed(option.id, () => selection.changeServiceTier(option.id))
-              }
-            },
-          })),
-        },
-      ]}
-    >
-      <ChipBody
-        opacity={isFast ? CHIP_OPACITY : CHIP_OPACITY * 0.5}
-        icon={<SessionSpeedMark speed={selection.serviceTier} size={glyph.size} color={isFast ? undefined : `var(--${glyph.color})`} />}
-      />
-    </ComposerActionMenu>
-  )
-})
 
 function sameChipListItems(a: readonly ChipListItem[], b: readonly ChipListItem[]) {
   return a.length === b.length && a.every((item, index) => {

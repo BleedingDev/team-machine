@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ensureGuiNativeInstall } from './ensure-gui-native-install'
@@ -40,6 +41,16 @@ if (values['prepare-device'] && !direct)
 const gui = resolve(import.meta.dirname, '..')
 const frameworkRoot = process.env.ONE_V3_ROOT
 if (!frameworkRoot) throw new Error('Set ONE_V3_ROOT to the One v3 checkout')
+// self-enroll agent iOS builds in a bounded heavy window so closure/build.ts reads TM_EXEC_CPU_CORES instead of taking all cores
+if (!process.env.TM_WINDOW && process.env.TM_SESSION && !(target === 'ios' && values['device-app'])) {
+  const cores = Math.max(2, Math.min(4, Math.floor(availableParallelism() / 3)))
+  const admitted = spawnSync(
+    'tm',
+    ['window', 'run', 'heavy', '--wait', '--cores', String(cores), '--', process.execPath, ...process.execArgv, ...process.argv.slice(1)],
+    { stdio: 'inherit', env: process.env },
+  )
+  if (!admitted.error) process.exit(admitted.status ?? 1)
+}
 const framework = realpathSync(resolve(frameworkRoot))
 ensureGuiNativeInstall(gui)
 if (target === 'ios' && ((direct && !values['prepare-device']) || values.upload)) {

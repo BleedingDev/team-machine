@@ -92,14 +92,9 @@ export default defineScript({
       task: { type: 'string' },
     },
   },
-  async run(ctx, { args }) {
-    const child = Bun.spawn(['tm', 'task', 'list', '--all', '--json'], {
-      cwd: ctx.cwd,
-      stdout: 'pipe',
-      stderr: 'inherit',
-    })
-    const output = await new Response(child.stdout).text()
-    if (await child.exited) throw new Error('task dependency snapshot is incomplete')
+  hostCalls: ['shell'],
+  async run(_ctx, { args, sh }) {
+    const output = await sh('tm task list --all --json')
     const tasks: Task[] = JSON.parse(output)
     return dependencyChains(tasks, {
       label: typeof args.label === 'string' ? args.label : undefined,

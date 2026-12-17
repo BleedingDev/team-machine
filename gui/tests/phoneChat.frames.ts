@@ -40,7 +40,7 @@ type FrameRow = {
 
 export type ChatFrame = {
   focused: boolean
-  jumpPresent: boolean
+  jumpVisible: boolean
   feed: {
     y: number
     width: number
@@ -64,7 +64,7 @@ export function settledAtEnd(frames: ChatFrame[], tail: string, tolerance: numbe
   const latest = frames.at(-1)
   const current = latest?.feed
   const previous = frames.at(-2)?.feed
-  return !!current && !latest.jumpPresent && previous?.scroll === current.scroll && previous.maxScroll === current.maxScroll &&
+  return !!current && !latest.jumpVisible && previous?.scroll === current.scroll && previous.maxScroll === current.maxScroll &&
     Math.abs(current.scroll - current.maxScroll) <= tolerance &&
     latest.rows.some((row) => row.id === tail && isVisibleInChat(row, current))
 }
@@ -94,12 +94,13 @@ export function readChatFrame(chat?: string, native = false): ChatFrame {
   const focused = chat
     ? !!chatBounds?.height && chatBounds.x < window.innerWidth && chatBounds.x + chatBounds.width > 0
     : !!scope?.hasAttribute('data-entered')
-  const jumpPresent = !!scope?.querySelector(`[id="${jumpToLatestButton.id}"]`)
+  const jump = scope?.querySelector(`[id="${jumpToLatestButton.id}"]`)
+  const jumpVisible = !!jump && !jump.closest('[aria-hidden="true"]')
   // iOS ScrollView exposes its identifier through accessibility.
   const nativeList = native ? nativeViewport(scope as NativeElement | null) : null
   const list = native ? nativeList : scope?.querySelector('[data-testid="session-feed"]')
   const bounds = list?.getBoundingClientRect()
-  if (!list || !bounds?.height) return { focused, jumpPresent, feed: null, rows: [], mounted: 0 }
+  if (!list || !bounds?.height) return { focused, jumpVisible, feed: null, rows: [], mounted: 0 }
 
   const elements = Array.from(scope!.querySelectorAll(`[data-testid^="${ROW_PREFIX}"]`))
     .filter((element) => list.contains(element))
@@ -111,8 +112,10 @@ export function readChatFrame(chat?: string, native = false): ChatFrame {
     if (rect.width <= 0 || rect.height <= 0 || y >= bounds.height + margin) continue
     const host = native ? null : element.closest('[data-one-list-key]')
     const projection = host && getComputedStyle(host)
-    const edge = projection && /^polygon\(0px 0px, 100% 0px, 100% ([\d.]+)px,/.exec(projection.clipPath)
-    const clip = edge ? rect.height - Number(edge[1]) : 0
+    // one clips a resizing row from its live bottom edge: inset(top right bottom left), shortened when edges repeat
+    const inset = projection && /^inset\(([\d. px]+)\)/.exec(projection.clipPath)
+    const edges = inset ? inset[1].trim().split(/\s+/).map((edge) => Number.parseFloat(edge)) : []
+    const clip = edges.length ? edges[edges.length >= 3 ? 2 : 0] : 0
     if (y + rect.height - clip <= -margin) continue
     rows.push({
       id: element.getAttribute('data-testid')!.slice(ROW_PREFIX.length),
@@ -135,7 +138,7 @@ export function readChatFrame(chat?: string, native = false): ChatFrame {
   const minScroll = native ? -topInset : 0
   return {
     focused,
-    jumpPresent,
+    jumpVisible,
     feed: {
       y: bounds.y,
       width: bounds.width,

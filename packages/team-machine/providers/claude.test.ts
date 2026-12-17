@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { claudeUsageFromCapture } from './claude'
+import { claudeUsageFromCapture, runProcess } from './claude'
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, '../../../tests/fixtures/account-usage', name), 'utf8')
 const render = (fiveHour: number, week: number) =>
@@ -27,4 +28,32 @@ test('status line captures read both windows and the reset that frees the accoun
   expect(claudeUsageFromCapture(render(80, 10))?.resetAtMs).toBe(1_791_421_200_000)
   expect(claudeUsageFromCapture(render(50, 50))?.resetAtMs).toBe(1_791_846_000_000)
   expect(claudeUsageFromCapture(render(100, 50))?.status).toBe('rate_limited')
+})
+
+test('runProcess reaps descendant processes in the process group on timeout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-probe-pgid-'))
+  const pidFile = join(dir, 'child.pid')
+  try {
+    const result = await runProcess(
+      'sh',
+      ['-c', 'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait', 'sh', pidFile],
+      {},
+      dir,
+      150,
+    )
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('timed out')
+    const descendantPid = Number(readFileSync(pidFile, 'utf8').trim())
+    expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true)
+    await Bun.sleep(50)
+    let alive = true
+    try {
+      process.kill(descendantPid, 0)
+    } catch {
+      alive = false
+    }
+    expect(alive).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

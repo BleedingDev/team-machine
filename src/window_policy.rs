@@ -25,11 +25,37 @@ pub(crate) fn observations(
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuietRunRecord {
+    pub started_ms: u64,
+    pub ended_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct QuietQueueFacts {
+    pub held: bool,
+    pub pending: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_pending_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_ended_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_runs: Vec<QuietRunRecord>,
+    pub heavy_held: u32,
+    pub local_active_sessions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission_timeout_ms: Option<u64>,
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Load {
     pub cores: u64,
     pub load_1m: Option<f64>,
     pub io_stalled_processes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_loan_until_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_queue: Option<QuietQueueFacts>,
 }
 
 impl From<&MachineLoad> for Load {
@@ -38,6 +64,8 @@ impl From<&MachineLoad> for Load {
             cores: load.cores,
             load_1m: Some(load.load_1m),
             io_stalled_processes: load.io_stalled_processes,
+            quiet_loan_until_ms: load.windows.and_then(|windows| windows.quiet_loan_until_ms),
+            quiet_queue: None,
         }
     }
 }
@@ -49,10 +77,11 @@ enum Verdict {
     Wait,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum QuietVerdict {
     Allow,
+    Wait,
     Refuse,
 }
 
@@ -61,6 +90,8 @@ enum QuietVerdict {
 struct QuietDecision {
     decision: QuietVerdict,
     reason: String,
+    #[serde(default)]
+    max_lease_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -106,15 +137,36 @@ impl Decision {
     pub(crate) fn quiet_refusal(&self) -> Option<&str> {
         let quiet = self.quiet.as_ref()?;
         match quiet.decision {
-            QuietVerdict::Allow => None,
             QuietVerdict::Refuse => Some(&quiet.reason),
+            QuietVerdict::Allow | QuietVerdict::Wait => None,
         }
     }
 
+    pub(crate) fn quiet_wait(&self) -> Option<&str> {
+        let quiet = self.quiet.as_ref()?;
+        match quiet.decision {
+            QuietVerdict::Wait => Some(&quiet.reason),
+            QuietVerdict::Allow | QuietVerdict::Refuse => None,
+        }
+    }
+
+    pub(crate) fn quiet_max_lease_ms(&self) -> Option<u64> {
+        self.quiet
+            .as_ref()
+            .and_then(|quiet| quiet.max_lease_ms)
+            .filter(|&ms| ms > 0)
+    }
+
     // a quiet request admitted once keeps that admission while it queues, so a
-    // host loan that ends mid-wait does not refuse it.
+    // host loan that ends mid-wait does not refuse it; a scripted wait stays live.
     pub(crate) fn keep_quiet_admission(&mut self) {
-        self.quiet = None;
+        if self
+            .quiet
+            .as_ref()
+            .is_some_and(|quiet| quiet.decision == QuietVerdict::Refuse)
+        {
+            self.quiet = None;
+        }
     }
 
     pub(crate) fn idle_floor(&self, narrow: bool) -> f64 {
@@ -208,10 +260,10 @@ pub(crate) fn evaluate(
         ensure!(
             !decision.reason.trim().is_empty()
                 && (!terms.include_quiet
-                    || decision
-                        .quiet
-                        .as_ref()
-                        .is_some_and(|quiet| !quiet.reason.trim().is_empty()))
+                    || decision.quiet.as_ref().is_some_and(|quiet| {
+                        !quiet.reason.trim().is_empty()
+                            && quiet.max_lease_ms.is_none_or(|ms| ms > 0)
+                    }))
                 && (!terms.include_governor_recovery
                     || decision
                         .governor_recovery_idle_percent
@@ -248,4 +300,43 @@ pub(crate) fn evaluate_local(
         terms,
     )?;
     Ok(decisions.remove(machine.id()).expect("observed machine"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_wait_survives_keep_quiet_admission() {
+        let mut wait_decision: Decision = serde_json::from_value(serde_json::json!({
+            "decision": "allow",
+            "reason": "healthy",
+            "heavy_idle_percent": 0.0,
+            "quiet": {
+                "decision": "wait",
+                "reason": "debouncing quiet window",
+                "max_lease_ms": 300000
+            }
+        }))
+        .unwrap();
+        assert!(wait_decision.quiet_refusal().is_none());
+        assert_eq!(wait_decision.quiet_wait(), Some("debouncing quiet window"));
+        assert_eq!(wait_decision.quiet_max_lease_ms(), Some(300_000));
+        wait_decision.keep_quiet_admission();
+        assert_eq!(wait_decision.quiet_wait(), Some("debouncing quiet window"));
+
+        let mut refuse_decision: Decision = serde_json::from_value(serde_json::json!({
+            "decision": "allow",
+            "reason": "healthy",
+            "heavy_idle_percent": 0.0,
+            "quiet": {
+                "decision": "refuse",
+                "reason": "disabled"
+            }
+        }))
+        .unwrap();
+        assert_eq!(refuse_decision.quiet_refusal(), Some("disabled"));
+        refuse_decision.keep_quiet_admission();
+        assert!(refuse_decision.quiet_refusal().is_none());
+    }
 }

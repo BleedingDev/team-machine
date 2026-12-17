@@ -1,7 +1,7 @@
 //! machine-local trust registry for device X25519 keys.
 //!
 //! the Cloudflare enrollment registry is deliberately not an authority: a compromised Worker can replace any row it serves.
-//! a phone POST only creates a *pending* record; the owner promotes it with `tm app relay device approve <request-id>` after comparing the fingerprint out of band, so a photographed QR can never make a key trusted. only approved keys reach `list`, which the cloud writer's capability authority reads.
+//! a phone POST only creates a *pending* record; the owner promotes it locally after comparing the fingerprint out of band, so a photographed QR can never make a key trusted. only approved keys reach `list`, which the cloud writer's capability authority reads.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -101,6 +101,22 @@ pub struct PendingDeviceV1 {
     pub key_fingerprint: String,
     pub requested_at_ms: u64,
     pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PendingApproval {
+    pub direct: bool,
+    pub request_id: String,
+    pub key_fingerprint: String,
+    pub expires_at_ms: u64,
+    pub verification: Option<ApprovalVerification>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ApprovalVerification {
+    System,
+    Pin,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -462,6 +478,27 @@ pub fn status(request_id: &str, now_ms: u64) -> Result<DeviceRecord, DeviceError
 
 pub fn approve(request_id: &str, now_ms: u64) -> Result<ActiveDeviceV1, DeviceError> {
     approve_at(&control_dir().map_err(storage)?, request_id, now_ms)
+}
+
+pub(crate) fn pending_approval(now_ms: u64) -> Option<PendingApproval> {
+    let pending = read_registry(&control_dir().ok()?).ok()?.pending?;
+    if pending.expires_at_ms <= now_ms {
+        return None;
+    }
+    let verification = if cfg!(target_os = "macos") {
+        Some(ApprovalVerification::System)
+    } else if crate::human_auth::load_pin().ok().flatten().is_some() {
+        Some(ApprovalVerification::Pin)
+    } else {
+        None
+    };
+    Some(PendingApproval {
+        direct: pending.network_id == DIRECT_NETWORK_ID,
+        request_id: pending.request_id,
+        key_fingerprint: pending.key_fingerprint,
+        expires_at_ms: pending.expires_at_ms,
+        verification,
+    })
 }
 
 pub fn deny(request_id: &str, now_ms: u64) -> Result<PendingDeviceV1, DeviceError> {

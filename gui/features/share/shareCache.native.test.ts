@@ -105,10 +105,15 @@ test('streams a URL to the cache and rejects oversized or unsuccessful responses
     expect(progress).toEqual([0, 3, 6])
 
     globalThis.fetch = Object.assign(
-      async () => new Response(null, { headers: { 'content-length': '268435457' } }),
+      async () => new Response(null, { headers: { 'content-length': '648482270' } }),
       { preconnect: originalFetch.preconnect },
     )
-    await expect(cacheShareFile({ ...item, id: 'too-large' }, 'https://example.invalid/large')).rejects.toThrow('256 MB')
+    await expect(cacheShareFile({ ...item, id: 'large-mov' }, 'https://example.invalid/mov')).resolves.toBeDefined()
+    globalThis.fetch = Object.assign(
+      async () => new Response(null, { headers: { 'content-length': '4294967297' } }),
+      { preconnect: originalFetch.preconnect },
+    )
+    await expect(cacheShareFile({ ...item, id: 'too-large' }, 'https://example.invalid/large')).rejects.toThrow('4096 MB')
     globalThis.fetch = Object.assign(
       async () => new Response('error', { status: 400 }),
       { preconnect: originalFetch.preconnect },

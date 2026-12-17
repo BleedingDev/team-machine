@@ -589,23 +589,22 @@ export async function fetchActiveCloudProjectJSON<Result>(options: {
   })
 }
 
-export async function fetchActiveCloudWorkspaceFile(options: {
-  readonly projectID: string
+// a read in a project's checkout, or under a machine's home when it names the machine instead.
+export async function fetchActiveCloudWorkspaceFile(options: ({ readonly projectID: string } | { readonly machineID: string }) & {
   readonly path: string
   readonly requestPath: string
   readonly query?: string
   readonly fetch?: FetchRequest
 }) {
-  const resolved = await requireActiveControlPlane().resolveProject(options.projectID)
+  const project = 'projectID' in options ? { project_id: options.projectID } : {}
+  const machineID = 'machineID' in options
+    ? options.machineID
+    : (await requireActiveControlPlane().resolveProject(options.projectID)).machineID
   const client = await activeCapabilityClient(
     null,
-    {
-      purpose: 'workspace-file',
-      project_id: options.projectID,
-      path: options.path,
-    },
+    { purpose: 'workspace-file', ...project, path: options.path },
     options.fetch,
-    resolved.machineID,
+    machineID,
   )
   return client.fetch(options.requestPath, options.query)
 }

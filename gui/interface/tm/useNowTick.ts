@@ -1,29 +1,50 @@
-import { startTransition, useEffect, useRef, useState } from 'react'
+import { createContext, startTransition, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { nowMs } from '~/features/tm/now'
 import { cancelScrollUpdate, deferWhileScrolling } from '~/features/tm/zero/scrollUpdates'
+
+type Listener = (now: number) => void
+type Scope = RefObject<Set<Listener> | null>
+export const ClockScope = createContext<Scope | null>(null)
+
+// keep the scope stable so covering a list doesn't re-render each clock reader.
+export function useClockScope(active: boolean) {
+  const scope = useRef<Set<Listener> | null>(null)
+  useLayoutEffect(() => {
+    const pending = scope.current
+    scope.current = active ? null : new Set()
+    if (active && pending?.size) publish(pending)
+  }, [active])
+  return scope
+}
+
+function publish(listeners: Set<Listener>) {
+  const now = nowMs()
+  startTransition(() => {
+    for (const notify of listeners) notify(now)
+  })
+}
 
 const clocks = new Map<number, ReturnType<typeof createClock>>()
 
 function createClock(intervalMs: number) {
   let timer: ReturnType<typeof setInterval>
-  const listeners = new Set<(now: number) => void>()
-  const flush = () => {
-    const now = nowMs()
-    // a clock tick is never urgent: as a transition it yields to scrolling and input
-    startTransition(() => {
-      for (const notify of listeners) notify(now)
-    })
-  }
+  const listeners = new Set<Listener>()
+  const flush = () => publish(listeners)
   return {
-    subscribe(listener: (now: number) => void) {
+    subscribe(listener: Listener, scope: Scope | null) {
+      const notify = (now: number) => {
+        if (scope?.current) scope.current.add(listener)
+        else listener(now)
+      }
       if (!listeners.size) {
         timer = setInterval(() => {
           if (!deferWhileScrolling(flush)) flush()
         }, intervalMs)
       }
-      listeners.add(listener)
+      listeners.add(notify)
       return () => {
-        listeners.delete(listener)
+        listeners.delete(notify)
+        scope?.current?.delete(listener)
         if (!listeners.size) {
           clearInterval(timer)
           cancelScrollUpdate(flush)
@@ -33,19 +54,24 @@ function createClock(intervalMs: number) {
   }
 }
 
-export function useNowTick(intervalMs = 30_000, enabled = true) {
-  const [now, setNow] = useState(nowMs)
+export function useClockTick(notify: Listener, intervalMs = 30_000, enabled = true) {
+  const scope = useContext(ClockScope)
   const wasEnabled = useRef(enabled)
   useEffect(() => {
     const resuming = enabled && !wasEnabled.current
     wasEnabled.current = enabled
     if (!enabled) return
     if (resuming) {
-      startTransition(() => setNow(nowMs()))
+      startTransition(() => notify(nowMs()))
     }
     let clock = clocks.get(intervalMs)
     if (!clock) clocks.set(intervalMs, (clock = createClock(intervalMs)))
-    return clock.subscribe(setNow)
-  }, [enabled, intervalMs])
+    return clock.subscribe(notify, scope)
+  }, [enabled, intervalMs, notify, scope])
+}
+
+export function useNowTick(intervalMs = 30_000, enabled = true) {
+  const [now, setNow] = useState(nowMs)
+  useClockTick(setNow, intervalMs, enabled)
   return now
 }

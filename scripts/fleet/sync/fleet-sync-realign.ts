@@ -1614,6 +1614,10 @@ function startWarmer(checkout: Checkout) {
 async function salvageTree(repo: string, worktree: string, base: string, label: string, skips: string, published: boolean) {
   const checkout = new Checkout(basename(repo), 'main', '', resolve(repo))
   checkout.env.GIT_SSH_COMMAND = process.env.GIT_SSH_COMMAND
+  const main = checkout.probe('rev-parse', '-q', '--verify', 'refs/remotes/origin/HEAD') ||
+    checkout.probe('rev-parse', '-q', '--verify', 'refs/remotes/origin/main')
+  // chaining to the last salvage tip would otherwise republish a replaced history.
+  if (main) requireOk(checkout.probe('merge-base', main, base), 'unrelated archive base; retaining the tree locally')
   const common = resolve(checkout.root, checkout.gitText('rev-parse', '--git-common-dir'))
   const scratch = temp()
   const index = join(scratch, 'index')
@@ -1640,8 +1644,6 @@ Validation: none (preservation only)`, base)
       if (attrs[i + 2] === 'unset' || /(^|\/)\.build\/|(?:package-lock\.json|bun\.lockb?|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|Package\.resolved|\.lock\.json)$/.test(path)) continue
       kept.push(path)
     }
-    const main = tree.probe('rev-parse', '-q', '--verify', 'refs/remotes/origin/HEAD') ||
-      tree.probe('rev-parse', '-q', '--verify', 'refs/remotes/origin/main')
     if (published && (!kept.length || main && [...batches(kept)].every(batch =>
       !tree.git(['--literal-pathspecs', 'diff', '--quiet', main, dirt, '--', ...batch]).code))) return 'clean'
     const branch = `tm/salvage-${host}-${basename(repo)}`
@@ -1820,10 +1822,10 @@ async function main(args: string[]) {
     for (let i = fast ? 1 : 0; i + 2 < args.length; i += 3) targets.push([args[i], args[i + 1], args[i + 2]])
   }
   const checkouts = targets.map(target => new Checkout(...target))
-  if (fast) return await fastForward(checkouts)
   let unlock: () => void
   try { unlock = await passLock() } catch (error) { console.error(errorMessage(error)); return 75 }
   try {
+    if (fast) return await fastForward(checkouts)
     const warmers: (() => Promise<void>)[] = []
     for (const checkout of checkouts) await report(checkout, warmers)
     for (const wait of warmers) await wait()

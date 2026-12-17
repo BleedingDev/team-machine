@@ -226,12 +226,30 @@ fn boot_ms() -> Result<u64> {
     crate::startup_recovery::platform_boot_time_ms().context("OS boot time unavailable")
 }
 
+// noise_wait is set by the admission gate only after the queue and resource
+// checks pass. a heavy backfill must restore normal priority.
+fn waiting(state: &WindowState, id: &str) -> bool {
+    state.grants.is_empty()
+        && state.pending.iter().any(|entry| {
+            entry.id == id
+                && entry.kind == WindowKind::Quiet
+                && entry.noise_wait
+                && !entry.unavailable
+                && windows::holder_alive(entry.holder_pid, entry.holder_started_ms)
+        })
+}
+
+pub(crate) fn prepare(id: &str) -> bool {
+    windows::configured_local_policy().is_ok_and(|policy| policy.quiet_background_jobs)
+        && windows::snapshot().is_ok_and(|state| waiting(&state, id))
+}
+
 fn held(state: &WindowState, id: &str) -> bool {
     state.grants.iter().any(|entry| {
         entry.kind == WindowKind::Quiet
             && entry.id == id
             && windows::holder_alive(entry.holder_pid, entry.holder_started_ms)
-    })
+    }) || waiting(state, id)
 }
 
 pub(crate) fn apply(

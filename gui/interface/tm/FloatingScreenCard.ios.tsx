@@ -20,7 +20,7 @@ export const FloatingScreenCard = memo(function FloatingScreenCard({
       overscrollMinimize={false}
       {...stack}
     >
-      {() => <RemoteScreen host={host} />}
+      {({ archive }) => <RemoteScreen host={host} onClose={archive} />}
     </FloatingPipCard>
   )
 })

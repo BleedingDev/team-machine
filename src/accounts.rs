@@ -2506,7 +2506,7 @@ fn status_for(
 pub(crate) fn cached_statuses_for_providers<C: AccountConfiguration + ?Sized>(
     cfg: &C,
 ) -> BTreeMap<String, Vec<AccountStatusSnapshot>> {
-    let state = AccountState::load().unwrap_or_default();
+    let state = AccountState::load_cached().unwrap_or_default();
     let mut out = BTreeMap::new();
     for provider_name in cfg.configured_provider_names() {
         let Ok(provider) = AccountProvider::parse(&provider_name) else {
@@ -2524,7 +2524,11 @@ pub(crate) fn cached_statuses_for_provider<C: AccountConfiguration + ?Sized>(
     cfg: &C,
     provider: &AccountProvider,
 ) -> Vec<AccountStatusSnapshot> {
-    cached_provider_statuses(cfg, provider, &AccountState::load().unwrap_or_default())
+    cached_provider_statuses(
+        cfg,
+        provider,
+        &AccountState::load_cached().unwrap_or_default(),
+    )
 }
 
 fn cached_provider_statuses<C: AccountConfiguration + ?Sized>(
@@ -2612,6 +2616,27 @@ impl AccountState {
             })
         });
         true
+    }
+
+    fn load_cached() -> Result<std::sync::Arc<Self>> {
+        let path = state_path()?;
+        let stamp = account_file_stamp(&path);
+        let cache = ACCOUNT_STATE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(guard) = cache.lock()
+            && let Some((cached_path, cached_stamp, cached_state)) = guard.as_ref()
+            && *cached_path == path
+            && *cached_stamp == stamp
+        {
+            return Ok(std::sync::Arc::clone(cached_state));
+        }
+        let state = std::sync::Arc::new(Self::load()?);
+        let post_stamp = account_file_stamp(&path);
+        if post_stamp == stamp
+            && let Ok(mut guard) = cache.lock()
+        {
+            *guard = Some((path, post_stamp, std::sync::Arc::clone(&state)));
+        }
+        Ok(state)
     }
 
     fn load() -> Result<Self> {
@@ -2722,7 +2747,59 @@ impl AccountState {
             TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::write(&temp, bytes).with_context(|| format!("write {}", temp.display()))?;
-        std::fs::rename(&temp, &path).with_context(|| format!("replace {}", path.display()))
+        std::fs::rename(&temp, &path).with_context(|| format!("replace {}", path.display()))?;
+        if let Some(cache) = ACCOUNT_STATE_CACHE.get()
+            && let Ok(mut guard) = cache.lock()
+        {
+            *guard = None;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AccountFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+type AccountStateCacheEntry = (
+    std::path::PathBuf,
+    Option<AccountFileStamp>,
+    std::sync::Arc<AccountState>,
+);
+
+static ACCOUNT_STATE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<AccountStateCacheEntry>>> =
+    std::sync::OnceLock::new();
+
+fn account_file_stamp(path: &std::path::Path) -> Option<AccountFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(AccountFileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(AccountFileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
     }
 }
 
@@ -3286,7 +3363,7 @@ pub(crate) fn launch_account_reset_at_ms(
 ) -> Option<u64> {
     let provider = AccountProvider::parse(&metadata.provider).ok()?;
     let account = metadata.name.as_deref()?;
-    let state = AccountState::load().ok()?;
+    let state = AccountState::load_cached().ok()?;
     if is_quota_refused(&state, &provider, account, model)
         && let Some(reset_at_ms) = state
             .quota_refusals
@@ -3306,7 +3383,7 @@ pub(crate) fn launch_account_provider_limit(
 ) -> Option<(String, Option<u64>, u64)> {
     let provider = AccountProvider::parse(&metadata.provider).ok()?;
     let account = metadata.name.as_deref()?;
-    let state = AccountState::load().ok()?;
+    let state = AccountState::load_cached().ok()?;
     if is_quota_refused(&state, &provider, account, model)
         && let Some(refusal) = state
             .quota_refusals
@@ -3351,7 +3428,7 @@ pub(crate) fn launch_account_provider_limit(
 pub(crate) fn launch_account_status(metadata: &LaunchAccountMetadata) -> Option<AccountStatus> {
     let provider = AccountProvider::parse(&metadata.provider).ok()?;
     let account = metadata.name.as_deref()?;
-    AccountState::load()
+    AccountState::load_cached()
         .ok()
         .map(|state| status_for(&state, &provider, account).status)
 }
@@ -3367,7 +3444,7 @@ pub(crate) fn launch_account_quota_recovered(
     let Some(account) = metadata.name.as_deref() else {
         return false;
     };
-    let Ok(state) = AccountState::load() else {
+    let Ok(state) = AccountState::load_cached() else {
         return false;
     };
     if !status_row_covers(&provider, model) || is_quota_refused(&state, &provider, account, model) {
@@ -8442,5 +8519,44 @@ done
         .unwrap()
         .unwrap();
         assert!(person.metadata.name.is_some());
+    }
+
+    #[test]
+    fn account_state_load_cached_reuses_unchanged_and_reloads_on_replace() {
+        let (_guard, _temp) = crate::test_env::EnvGuard::temp_state_home();
+        let initial = AccountState::load_cached().unwrap();
+        let initial_again = AccountState::load_cached().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&initial, &initial_again));
+
+        let mut updated = AccountState::default();
+        updated
+            .paused_accounts
+            .insert("claude:work".into(), AccountStatus::Active);
+        updated.save().unwrap();
+
+        let after_save = AccountState::load_cached().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&initial, &after_save));
+        assert!(after_save.paused_accounts.contains_key("claude:work"));
+        let after_save_again = AccountState::load_cached().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&after_save, &after_save_again));
+
+        // simulate an external process atomically replacing state.json without touching our cache.
+        let path = state_path().unwrap();
+        let mut external = AccountState::default();
+        external
+            .paused_accounts
+            .insert("codex:personal".into(), AccountStatus::Active);
+        let tmp = path.with_extension("json.external-tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&external).unwrap()).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+
+        let after_external = AccountState::load_cached().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&after_save, &after_external));
+        assert!(
+            after_external
+                .paused_accounts
+                .contains_key("codex:personal")
+        );
+        assert!(!after_external.paused_accounts.contains_key("claude:work"));
     }
 }

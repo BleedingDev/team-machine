@@ -106,12 +106,8 @@ fn print_status(status: &LoadGovernorStatus) {
     }
     let gov = &status.governor;
     println!(
-        "governor  enabled={}  floor={:.0}%  ceiling={:.0}%  window={}s  cooldown={}s",
-        gov.enabled,
-        gov.floor_idle_percent,
-        gov.ceiling_peer_idle_percent,
-        gov.sustained_window_seconds,
-        gov.cooldown_seconds,
+        "governor  enabled={}  floor={:.0}%  window={}s  cooldown={}s",
+        gov.enabled, gov.floor_idle_percent, gov.sustained_window_seconds, gov.cooldown_seconds,
     );
     if let Some(start_ms) = gov.sustained_start_ms {
         let now = crate::events::now_ms();

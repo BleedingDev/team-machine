@@ -16,7 +16,7 @@
   --tm-mark-room: 0px;
   min-width: 180px;
   padding: 4px;
-  border: 0.5px solid var(--tm-elevated-border);
+  border: 0;
   border-radius: 10px;
   background: var(--tm-elevated-bg);
   box-shadow: var(--tm-elevated-shadow);
@@ -130,7 +130,6 @@
   min-width: 0;
   padding: 20px 0 0;
   border: 0;
-  border-top: 0.5px solid var(--tm-elevated-border);
   border-radius: 28px 28px 0 0;
   background: var(--tm-elevated-bg);
   box-shadow: 0 -4px 20px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.5));
@@ -250,9 +249,26 @@
   color: var(--color10);
 }
 
+/* a submenu row names its current value on the same line, before the chevron */
+.tm-menu-item[aria-haspopup] {
+  flex-wrap: nowrap;
+}
+
+.tm-menu-item[aria-haspopup] > .tm-menu-subtitle {
+  flex-basis: auto;
+  margin-left: auto;
+  padding-left: 24px;
+  font-size: inherit;
+}
+
+.tm-menu-item[aria-haspopup]:has(> .tm-menu-subtitle)::after {
+  margin-left: 0;
+  padding-left: 8px;
+}
+
 .tm-hint {
   padding: 3px 7px;
-  border: 0.5px solid var(--tm-elevated-border);
+  border: 0;
   border-radius: 6px;
   background: var(--tm-elevated-bg);
   box-shadow: var(--tm-elevated-shadow);
@@ -287,31 +303,23 @@
   width: 8px;
   height: 8px;
   box-sizing: border-box;
-  border: 0.5px solid var(--tm-elevated-border);
+  border: 0;
   background: var(--tm-elevated-bg);
   rotate: 45deg;
 }
 
 .tm-menu-arrow[data-side='bottom'] {
   top: -3.5px;
-  border-right-color: transparent;
-  border-bottom-color: transparent;
 }
 
 .tm-menu-arrow[data-side='top'] {
   bottom: -3.5px;
-  border-left-color: transparent;
-  border-top-color: transparent;
 }
 
 .tm-menu-arrow[data-side='inline-end'] {
   left: -3.5px;
-  border-top-color: transparent;
-  border-right-color: transparent;
 }
 
 .tm-menu-arrow[data-side='inline-start'] {
   right: -3.5px;
-  border-bottom-color: transparent;
-  border-left-color: transparent;
 }

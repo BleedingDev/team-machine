@@ -1022,7 +1022,7 @@ async fn mirror_projects_and_machines_to_sync(
                 retention: m.retention.as_ref(),
                 launch_admission: crate::sync::machine_resources::launch_admission(
                     m,
-                    engine.as_ref(),
+                    engine.as_deref(),
                     now_ms,
                 ),
                 legacy_inbox: is_self.then_some(crate::sync::writer::LegacyInboxProjection {
@@ -1091,7 +1091,10 @@ async fn mirror_projects_and_machines_to_sync(
         let id = state.machine.id().to_owned();
         let participant = state.participant;
         tokio::task::spawn_blocking(move || {
-            crate::fleet_policies::configuration(&label, &id, participant)
+            let mut config = crate::fleet_policies::configuration(&label, &id, participant);
+            config.pending_device_approval =
+                crate::cloud_devices::pending_approval(crate::session::now_ms());
+            config
         })
         .await
         .ok()

@@ -32,23 +32,16 @@ const cardOuter = style(column, {
     default: 'light-dark(#ffffff, #1e1e22)',
     hover: 'light-dark(#ffffff, #232328)',
   },
-  borderWidth: 1,
-  borderStyle: 'solid',
-  borderColor: {
-    default: 'light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.10))',
-    hover: 'light-dark(rgba(0, 0, 0, 0.16), rgba(255, 255, 255, 0.18))',
-  },
   boxShadow: '0 1px 4px rgba(0, 0, 0, 0.06)',
   userSelect: 'none',
   opacity: { default: 1, active: 0.86 },
 })
 
 const cardSelected = style(cardOuter, {
-  borderColor: {
-    default: 'light-dark(#007aff, #0a84ff)',
-    hover: 'light-dark(#007aff, #0a84ff)',
+  backgroundColor: {
+    default: 'light-dark(#e3eeff, #1b2a42)',
+    hover: 'light-dark(#e3eeff, #1b2a42)',
   },
-  boxShadow: '0 0 0 1px light-dark(#007aff, #0a84ff), 0 2px 8px rgba(0, 122, 255, 0.14)',
 })
 
 const cardHeader = style(column, {
@@ -202,6 +195,9 @@ const optionPills = style(column, {
 })
 
 const optionPill = style(text, singleLine, {
+  alignSelf: 'flex-start',
+  maxWidth: '100%',
+  boxSizing: 'border-box',
   fontFamily: 'var(--f-family)',
   fontSize: 9.5,
   lineHeight: '13px',

@@ -15,26 +15,30 @@ import { feedNeedsYou } from '../feedPip'
 import { useShownSection, workspaceSections, type ShellTab } from './sections'
 import type { Animatable } from './sidebarGlide'
 
+const STRIP_PAD = 4
+const STRIP_GAP = 4
+const STRIP_BUTTON = 28
+
 const sectionStripWrap = style(column, {
   position: 'relative',
   flexShrink: 0,
-  paddingInline: 12,
-  paddingBottom: 10,
+  paddingInline: 10,
+  paddingBottom: 12,
 })
 
 const sectionStripTrack = style(row, {
   position: 'relative',
-  height: 34,
+  height: STRIP_BUTTON + 2 * STRIP_PAD,
   borderRadius: 999,
-  padding: 3,
-  gap: 2,
+  padding: STRIP_PAD,
+  gap: STRIP_GAP,
   alignItems: 'center',
   backgroundColor: 'light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06))',
 })
 
 const sectionStripButton = style(row, fill, {
   position: 'relative',
-  height: 26,
+  height: STRIP_BUTTON,
   minWidth: 0,
   borderRadius: 999,
   alignItems: 'center',
@@ -52,10 +56,10 @@ const activeSectionStripButton = style(sectionStripButton, { backgroundColor: 't
 const SECTION_COUNT = workspaceSections.length
 const sectionPill = style({
   position: 'absolute',
-  top: 4,
-  left: 3,
-  height: 26,
-  width: `calc((100% - ${6 + 2 * (SECTION_COUNT - 1)}px) / ${SECTION_COUNT})`,
+  top: STRIP_PAD,
+  left: STRIP_PAD,
+  height: STRIP_BUTTON,
+  width: `calc((100% - ${2 * STRIP_PAD + STRIP_GAP * (SECTION_COUNT - 1)}px) / ${SECTION_COUNT})`,
   borderRadius: 999,
   backgroundColor: 'light-dark(#ffffff, rgba(255, 255, 255, 0.16))',
   boxShadow: '0 1px 2px rgba(0, 0, 0, 0.08)',
@@ -71,7 +75,7 @@ const pillAt = (now: number) => {
   const t = Math.min(1, (now - pillGlide.start) / PILL_GLIDE_MS)
   return pillGlide.from + (pillGlide.to - pillGlide.from) * (1 - (1 - t) ** 3)
 }
-const pillTransform = (index: number) => `translateX(calc(${index} * (100% + 2px)))`
+const pillTransform = (index: number) => `translateX(calc(${index} * (100% + ${STRIP_GAP}px)))`
 
 function SectionPill({ index }: { index: number }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -92,8 +96,8 @@ function SectionPill({ index }: { index: number }) {
 
 const sectionStripDot = style(column, {
   position: 'absolute',
-  top: 5,
-  right: 12,
+  top: 6,
+  right: 14,
   width: 5,
   height: 5,
   borderRadius: 3,

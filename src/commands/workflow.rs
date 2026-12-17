@@ -2206,15 +2206,9 @@ fn run_bun_protocol(
     let mut stdout_file = tempfile::tempfile().context("create script stdout")?;
     let mut stderr_file = tempfile::tempfile().context("create script stderr")?;
 
+    // a process group is all the timeout kill needs; a pre_exec hook would force a fork of the whole daemon per script.
     #[cfg(unix)]
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    command.process_group(0);
 
     let mut child = command
         .stdin(stdin_file)

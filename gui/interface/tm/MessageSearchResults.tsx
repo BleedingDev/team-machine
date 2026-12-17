@@ -16,9 +16,9 @@ const retry = style({ cursor: 'pointer', color: 'var(--color12)', fontWeight: '6
 
 type Search = { query: string; hits: readonly ApiSearchHit[]; state: 'loading' | 'done' | 'error' }
 
-// message text is never in Zero: the daemon's fleet search answers on demand,
-// and a result opens its chat at the message.
-export function MessageSearchResults({ query, topInset = 0, onOpenSession }: { query: string; topInset?: number; onOpenSession: (id: string) => void }) {
+// message text is never in Zero: the daemon's fleet search answers on demand, and
+// undefined means the query is too short or the daemon is unreachable
+export function useMessageSearch(query: string, limit = RESULT_LIMIT) {
   const connection = useTeamMachineConnectionValue()
   const [search, setSearch] = useState<Search>()
   const [attempt, setAttempt] = useState(0)
@@ -30,7 +30,7 @@ export function MessageSearchResults({ query, topInset = 0, onOpenSession }: { q
     const timer = setTimeout(() => {
       setSearch((current) => ({ query: trimmed, hits: current?.query === trimmed ? current.hits : [], state: 'loading' }))
       new TeamMachineClient({ baseUrl: connection.url, token: connection.token, pin: connection.pin })
-        .search(trimmed, RESULT_LIMIT, { signal: controller.signal })
+        .search(trimmed, limit, { signal: controller.signal })
         .then(
           (response) => setSearch({ query: trimmed, hits: response.hits, state: 'done' }),
           () => {
@@ -42,18 +42,30 @@ export function MessageSearchResults({ query, topInset = 0, onOpenSession }: { q
       clearTimeout(timer)
       controller.abort()
     }
-  }, [attempt, connection.pin, connection.token, connection.url, enabled, trimmed])
-  if (!enabled || search?.query !== trimmed) return null
-  const open = (hit: ApiSearchHit) => {
-    requestChatAnchor({ sessionId: hit.session_id, seq: hit.seq ?? undefined, tsMs: hit.ts_ms })
-    onOpenSession(hit.session_id)
-  }
+  }, [attempt, connection.pin, connection.token, connection.url, enabled, limit, trimmed])
+  if (!enabled) return undefined
+  // a new query reads as loading until its debounce fires
+  const current = search?.query === trimmed ? search : { query: trimmed, hits: [], state: 'loading' as const }
+  return { ...current, retry: () => setAttempt((value) => value + 1) }
+}
+
+// a hit opens its chat at the message
+export function openMessageHit(hit: ApiSearchHit, open: (sessionId: string) => void) {
+  requestChatAnchor({ sessionId: hit.session_id, seq: hit.seq ?? undefined, tsMs: hit.ts_ms })
+  open(hit.session_id)
+}
+
+// the narrow sidebar's message results under its own search field
+export function MessageSearchResults({ query, onOpenSession }: { query: string; onOpenSession: (id: string) => void }) {
+  const search = useMessageSearch(query)
+  if (!search) return null
+  const trimmed = search.query
   return (
-    <div {...results} style={topInset ? { paddingTop: topInset } : undefined}>
+    <div {...results}>
       <SidebarSectionLabel
         title="Messages"
         trailing={search.state === 'error'
-          ? <span {...retry} role="button" onClick={() => setAttempt((value) => value + 1)}>Retry</span>
+          ? <span {...retry} role="button" onClick={search.retry}>Retry</span>
           : undefined}
       />
       {search.state === 'loading' && search.hits.length === 0 ? <SidebarEmpty text="Searching…" /> : null}
@@ -65,7 +77,7 @@ export function MessageSearchResults({ query, topInset = 0, onOpenSession }: { q
           label={hit.title || hit.session_id}
           subtitle={snippet(hit.text, trimmed)}
           trailing={<SidebarEmpty text={relativeTime(hit.ts_ms)} />}
-          onPress={() => open(hit)}
+          onPress={() => openMessageHit(hit, onOpenSession)}
         />
       ))}
     </div>
@@ -73,7 +85,7 @@ export function MessageSearchResults({ query, topInset = 0, onOpenSession }: { q
 }
 
 // the line around the first matched term, so the reason a row matched shows
-function snippet(text: string, query: string): string {
+export function snippet(text: string, query: string): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   const lower = flat.toLowerCase()
   const at = query.toLowerCase().split(/\s+/).map((term) => lower.indexOf(term)).filter((index) => index >= 0).sort((a, b) => a - b)[0] ?? 0

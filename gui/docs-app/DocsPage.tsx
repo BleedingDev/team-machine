@@ -225,7 +225,7 @@ export function HomePage({ shell, prompt }: { shell: DocsShell; prompt: string }
                 </span>
               </button>
               <div className="ade-btn-store" role="group" aria-label="Download Team Machine">
-                <a href={MAC_DOWNLOAD_URL} className="ade-btn" aria-label="Download for Mac" title="Apple silicon, macOS 27 or later">
+                <a href={MAC_DOWNLOAD_URL} download className="ade-btn" aria-label="Download for Mac" title="Apple silicon, macOS 27 or later">
                   Mac
                 </a>
                 <a href={APP_STORE_URL} className="ade-btn" aria-label="Download for iOS on the App Store">

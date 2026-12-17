@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { style, useRouter } from 'one'
 import * as UI from 'one/ui'
 import { mountedCloudZeroConnection } from '~/features/tm/cloud/cloudZeroTarget'
+import { usePendingLocalDaemonStartup } from '~/features/tm/localDaemonStartup'
 import { nowMs } from '~/features/tm/now'
 import { IS_MACOS } from '~/features/tm/platform'
 import { providerLabel } from '~/features/tm/providerLabel'
@@ -26,6 +27,7 @@ export type ConnectionNoticeModel = { title: string; detail?: string; kind: Noti
 
 export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel | null {
   const { connection, reconnect } = useTeamMachineConnection()
+  const startup = usePendingLocalDaemonStartup(connection.url)
   const router = useRouter()
   const zeroState = useZeroConnectionState()
   const machineId = session?.machine_id
@@ -34,14 +36,14 @@ export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel
   )
   const name = machine?.label || 'your machine'
   // demo data has no connection of its own, only machines that are up or down
-  const real = connection.status !== 'fixture'
+  const real = !startup && connection.status !== 'fixture'
   const auth = real && (connection.failedStep === 'daemon-auth' || (!connection.failedStep && zeroState.name === 'needs-auth'))
   const setup = real && (connection.failedStep === 'app' || connection.status === 'disconnected')
   // the daemon poll stays quiet while sync is up, so sync falling back to connecting is the first sign of a lost daemon
   const syncReconnecting = real && connection.status === 'live' && zeroState.name === 'connecting'
   const reconnecting = (real && connection.status === 'connecting' && !auth) || syncReconnecting
   const unreachable = real && connection.status === 'error' && !auth && !setup
-  const machineDown = machine?.online === false
+  const machineDown = !startup && machine?.online === false
   const syncStopped = real && zeroState.name === 'error'
   const providerStopped = session?.state === 'errored'
   const limitWedged = session?.state === 'limit_wedged'

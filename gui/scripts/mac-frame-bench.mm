@@ -108,6 +108,18 @@ static NSSplitViewController* benchSplitController(NSViewController* vc) {
   return nil;
 }
 
+static NSSegmentedControl* benchTabControl(NSView* view) {
+  if (view.hiddenOrHasHiddenAncestor) return nil;
+  if ([view isKindOfClass:NSSegmentedControl.class]) {
+    NSSegmentedControl* seg = (NSSegmentedControl*)view;
+    if (seg.segmentCount >= 5) return seg;
+  }
+  for (NSView* child in view.subviews) {
+    if (NSSegmentedControl* found = benchTabControl(child)) return found;
+  }
+  return nil;
+}
+
 static NSView* benchDetailPane(NSWindow* window) {
   if (NSSplitView* split = benchSplitView(window.contentView)) {
     return split.arrangedSubviews.lastObject;
@@ -216,6 +228,8 @@ static NSArray<NSValue*>* benchSidebarScrubPoints(NSWindow* window) {
   double _nextActionAt;
   NSSplitViewController* _splitController;
   NSUInteger _toggleCount;
+  NSSegmentedControl* _tabControl;
+  NSUInteger _tabStep;
   double _carry;
 }
 
@@ -313,6 +327,14 @@ static NSArray<NSValue*>* benchSidebarScrubPoints(NSWindow* window) {
       }
       _toggleCount = 0;
       _nextActionAt = 0;
+    } else if ([benchMode isEqual:@"tabs"]) {
+      _tabControl = benchTabControl(_window.contentView);
+      if (!_tabControl) {
+        fprintf(stderr, "no 5-tab segmented control found for tabs\n");
+        exit(2);
+      }
+      _tabStep = 0;
+      _nextActionAt = 0;
     } else {
       [_window.delegate windowWillStartLiveResize:[NSNotification notificationWithName:NSWindowWillStartLiveResizeNotification object:_window]];
     }
@@ -328,6 +350,10 @@ static NSArray<NSValue*>* benchSidebarScrubPoints(NSWindow* window) {
   }
   if ([benchMode isEqual:@"open-close"]) {
     [self openClose:link elapsed:elapsed];
+    return;
+  }
+  if ([benchMode isEqual:@"tabs"]) {
+    [self tabs:link elapsed:elapsed];
     return;
   }
   if (elapsed >= 3) {
@@ -452,6 +478,40 @@ static NSArray<NSValue*>* benchSidebarScrubPoints(NSWindow* window) {
   printf("{\"hostTime\":%.6f,\"t\":%.3f,\"dt\":%.3f,\"budget\":%.3f,\"toggleMs\":%.3f,\"sidebarW\":%.1f,\"width\":%.0f}\n",
     link.timestamp, elapsed * 1000, _ticks ? (link.timestamp - _last) * 1000 : 0.,
     frameMs, toggleMs, sidebarW, _window.frame.size.width);
+  _last = link.timestamp;
+  ++_ticks;
+}
+
+// tab switching across 3 full cycles (1 cold first-visit pass + 2 warm passes) while measuring 120Hz display pacing.
+- (void)tabs:(CADisplayLink*)link elapsed:(double)elapsed {
+  const NSInteger count = _tabControl.segmentCount;
+  const NSUInteger totalSteps = (NSUInteger)count * 3;
+  const double stepInterval = 0.42;
+  if (_tabStep >= totalSteps && elapsed >= _nextActionAt + 0.4) {
+    [_link invalidate];
+    printf("{\"finished\":true,\"ticks\":%lu,\"hostTime\":%.6f,\"tabSwitches\":%lu}\n",
+      (unsigned long)_ticks, link.timestamp, (unsigned long)_tabStep);
+    fflush(stdout);
+    [NSApp terminate:nil];
+    return;
+  }
+  double switchMs = 0;
+  NSInteger activeTab = _tabControl.selectedSegment;
+  if (_tabStep < totalSteps && elapsed >= _nextActionAt) {
+    const NSInteger target = (NSInteger)((_tabStep + 1) % (NSUInteger)count);
+    const double before = CACurrentMediaTime();
+    _tabControl.selectedSegment = target;
+    [_tabControl sendAction:_tabControl.action to:_tabControl.target];
+    switchMs = (CACurrentMediaTime() - before) * 1000;
+    activeTab = target;
+    ++_tabStep;
+    _nextActionAt = elapsed + stepInterval;
+  }
+  const double frameMs = (link.targetTimestamp - link.timestamp) * 1000;
+  const NSUInteger pass = _tabStep == 0 ? 0 : (_tabStep - 1) / (NSUInteger)count;
+  printf("{\"hostTime\":%.6f,\"t\":%.3f,\"dt\":%.3f,\"budget\":%.3f,\"switchMs\":%.3f,\"tab\":%ld,\"pass\":%lu,\"width\":%.0f}\n",
+    link.timestamp, elapsed * 1000, _ticks ? (link.timestamp - _last) * 1000 : 0.,
+    frameMs, switchMs, (long)activeTab, (unsigned long)pass, _window.frame.size.width);
   _last = link.timestamp;
   ++_ticks;
 }

@@ -151,7 +151,8 @@ pub fn project_dir_for_create(cwd: &Path, parent_id: Option<&str>) -> Result<Pat
 
 /// the configured shared global lane's git dir, remote and cache dir; `None` while `tasks.global` is unset. the repository must already exist with a real remote: the lane never clones or invents either.
 pub(super) fn configured_global_lane() -> Result<Option<(PathBuf, GitTaskLane)>> {
-    let Some(settings) = crate::config_engine::runtime_global_engine()?.tasks.global else {
+    let engine = crate::config_engine::runtime_global_engine()?;
+    let Some(settings) = &engine.tasks.global else {
         return Ok(None);
     };
     let repo = PathBuf::from(paths::expand_home(&settings.repository));
@@ -171,7 +172,7 @@ pub(super) fn configured_global_lane() -> Result<Option<(PathBuf, GitTaskLane)>>
     let lane = GitTaskLane {
         scope: TaskLaneScope::Global,
         git_dir,
-        remote: Some(settings.remote),
+        remote: Some(settings.remote.clone()),
     };
     Ok(Some((lane_cache_dir(&lane), lane)))
 }
@@ -731,36 +732,13 @@ pub(super) fn git_common_dir_complete(repo: &Path) -> Result<PathBuf> {
     {
         return Ok(dir);
     }
-    let dir = git_common_dir_spawned(repo)?;
+    let dir = crate::git::common_dir(repo)?;
     if let Some(stamp) = stamp
         && let Ok(mut map) = resolved.lock()
     {
         map.insert(repo.to_path_buf(), (stamp, dir.clone()));
     }
     Ok(dir)
-}
-
-pub(super) fn git_common_dir_spawned(repo: &Path) -> Result<PathBuf> {
-    let output = git_worktree_output(
-        repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .with_context(|| format!("run git common-dir scan in {}", repo.display()))?;
-    if !output.status.success() {
-        bail!(
-            "git common-dir scan failed in {}: {}",
-            repo.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    if path.as_os_str().is_empty() {
-        bail!(
-            "git common-dir scan returned an empty path in {}",
-            repo.display()
-        );
-    }
-    Ok(path)
 }
 
 pub(super) fn task_remote(repo: &Path) -> Option<String> {

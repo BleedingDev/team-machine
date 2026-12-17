@@ -31,6 +31,17 @@ quiet_active() {
   done
   return 1
 }
+# a build step sizing its own temporary output scans only what it just wrote
+scratch=
+for path in "$@"; do
+  case $path in
+    -*) ;;
+    */../* | */..) scratch= && break ;;
+    /tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) scratch=1 ;;
+    *) scratch= && break ;;
+  esac
+done
+[ -n "$scratch" ] && exec /usr/bin/du "$@"
 if [ "$1" = -x ] && [ "$2" = -k ] && [ "$3" = -d ] && [ "$4" = 1 ] && [ $# -gt 4 ] &&
   [ "$(ps -o nice= -p $$)" -ge 19 ]; then
   shift 4

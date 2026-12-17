@@ -1,9 +1,10 @@
 import type { OverviewListItem } from './overviewGridNativeTypes'
 import { overviewListItemSize } from './overviewGridNativeModel'
+import type { OverviewRowSizes } from './overviewRowMetrics'
 
-export function overviewItemEnds(items: readonly OverviewListItem[], retro = false): number[] {
+export function overviewItemEnds(items: readonly OverviewListItem[], sizes: OverviewRowSizes): number[] {
   let height = 0
-  return items.map((item) => (height += overviewListItemSize(item, retro)))
+  return items.map((item) => (height += overviewListItemSize(item, sizes)))
 }
 
 export function overviewSessionWindow(

@@ -473,14 +473,12 @@ impl HistoryIndex {
             }
             Some(stamp)
         } else {
-            let directories: HashSet<_> = archive_scope_dirs(&ScopeFilter {
+            let listing = archive_session_dirs(&ScopeFilter {
                 scope: None,
                 all_scopes: true,
                 include_exited: true,
-            })?
-            .into_iter()
-            .map(|scope| scope.join("sessions"))
-            .collect();
+            })?;
+            let directories: HashSet<_> = listing.iter().collect();
             let removed = {
                 let mut statement = transaction.prepare_cached("SELECT path FROM directory")?;
                 let paths =
@@ -497,7 +495,7 @@ impl HistoryIndex {
                 )?;
             }
             for directory in directories {
-                sync_directory(&transaction, &directory, None, read_budget, &mut reads)?;
+                sync_directory(&transaction, directory, None, read_budget, &mut reads)?;
             }
             observed
         };

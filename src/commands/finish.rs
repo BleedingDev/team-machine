@@ -109,22 +109,88 @@ pub(crate) fn self_finish_exit_eligible(
         && session::agent_auto_reap_optin(record) != Some(false)
 }
 
-/// whether `id` has a direct worker child that has not exited. an unreadable census answers `true`: a destructive gate treats a child it could not see as present.
-pub(crate) fn has_live_worker_child(id: &str) -> bool {
-    live_worker_child_ids(id).map_or(true, |children| !children.is_empty())
+#[derive(Default)]
+struct FinishChildren {
+    workers: Vec<String>,
+    shells: Vec<String>,
 }
 
-fn live_worker_child_ids(id: &str) -> Result<Vec<String>> {
-    Ok(
-        crate::commands::control_verbs::live_descendants_complete(id)?
-            .into_iter()
-            .filter(|child| {
-                child.parent_id.as_deref() == Some(id)
-                    && matches!(child.kind, session::SessionKind::Worker)
-            })
-            .map(|child| child.id)
-            .collect(),
-    )
+fn owned_shell(parent: &SessionRecord, child: &SessionRecord) -> bool {
+    if child.roster_hidden != Some(true)
+        || !child.finish_notice_muted
+        || !child.headless
+        || !matches!(child.harness, crate::harness::Harness::Shell)
+    {
+        return false;
+    }
+    let remote = match &parent.execution_target {
+        Some(target) => target
+            .state
+            .get("remote")
+            .and_then(|v| v.as_str())
+            .map(std::path::PathBuf::from),
+        None if child.spawner_id.as_deref() == Some(&parent.id) => {
+            crate::execution_target::detached_shell_root(std::path::Path::new(&parent.cwd))
+        }
+        None => None,
+    };
+    let Some(root) = remote.as_deref().filter(|path| path.is_absolute()) else {
+        return false;
+    };
+    let Some(tree) = root.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    std::path::Path::new(&child.cwd).starts_with(root)
+        && matches!(child.command.as_slice(), [shell, flag, body]
+            if shell == "bash" && flag == "-lc" && body.contains(&format!("_tm_u=\"remoteshell-{tree}-$BASHPID-$RANDOM.scope\"")))
+}
+
+fn finish_children(parent: &SessionRecord) -> Result<FinishChildren> {
+    let descendants = crate::commands::control_verbs::live_descendants_complete(&parent.id)?;
+    Ok(classify_children(parent, &descendants))
+}
+
+fn classify_children(parent: &SessionRecord, descendants: &[SessionRecord]) -> FinishChildren {
+    let mut result = FinishChildren::default();
+    for child in descendants {
+        if child.parent_id.as_deref() != Some(&parent.id)
+            || !matches!(child.kind, session::SessionKind::Worker)
+        {
+            continue;
+        }
+        if !parent.finish_backstop
+            && owned_shell(parent, child)
+            && !descendants
+                .iter()
+                .any(|row| row.parent_id.as_deref() == Some(&child.id))
+        {
+            result.shells.push(child.id.clone());
+        } else {
+            result.workers.push(child.id.clone());
+        }
+    }
+    result
+}
+
+// stop only after grace, preservation and the final activity check. the owner
+// checks parentage again before stopping a shell a handoff may have moved.
+pub(crate) fn close_blocked(parent: &SessionRecord, cleanup: bool) -> Result<bool> {
+    let children = finish_children(parent)?;
+    if !children.workers.is_empty() {
+        return Ok(true);
+    }
+    if cleanup && !children.shells.is_empty() {
+        let started = std::time::Instant::now();
+        for id in children.shells {
+            if session::load_record_readonly(&parent.id)?.finished_at_ms != parent.finished_at_ms {
+                return Ok(true);
+            }
+            super::spawn::stop_owned_waited_session(&id, &parent.id, started)?;
+        }
+        // a remote stop may take seconds. recheck activity and custody on the next sweep.
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// session close signals every process carrying the session's `TM_SESSION`, and `setsid` does not change it. a process reparented to init dies with the session unless it set `TM_PROCESS_LIFETIME=independent`; say so while the finisher can still relaunch it marked.
@@ -353,27 +419,6 @@ fn slot_staffed(dir: &std::path::Path, mut ancestor: Option<String>) -> bool {
     false
 }
 
-/// a finishing worker must not abandon unpublished work: finish runs without the worktree adoption check `tm stop --successor` does, and the exit release would snapshot these trees ownerless. refuse while a tree holds uncommitted or unpublished work with no other live holder and no open task naming it. a person finishing deliberately is never refused.
-fn check_finish_custody(record: &SessionRecord, actor: &crate::events::ActionActor) -> Result<()> {
-    if actor.speaks_for_a_person() {
-        return Ok(());
-    }
-    let blockers = crate::worktree_lifecycle::finish_custody_blockers(record)?;
-    anyhow::ensure!(
-        blockers.is_empty(),
-        "session {} still holds work with no live owner or linked task: {}. \
-         commit and push the work, or have another live session that will keep it run \
-         `tm git worktree adopt <path>` for each listed tree; this session's own adoption never \
-         counts because its hold ends when it finishes. If the edits are not yours to land, \
-         hand the tree to the live session or person who owns them, or use `tm git worktree remove <path>` \
-         to archive this session's own checkout when no other holder needs it. Mentioning a tree in a task \
-         does not register a worktree hold; nothing was finished",
-        record.id,
-        blockers.join("; "),
-    );
-    Ok(())
-}
-
 fn named_wait_ids(result: &str) -> Vec<&str> {
     let mut ids = Vec::new();
     for (start, _) in result.match_indices("w-") {
@@ -539,7 +584,6 @@ pub fn run_finish(mut request: FinishRequest) -> Result<i32> {
     if let Some(finish) = execution_finish.as_mut() {
         finish.restore_on_drop = true;
     }
-    check_finish_custody(&record, &actor).map_err(&refused)?;
     if crate::authorization::current_session().is_some() {
         note_recent_human_conversation(&record, session::now_ms())?;
     }
@@ -573,8 +617,11 @@ pub fn run_finish(mut request: FinishRequest) -> Result<i32> {
         .map(crate::timeutil::parse_duration_ms)
         .transpose()?;
     // the close waits for live worker children (serve.rs finish_close_session), so they are named as of this read. an unreadable census holds the close too: stopping the leader while children hang off it orphans them.
-    let worker_kids = live_worker_child_ids(&record.id);
-    let child_hold = worker_kids.as_ref().map_or(true, |ids| !ids.is_empty());
+    let children = finish_children(&record);
+    let child_hold = children
+        .as_ref()
+        .map_or(true, |kids| !kids.workers.is_empty());
+    let shell_cleanup = children.as_ref().is_ok_and(|kids| !kids.shells.is_empty());
     // an eligible self-finish ends now instead of lingering through the default grace; explicit targets (including daemon-side and federated finishes) and explicit graces keep it.
     let grace_ms = if grace_ms.is_none()
         && request.session.is_none()
@@ -600,7 +647,7 @@ pub fn run_finish(mut request: FinishRequest) -> Result<i32> {
         handoff_content.as_deref().or(request.message.as_deref()),
     )
     .map_err(&refused)?;
-    let immediate_exit = !child_hold && grace_ms == Some(0);
+    let immediate_exit = !child_hold && !shell_cleanup && grace_ms == Some(0);
     if immediate_exit && let Some(finish) = execution_finish.as_mut() {
         finish.commit().map_err(&refused)?;
     }
@@ -716,7 +763,11 @@ pub fn run_finish(mut request: FinishRequest) -> Result<i32> {
     }
 
     if child_hold {
-        match worker_kids.ok().filter(|ids| !ids.is_empty()) {
+        match children
+            .ok()
+            .map(|kids| kids.workers)
+            .filter(|ids| !ids.is_empty())
+        {
             Some(children) => println!(
                 "finished {} (close held while worker child(ren) {} stay live; it closes after they end, resumable with `tm session resume {}`)",
                 record.id,
@@ -728,6 +779,11 @@ pub fn run_finish(mut request: FinishRequest) -> Result<i32> {
                 record.id, record.id
             ),
         }
+    } else if shell_cleanup {
+        println!(
+            "finished {} (the daemon will close its remote shells before exit)",
+            record.id
+        );
     } else if grace_ms == Some(0) {
         println!(
             "finished {} (ended; resumable with `tm session resume {}`)",
@@ -1398,6 +1454,64 @@ mod tests {
             finish_refusal: None,
             launch_token: None,
         }
+    }
+
+    #[test]
+    fn explicit_finish_only_releases_its_own_remote_shell_leaves() {
+        let mut parent = record();
+        parent.execution_target = Some(crate::execution_target::Binding {
+            id: "builder".into(),
+            adapter: Default::default(),
+            config: Default::default(),
+            state: serde_json::json!({"remote":"/work/tree"}),
+        });
+        let mut shell = record();
+        shell.id = "d123".into();
+        shell.parent_id = Some(parent.id.clone());
+        shell.roster_hidden = Some(true);
+        shell.finish_notice_muted = true;
+        shell.cwd = "/work/tree/sub".into();
+        shell.command = vec![
+            "bash".into(),
+            "-lc".into(),
+            r#"_tm_u="remoteshell-tree-$BASHPID-$RANDOM.scope""#.into(),
+        ];
+        let mut worker = shell.clone();
+        worker.id = "d456".into();
+        worker.harness = crate::harness::Harness::Claude;
+        let kids = classify_children(&parent, &[shell.clone(), worker.clone()]);
+        assert_eq!(kids.workers, ["d456"]);
+        assert_eq!(kids.shells, ["d123"]);
+        worker.parent_id = Some(shell.id.clone());
+        assert_eq!(
+            classify_children(&parent, &[shell.clone(), worker]).workers,
+            ["d123"]
+        );
+        parent.finish_backstop = true;
+        assert!(
+            classify_children(&parent, &[shell.clone()])
+                .shells
+                .is_empty()
+        );
+        parent.finish_backstop = false;
+        let mut sibling = shell.clone();
+        sibling.cwd = "/work/tree-other".into();
+        assert!(classify_children(&parent, &[sibling]).shells.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        parent.cwd = dir.path().display().to_string();
+        parent.execution_target = None;
+        let marker = dir.path().join(".tm-execution.json");
+        let mut mirror = serde_json::json!({
+            "mac": dir.path(), "remote": "/work/tree", "state": "live", "localShell": true
+        });
+        std::fs::write(&marker, mirror.to_string()).unwrap();
+        assert!(!owned_shell(&parent, &shell));
+        shell.spawner_id = Some(parent.id.clone());
+        assert!(owned_shell(&parent, &shell));
+        mirror["mac"] = "/different".into();
+        std::fs::write(&marker, mirror.to_string()).unwrap();
+        assert!(!owned_shell(&parent, &shell));
     }
 
     #[test]

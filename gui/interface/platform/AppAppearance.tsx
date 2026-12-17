@@ -1,14 +1,16 @@
 import '~/theme/one-ui.css'
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react'
 import { resolveThemeCssVars, useAppThemeId, useCustomTheme } from '~/theme/tintThemes'
 import { APP_FROST, ShadowSchemeContext } from '../tm/style'
 import { setAppTint } from './appTint'
 import { useMaterialSurfaces } from './useMaterialSurfaces'
 import { useSchemeWipe } from './SchemeWipe'
+import { applyDensity, useDensity } from './densityPref'
 
 export function AppAppearance({ children, scheme }: { children: ReactNode; scheme: 'light' | 'dark' }) {
   const [shown, wipe] = useSchemeWipe(scheme)
   const themeId = useAppThemeId()
+  const density = useDensity()
   const customTheme = useCustomTheme()
   // android's default theme reads material's roles, which settle after a scheme flip
   const material = useMaterialSurfaces()
@@ -16,6 +18,9 @@ export function AppAppearance({ children, scheme }: { children: ReactNode; schem
     () => resolveThemeCssVars(themeId, shown, customTheme),
     [themeId, shown, customTheme, material],
   )
+
+  // a saved density can arrive after the first render (web reads it asynchronously)
+  useLayoutEffect(() => applyDensity(density), [density])
 
   useEffect(() => {
     setAppTint(APP_FROST[shown])

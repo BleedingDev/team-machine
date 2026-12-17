@@ -470,9 +470,11 @@ pub fn process_is_owned_by_session(pid: u32, session_id: &str) -> bool {
 /// one environment value of a live process, for resource attribution. dead pids, unreadable environments and missing keys all mean "unattributed", never an error.
 pub(crate) fn process_env_value(pid: u32, key: &[u8]) -> Option<String> {
     let environment = process_environment(pid).ok()?;
-    environment_value(&environment, key)
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .map(str::to_string)
+    #[cfg(target_os = "linux")]
+    let value = linux_proc_entries(&environment).find_map(|entry| entry_value(entry, key))?;
+    #[cfg(not(target_os = "linux"))]
+    let value = environment_value(&environment, key)?;
+    std::str::from_utf8(value).ok().map(str::to_string)
 }
 
 /// the session a process claims via `TM_SESSION`, without the machine and lifetime checks of [`process_is_owned_by_session`]: a stale marker only protects, never authorizes a kill, since every kill revalidates through the strict path.
@@ -498,6 +500,8 @@ pub(crate) fn process_markers(pid: u32) -> Option<ProcessMarkers> {
     let environment = command.environment;
     #[cfg(not(target_os = "macos"))]
     let environment = process_environment(pid).ok()?;
+    #[cfg(target_os = "linux")]
+    let environment: Vec<_> = linux_proc_entries(&environment).collect();
     let text = |key: &[u8]| {
         environment_value(&environment, key)
             .and_then(|value| std::str::from_utf8(value).ok())
@@ -689,16 +693,11 @@ fn process_is_owned_by_session_on_machine(
     session_id: &str,
     machine_id: Option<&str>,
 ) -> bool {
-    #[cfg(target_os = "linux")]
-    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/environ")) else {
-        return false;
-    };
-    #[cfg(target_os = "linux")]
-    let environment: Vec<_> = linux_proc_entries(&bytes).collect();
-    #[cfg(not(target_os = "linux"))]
     let Ok(environment) = process_environment(pid) else {
         return false;
     };
+    #[cfg(target_os = "linux")]
+    let environment: Vec<_> = linux_proc_entries(&environment).collect();
     environment_is_owned_by_session(&environment, session_id, machine_id)
         && state_dir_matches(
             environment_value(&environment, b"TM_HOME"),
@@ -714,7 +713,8 @@ pub(crate) fn process_arguments(pid: u32) -> io::Result<Vec<Vec<u8>>> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn process_arguments(pid: u32) -> io::Result<Vec<Vec<u8>>> {
-    read_linux_proc_entries(pid, "cmdline")
+    let bytes = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+    Ok(linux_proc_entries(&bytes).map(<[u8]>::to_vec).collect())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -790,13 +790,13 @@ fn state_dir_matches(theirs_env: Option<&[u8]>, ours: Option<&std::path::Path>) 
 }
 
 fn environment_value<'a>(environment: &'a [impl AsRef<[u8]>], key: &[u8]) -> Option<&'a [u8]> {
-    environment.iter().find_map(|entry| {
-        let entry = entry.as_ref();
-        let split = entry.iter().position(|byte| *byte == b'=')?;
-        let (entry_key, value) = entry.split_at(split);
-        let value = value.get(1..)?;
-        (entry_key == key).then_some(value)
-    })
+    environment
+        .iter()
+        .find_map(|entry| entry_value(entry.as_ref(), key))
+}
+
+fn entry_value<'a>(entry: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    entry.strip_prefix(key)?.strip_prefix(b"=")
 }
 
 #[cfg(target_os = "macos")]
@@ -1069,21 +1069,22 @@ pub(crate) fn read_linux_proc_text(pid: u32, file: &str, buffer: &mut String) ->
 }
 
 #[cfg(target_os = "linux")]
-fn process_environment(pid: u32) -> io::Result<Vec<Vec<u8>>> {
-    read_linux_proc_entries(pid, "environ")
+fn process_environment(pid: u32) -> io::Result<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/environ"))
 }
 
 #[cfg(target_os = "linux")]
-fn read_linux_proc_entries(pid: u32, file: &str) -> io::Result<Vec<Vec<u8>>> {
-    let bytes = std::fs::read(format!("/proc/{pid}/{file}"))?;
-    Ok(linux_proc_entries(&bytes).map(<[u8]>::to_vec).collect())
-}
-
-#[cfg(target_os = "linux")]
-fn linux_proc_entries(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-    bytes
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
+fn linux_proc_entries(mut bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        // use the standard library's nul search and retain a final unterminated procfs field.
+        let entry = std::ffi::CStr::from_bytes_until_nul(bytes).map_or(bytes, |s| s.to_bytes());
+        bytes = bytes.get(entry.len() + 1..).unwrap_or_default();
+        Some(entry)
+    })
+    .filter(|entry| !entry.is_empty())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

@@ -574,9 +574,8 @@ pub(crate) fn cloud_lane(dir: &Path) -> Option<String> {
 pub(super) fn writable_task_lane(dir: &Path) -> Result<Option<GitTaskLane>> {
     let lane = git_lane_for_write(dir)?;
     if let Some(lane) = &lane {
-        let paused = crate::config_engine::runtime_global_engine()?
-            .tasks
-            .read_only_lanes;
+        let engine = crate::config_engine::runtime_global_engine()?;
+        let paused = &engine.tasks.read_only_lanes;
         if !paused.is_empty()
             && let Some(key) = crate::task_store::lane_key(
                 &lane.git_dir,
@@ -616,7 +615,7 @@ pub(super) fn cloud_records_for_read(
             Ok((scan_complete_matching(dir, project, &everything)?, false))
         },
     )?;
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    records.sort_by(TaskRecord::cmp_newest_first);
     Ok(records)
 }
 
@@ -950,6 +949,44 @@ pub(super) fn records_for_refs_noting(
         .collect())
 }
 
+// batch promised blobs outside the refs lock. cat-file must never fetch per task.
+pub(super) fn fetch_promised_task_blobs(lane: &GitTaskLane, present: &str) -> Result<bool> {
+    let missing = present
+        .lines()
+        .filter_map(|line| line.strip_suffix(" missing"))
+        .collect::<Vec<_>>();
+    if !missing.is_empty()
+        && LOCKED_READS.get().is_none()
+        && let Some(remote) = lane.remote.as_deref()
+    {
+        let promisor = format!("remote.{remote}.promisor");
+        if git_stdout(lane, &["config", "--type=bool", "--get", &promisor])?.as_deref()
+            == Some("true")
+        {
+            let (no_promisor, no_filter) = unfiltered_fetch_config(remote);
+            git_input(
+                lane,
+                &[
+                    "-c",
+                    &no_promisor,
+                    "-c",
+                    &no_filter,
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    remote,
+                    "--stdin",
+                ],
+                (missing.join("\n") + "\n").as_bytes(),
+            )
+            .context("fetch missing task objects")?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn shared_records_for_refs(
     lane: &GitTaskLane,
     mut refs: Vec<(String, String)>,
@@ -959,9 +996,10 @@ pub(super) fn shared_records_for_refs(
     // a blob id names its exact content, so a task object parsed once never needs cat-file or yaml again; the daemon's lane sync rereads every task ref each pass and nearly all are unchanged.
     let mut records = Vec::with_capacity(refs.len());
     if let Ok(cache) = task_object_cache().lock() {
-        refs.retain(|(id, oid)| match cache.get(oid) {
-            Some(record) if record.id == *id => {
-                records.push((id.clone(), Arc::clone(record), oid.clone()));
+        refs.retain_mut(|pair| match cache.get(&pair.1) {
+            Some(record) if record.id == pair.0 => {
+                let (id, oid) = std::mem::take(pair);
+                records.push((id, Arc::clone(record), oid));
                 false
             }
             _ => true,
@@ -1038,42 +1076,8 @@ pub(super) fn shared_records_for_refs(
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    // inspect without implicit network work, then fetch all absent promisor
-    // blobs together. cat-file otherwise fetches one blob per task.
     let present = git_input(lane, &["cat-file", "--batch-check"], input.as_bytes())?;
-    let missing = present
-        .lines()
-        .filter_map(|line| line.strip_suffix(" missing"))
-        .collect::<Vec<_>>();
-    // no network under the refs lock: it would hold every writer out.
-    if !missing.is_empty()
-        && LOCKED_READS.get().is_none()
-        && let Some(remote) = lane.remote.as_deref()
-    {
-        let promisor = format!("remote.{remote}.promisor");
-        if git_stdout(lane, &["config", "--type=bool", "--get", &promisor])?.as_deref()
-            == Some("true")
-        {
-            let (no_promisor, no_filter) = unfiltered_fetch_config(remote);
-            git_input(
-                lane,
-                &[
-                    "-c",
-                    &no_promisor,
-                    "-c",
-                    &no_filter,
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--no-write-fetch-head",
-                    remote,
-                    "--stdin",
-                ],
-                (missing.join("\n") + "\n").as_bytes(),
-            )
-            .context("fetch missing task objects")?;
-        }
-    }
+    fetch_promised_task_blobs(lane, &present)?;
     let timeout = locked_read_budget(TASK_GIT_LOCAL_TIMEOUT)?;
     // the batch protocol has no other bound: a wedged git stalls the reads, so the watchdog kills its group and the reads fail. the kill is detected after the wait and always propagates, even on the soft path.
     let (mut child, deadline) = match crate::session_resources::spawn_with_kill_deadline(
@@ -1388,7 +1392,14 @@ pub(super) fn listing_cache_path(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-pub(super) fn load_persisted_listing(dir: &Path) -> Option<Arc<CachedListing>> {
+pub(super) fn load_persisted_listing(
+    dir: &Path,
+    expected: Option<DirStamp>,
+) -> Option<Arc<CachedListing>> {
+    // only on apfs can a stale listing spare a stat per unchanged inode.
+    if !DIRENT_INODE_NAMES_VERSION && expected.is_none() {
+        return None;
+    }
     let text = fs::read_to_string(listing_cache_path(dir)?).ok()?;
     let mut lines = text.lines();
     let header = lines.next()?.strip_prefix("v1\t")?;
@@ -1404,7 +1415,10 @@ pub(super) fn load_persisted_listing(dir: &Path) -> Option<Arc<CachedListing>> {
             p.next()?.parse().ok()?,
         ))
     };
-    let mut files = std::collections::HashMap::new();
+    if !DIRENT_INODE_NAMES_VERSION && stamp != expected {
+        return None;
+    }
+    let mut files = ListedTaskFiles::with_capacity(lines.clone().count());
     for line in lines {
         let mut parts = line.split('\t');
         let (name, inode, fp0, fp1) = (
@@ -1478,7 +1492,7 @@ pub(super) fn save_persisted_listing(dir: &Path, cached: &CachedListing) {
 /// ext4 reuses freed inodes, so a deleted and recreated task could match.
 pub(super) const DIRENT_INODE_NAMES_VERSION: bool = cfg!(target_vendor = "apple");
 
-/// every `.md` file in `dir` with its fingerprint, from the cached listing while the directory's [`DirStamp`] is unchanged. the stamp is read before the listing, so a write during it leaves the stored stamp behind and the next read relists. a relist stats only entries whose inode moved: lane bookkeeping renames in the same directory every few seconds, which kept a busy lane from reading as quiet.
+/// read the stamp before listing so a concurrent write forces the next read to relist.
 pub(super) fn md_listing_stamped(dir: &Path) -> std::io::Result<Arc<CachedListing>> {
     md_listing(dir, false)
 }
@@ -1490,7 +1504,7 @@ pub(super) fn md_listing(dir: &Path, refresh: bool) -> std::io::Result<Arc<Cache
         .lock()
         .ok()
         .and_then(|cache| cache.get(dir).cloned())
-        .or_else(|| load_persisted_listing(dir));
+        .or_else(|| load_persisted_listing(dir, stamp));
     if !refresh
         && let Some(stamp) = stamp
         && let Some(previous) = &previous
@@ -1525,14 +1539,18 @@ pub(super) fn md_listing(dir: &Path, refresh: bool) -> std::io::Result<Arc<Cache
         {
             Arc::clone(previous)
         } else {
-            let path = dir.join(&name);
-            let fingerprint = task_file_fingerprint(&path);
+            // stat relative to the open directory on linux. preserve symlink target identity.
+            let fingerprint = match entry.metadata() {
+                Ok(meta) if meta.is_symlink() => task_file_fingerprint(&entry.path()),
+                Ok(meta) => task_metadata_fingerprint(&meta),
+                Err(_) => None,
+            };
             if let Some(previous) = previous.filter(|file| file.fingerprint == fingerprint) {
                 Arc::clone(previous)
             } else {
                 changed = true;
                 Arc::new(ListedTask {
-                    path,
+                    path: entry.path(),
                     inode,
                     fingerprint,
                 })
@@ -1649,10 +1667,10 @@ pub(super) fn scan_fingerprinted_files_shared<'a>(
 ) -> Result<Vec<Arc<TaskRecord>>> {
     let mut records = Vec::new();
     let mut misses = Vec::new();
-    if let Ok(cache) = parsed_task_cache().lock() {
+    if let Ok(cache) = PARSED_TASKS.lock() {
         for (path, fingerprint) in candidates {
             if let Some(at) = fingerprint
-                && let Some((seen, record)) = cache.get(path)
+                && let Some((seen, record)) = cache.get(path.as_os_str())
                 && *seen == at
             {
                 if keep(record) {
@@ -1697,8 +1715,8 @@ pub(super) fn read_task_file_shared(
     keep: &dyn Fn(&TaskRecord) -> bool,
 ) -> Result<Option<Arc<TaskRecord>>> {
     if let Some(at) = fingerprint
-        && let Ok(cache) = parsed_task_cache().lock()
-        && let Some((seen, record)) = cache.get(path)
+        && let Ok(cache) = PARSED_TASKS.lock()
+        && let Some((seen, record)) = cache.get(path.as_os_str())
         && *seen == at
     {
         return Ok(keep(record).then(|| Arc::clone(record)));
@@ -1768,17 +1786,16 @@ pub(super) fn task_metadata_fingerprint(meta: &fs::Metadata) -> Option<(u64, u12
     Some((hash.finish(), modified))
 }
 
-/// parsed task files keyed by path and live file identity: the daemon's task mirror rescans every file each tick and almost none change, so the yaml parse runs once per file version. past the cap the map is dropped whole.
-pub(super) type ParsedTaskCache =
-    Mutex<std::collections::HashMap<PathBuf, ((u64, u128), Arc<TaskRecord>)>>;
+// hash the exact file name without walking path components on every cache hit.
+// alternate spellings can miss, but a hit still requires the live fingerprint.
+pub(super) type TaskFileCache<T> =
+    Mutex<std::collections::HashMap<std::ffi::OsString, ((u64, u128), T)>>;
 
 // the cap must hold every task file the daemon rescans each tick: past it the map drops whole and every scan reparses the yaml (the lanes held about 20k files against the old 16_384 cap).
 pub(super) const PARSED_TASK_CACHE_MAX: usize = 131_072;
 
-pub(super) fn parsed_task_cache() -> &'static ParsedTaskCache {
-    static CACHE: OnceLock<ParsedTaskCache> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
+static PARSED_TASKS: std::sync::LazyLock<TaskFileCache<Arc<TaskRecord>>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub(super) fn remember_parsed_task(
     path: &Path,
@@ -1798,12 +1815,15 @@ pub(super) fn remember_parsed_task(
         return Ok(());
     }
     if let Some(fingerprint) = fingerprint
-        && let Ok(mut cache) = parsed_task_cache().lock()
+        && let Ok(mut cache) = PARSED_TASKS.lock()
     {
         if cache.len() >= PARSED_TASK_CACHE_MAX {
             cache.clear();
         }
-        cache.insert(path.to_path_buf(), (fingerprint, Arc::clone(record)));
+        cache.insert(
+            path.as_os_str().to_owned(),
+            (fingerprint, Arc::clone(record)),
+        );
     }
     Ok(())
 }

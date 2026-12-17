@@ -287,7 +287,8 @@ pub(crate) fn fire_entry(
             detail: format!("`{id}` is not due"),
         });
     }
-    let Some(window) = crate::windows::BackgroundWindow::try_acquire_launch("scheduled command")?
+    let Some(window) =
+        crate::windows::BackgroundWindow::try_acquire_scheduled("scheduled command")?
     else {
         return Ok(FireReport {
             mailed: false,

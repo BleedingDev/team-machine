@@ -880,6 +880,14 @@ fn build_touchid(manifest_dir: &str) {
     if !target.contains("darwin") && !target.contains("apple") {
         return;
     }
+    // macOS names the requester in owner prompts from this; without it they read
+    // "tm-agent is trying to …". no bundle identifier, so signing identities stay as they are.
+    let plist = Path::new(manifest_dir).join("src/native/Info.plist");
+    println!("cargo:rerun-if-changed={}", plist.display());
+    println!(
+        "cargo:rustc-link-arg-bin=tm=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+        plist.display()
+    );
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let src = Path::new(manifest_dir)
         .join("src")

@@ -205,17 +205,17 @@ export function sessionImageGallery(
   urls: readonly string[],
   { override }: { override?: { id: string; url: string } } = {}
 ): SessionImageGallery {
-  const entries: { id: string; url: string; title: string }[] = []
+  const resolved: string[] = []
+  const names: string[] = []
+  const indexById = new Map<string, number>()
   for (let i = 0; i < images.length; i += 1) {
     const image = images[i]
     if (!image) continue
     const url = override && image.id === override.id ? override.url : urls[i]
     if (!url) continue
-    entries.push({ id: image.id, url, title: shareFileName(image) })
+    indexById.set(image.id, resolved.length)
+    resolved.push(url)
+    names.push(shareFileName(image))
   }
-  return {
-    urls: entries.map((item) => item.url),
-    names: entries.map((item) => item.title),
-    indexById: new Map(entries.map((item, index) => [item.id, index])),
-  }
+  return { urls: resolved, names, indexById }
 }

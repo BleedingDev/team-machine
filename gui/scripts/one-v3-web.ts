@@ -93,7 +93,8 @@ if (command === 'build' || command === 'export') {
       bun: process.execPath,
       dependencyRoot: framework,
       ...compiler,
-      plugins: [macCoreCompiler(framework, framework), ...(compiler.plugins ?? []), ...config.plugins],
+      // match bundleCoreApp so One's platform aliases resolve before workspace package exports
+      plugins: [...(compiler.plugins ?? []), macCoreCompiler(framework, framework), ...config.plugins],
     })
   }
   let mac: ReturnType<typeof startMac> | undefined

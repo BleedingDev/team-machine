@@ -2811,7 +2811,7 @@ fn test_app_state(machine: Arc<crate::machine::Machine>, coordinator: bool) -> A
         peers: Arc::new(RwLock::new(HashMap::new())),
         retained_peer_shares: Arc::new(RwLock::new(HashMap::new())),
         share_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        share_snapshot_pending: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
+        share_snapshot_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         share_uplink_machine: Arc::new(std::sync::Mutex::new(None)),
         peer_update_sources: Arc::new(std::sync::Mutex::new(HashMap::new())),
         peer_record_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -3263,6 +3263,54 @@ async fn messenger_service_credential_cannot_post_or_choose_human_authority() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn phone_pairing_requires_the_local_app_on_a_fresh_install() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+    use tower::ServiceExt as _;
+
+    let _home = IsolatedHome::new();
+    crate::commands::setup::install_principals().unwrap();
+    let machine = Arc::new(crate::machine::Machine::load_or_init().unwrap());
+    let mut state = test_app_state(machine, true);
+    state.token = Some(Arc::from("test-only"));
+    let app = super::routed_app(&state)
+        .router
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .with_state(state);
+    super::write_serve_info(
+        &crate::paths::serve_info_path().unwrap(),
+        "127.0.0.1:7777".parse().unwrap(),
+        Some("test-only"),
+        false,
+    )
+    .unwrap();
+    for (peer, tunnel, expected) in [
+        ("192.0.2.1:1234", false, StatusCode::FORBIDDEN),
+        ("127.0.0.1:1234", true, StatusCode::FORBIDDEN),
+        ("127.0.0.1:1234", false, StatusCode::ACCEPTED),
+    ] {
+        let mut req = axum::http::Request::post("/api/connect-profile")
+            .header("authorization", "Bearer test-only")
+            .header("host", "localhost:7777")
+            .header("content-type", "application/json")
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        if tunnel {
+            req = req.header("x-team-machine-tunnel", "true");
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::from(r#"{"start":false}"#)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected, "{peer} tunneled={tunnel}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn http_middleware_checks_bearers_and_defers_pairing_authentication() {
     {
         use axum::body::Body;
@@ -3602,13 +3650,13 @@ async fn peer_rows_survive_disconnects_and_require_current_peer_keys() {
         ));
 
         assert!(
-            register_peer_connection(&state, Arc::clone(&first))
+            register_peer_connection(&state, Arc::clone(&first), HashMap::new())
                 .await
                 .is_none()
         );
         assert!(peer_connection_is_current(&state, &first).await);
         assert!(
-            register_peer_connection(&state, Arc::clone(&second))
+            register_peer_connection(&state, Arc::clone(&second), HashMap::new())
                 .await
                 .is_some()
         );
@@ -3685,7 +3733,7 @@ async fn peer_rows_survive_disconnects_and_require_current_peer_keys() {
             .await
             .insert(parent.id.clone(), parent);
         peer.sessions.write().await.insert(child.id.clone(), child);
-        register_peer_connection(&state, std::sync::Arc::clone(&peer)).await;
+        register_peer_connection(&state, std::sync::Arc::clone(&peer), HashMap::new()).await;
 
         let live_ids = |mirrored: &[SessionRecord]| {
             mirrored
@@ -3853,13 +3901,12 @@ fn coordinator_state() -> AppState {
 
 #[tokio::test(flavor = "current_thread")]
 async fn lineage_response_keeps_fleet_rows_and_requires_observe() {
-    let home = IsolatedHome::new();
+    let _home = IsolatedHome::new();
     let state = coordinator_state();
     let mut local = mirror_record("p101", None);
-    local.pid = std::process::id();
-    local.started_at_ms = crate::session::now_ms();
-    local.socket_path = home.path().join("local.sock");
-    let _socket = std::os::unix::net::UnixListener::bind(&local.socket_path).unwrap();
+    local.pid = 0;
+    local.socket_path = crate::paths::socket_path(&local.id).unwrap();
+    let server = crate::test_env::live_socket(&local.socket_path);
     crate::session::write_record(&local).unwrap();
     let peer = spawn_test_peer();
     let mut child = mirror_record("r102", None);
@@ -3896,6 +3943,8 @@ async fn lineage_response_keeps_fleet_rows_and_requires_observe() {
     .await
     .unwrap()
     .0;
+    crate::test_env::close_socket(&local.socket_path);
+    server.join().unwrap();
     let full: serde_json::Value = serde_json::from_slice(&full).unwrap();
     let narrow: serde_json::Value = serde_json::from_slice(&narrow).unwrap();
     let fields = |rows: &serde_json::Value| {
@@ -3922,7 +3971,7 @@ async fn lineage_response_keeps_fleet_rows_and_requires_observe() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row.as_object().unwrap().len() == 4)
+            .all(|row| row.as_object().unwrap().len() == 4 && row["live"] == true)
     );
     let mut unauthorized = test_actor();
     unauthorized.grants.clear();
@@ -5708,7 +5757,7 @@ async fn terminal_and_remote_command_reads_bind_the_owner_and_preserve_output() 
             outbound,
             control,
         ));
-        register_peer_connection(&state, Arc::clone(&peer)).await;
+        register_peer_connection(&state, Arc::clone(&peer), HashMap::new()).await;
 
         let actor = test_actor();
         let app = axum::Router::new()
@@ -6551,7 +6600,7 @@ async fn move_rejects_a_cycle_that_crosses_machine_mirrors() {
         .write()
         .await
         .insert(parent.id.clone(), parent.clone());
-    register_peer_connection(&state, first).await;
+    register_peer_connection(&state, first, HashMap::new()).await;
 
     let (second_tx, _second_rx) = tokio::sync::mpsc::channel(1);
     let second = Arc::new(crate::federation::PeerFanout::new(
@@ -6572,7 +6621,7 @@ async fn move_rejects_a_cycle_that_crosses_machine_mirrors() {
         .write()
         .await
         .insert(intermediate.id.clone(), intermediate);
-    register_peer_connection(&state, second).await;
+    register_peer_connection(&state, second, HashMap::new()).await;
 
     let error = super::validate_reparent(&state, &test_actor(), "p100", &parent)
         .await
@@ -6653,7 +6702,7 @@ async fn federation_writer_prioritizes_control_and_keeps_current_peer_state() {
         let _home = IsolatedHome::new();
         let machine = Arc::new(crate::machine::Machine::load_or_init().expect("machine"));
         let state = test_app_state(Arc::clone(&machine), true);
-        let (outbound, _outbound_rx) = tokio::sync::mpsc::channel(16);
+        let (outbound, mut outbound_rx) = tokio::sync::mpsc::channel(16);
         let peer = Arc::new(crate::federation::PeerFanout::new(
             "mc-peer".to_string(),
             "p".to_string(),
@@ -6668,6 +6717,47 @@ async fn federation_writer_prioritizes_control_and_keeps_current_peer_state() {
             .write()
             .await
             .insert("mc-peer".to_string(), Arc::clone(&peer));
+
+        peer.set_protocol_version(crate::federation::FEDERATION_PROTOCOL_SHARE_SNAPSHOT);
+        let mut projection = vec![
+            (retained_test_item("share-file-p1-a-b-1"), None),
+            (
+                retained_test_item("share-file-p2-a-b-2"),
+                Some("mc-other".into()),
+            ),
+            (retained_test_item("share-file-p3-a-b-3"), None),
+        ];
+        let mut last = HashMap::new();
+        let mut reconnect = HashMap::new();
+        for expected in [vec![1, 2], vec![2], vec![], vec![1, 2], vec![1], vec![]] {
+            let snapshot = super::share_snapshot_view(&projection, machine.id());
+            super::push_share_snapshot(&state, snapshot, &mut last, &reconnect).await;
+            let mut sizes = Vec::new();
+            while let Ok(FedServerMsg::ShareSnapshot { machine_id, shares }) =
+                outbound_rx.try_recv()
+            {
+                assert_eq!(machine_id, machine.id());
+                assert!(
+                    shares
+                        .iter()
+                        .all(|row| row.machine_id == shares[0].machine_id)
+                );
+                sizes.push(shares.len());
+            }
+            sizes.sort_unstable();
+            assert_eq!(sizes, expected);
+            projection[0].0.title = "updated".into();
+            if expected.is_empty() {
+                reconnect.insert(peer.machine_id.clone(), HashMap::new());
+            } else if let Some(known) = reconnect.get_mut(&peer.machine_id) {
+                for (owner, rows) in &last {
+                    known.insert(owner.clone(), super::share_digest(rows.iter().rev()));
+                }
+                if expected.len() == 2 {
+                    projection[1].0.title = "changed offline".into();
+                }
+            }
+        }
 
         let mut initial_session = session_record();
         initial_session.id = "p-101".to_string();

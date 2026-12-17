@@ -79,24 +79,22 @@ impl Budget {
         // own usage from this first read is kept for a member that is gone by
         // the second read. the kernel start stamp ties each read to one process,
         // since a pid can be reused between the reads.
-        let first_read: HashMap<u32, (u64, u64, u64)> = identities
-            .iter()
-            .filter(|&(&pid, &start)| !self.retired.contains(&(pid, start)))
-            .filter_map(|(&pid, _)| {
-                rusage(pid).ok().map(|info| {
-                    let own = info.ri_user_time.saturating_add(info.ri_system_time);
-                    let reaped = info
-                        .ri_child_user_time
-                        .saturating_add(info.ri_child_system_time);
-                    (pid, (own, reaped, info.ri_proc_start_abstime))
-                })
-            })
-            .collect();
-        let mut present = HashSet::new();
+        let mut members = Vec::new();
         for (&pid, &start) in &identities {
             if self.retired.contains(&(pid, start)) {
                 continue;
             }
+            let first = rusage(pid).ok().map(|info| {
+                let own = info.ri_user_time.saturating_add(info.ri_system_time);
+                let reaped = info
+                    .ri_child_user_time
+                    .saturating_add(info.ri_child_system_time);
+                (own, reaped, info.ri_proc_start_abstime)
+            });
+            members.push((pid, start, first));
+        }
+        let mut present = HashSet::with_capacity(members.len());
+        for (pid, start, first) in members {
             let info = match rusage(pid) {
                 Ok(info) => info,
                 Err(error) => match error.raw_os_error() {
@@ -104,8 +102,8 @@ impl Budget {
                         // a known member whose parent is outside the window
                         // reaches no tracked reaped counter, so its last
                         // usage is the first read of this tick.
-                        if let (Some(&(own, _, stamp)), Some(usage)) =
-                            (first_read.get(&pid), self.used.get(&(pid, start)))
+                        if let (Some((own, _, stamp)), Some(usage)) =
+                            (first, self.used.get(&(pid, start)))
                             && stamp == usage.stamp
                             && usage
                                 .parent
@@ -150,7 +148,7 @@ impl Budget {
                 stamp: info.ri_proc_start_abstime,
             });
             usage.own = usage.own.max(own);
-            if let Some(&(_, reaped, stamp)) = first_read.get(&pid)
+            if let Some((_, reaped, stamp)) = first
                 && stamp == usage.stamp
             {
                 usage.reaped = usage.reaped.max(reaped);

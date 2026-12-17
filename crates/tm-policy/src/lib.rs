@@ -988,8 +988,8 @@ impl Policy {
         }
 
         let rerun = format!(
-            "Rerun as `tm run --window heavy -- {}`: it runs the job on a machine that admits it (here, another Mac, or the Linux builder; a heavy window never queues: a refused heavy admission exits 75 at once); nobody needs to approve it",
-            command.trim()
+            "Use `tm wait --exec 'tm run --window heavy --wait -- {}'` to route the job and hold its place in the queue.",
+            command.trim().replace('\'', "'\\''")
         );
 
         if self.heavy_commands.require_window && kind != HeavyCommandKind::Simulator {
@@ -3358,12 +3358,6 @@ fn privilege_policy(layers: Vec<Arc<PolicyFile>>) -> PrivilegePolicy {
 }
 
 fn validate_privilege_policy(policy: &PrivilegePolicy) -> Result<()> {
-    if policy.enabled {
-        anyhow::ensure!(
-            policy.confirm_window_ms > 0,
-            "enabled privilege policy needs a positive confirm_window_ms"
-        );
-    }
     validate_model_effort_rules(&policy.allowed_models)
 }
 
@@ -8082,6 +8076,10 @@ pub fn privilege_verdict_with_policy(
             "sudo, doas, su and administrator osascript are refused unless the configured privilege policy allows the model and effort; a permission role does not change eligibility",
         );
     }
+    // a zero window trusts an eligible caller without the rerun.
+    if policy.confirm_window_ms == 0 {
+        return None;
+    }
     let key = command.trim().to_string();
     let principal = caller.confirm_principal(policy).to_string();
     let confirmed = tm_machine::paths::state_dir().ok().and_then(|dir| {
@@ -8286,7 +8284,7 @@ mod tests {
             for raw in [
                 "[[runner.group_exclusions]]\nname='bad'\nmodel_regex='['\nreason='bad'",
                 "[[models.ranks]]\nmodel_regex='['\nrank=1",
-                "[privilege]\nenabled=true",
+                "[privilege]\nenabled=true\nallowed_models=[{model_regex='['}]",
                 "[[command_placement.rules]]\ncommand_regex='['\nplacement='remote'",
             ] {
                 assert!(super::Policy::from_toml(raw).is_err(), "{raw}");
@@ -8504,28 +8502,25 @@ action = "block"
                 runner: None,
                 origin: None,
             };
-            let policy = super::PrivilegePolicy {
-                enabled: true,
-                confirm_window_ms: 10,
-                allowed_models: vec![super::ModelEffortRule {
-                    model_regex: "^custom-model$".into(),
-                    effort_regex: Some("^deep$".into()),
-                }],
-                shim_confirm_runners: Vec::new(),
-            };
-            let check =
-                |at| super::privilege_verdict_with_policy("sudo true", &caller, at, &policy);
-            assert!(check(100).unwrap().is_block());
-            assert_eq!(check(109), None);
-            assert!(check(110).unwrap().is_block());
-            assert!(check(120).unwrap().is_block());
+            let mut policy: super::PrivilegePolicy = toml::from_str(
+                "enabled=true\nconfirm_window_ms=0\nallowed_models=[{model_regex='^custom-model$', effort_regex='^deep$'}]",
+            )
+            .unwrap();
+            super::validate_privilege_policy(&policy).unwrap();
             let mut disallowed = caller.clone();
             disallowed.effort = Some("shallow".into());
-            assert!(
-                super::privilege_verdict_with_policy("sudo true", &disallowed, 121, &policy)
-                    .unwrap()
-                    .is_block()
-            );
+            let immediate =
+                |who| super::privilege_verdict_with_policy("sudo true", who, 99, &policy);
+            assert_eq!(immediate(&caller), None);
+            assert!(immediate(&disallowed).unwrap().is_block());
+            policy.confirm_window_ms = 10;
+            let check =
+                |who, at| super::privilege_verdict_with_policy("sudo true", who, at, &policy);
+            assert!(check(&caller, 100).unwrap().is_block());
+            assert_eq!(check(&caller, 109), None);
+            assert!(check(&caller, 110).unwrap().is_block());
+            assert!(check(&caller, 120).unwrap().is_block());
+            assert!(check(&disallowed, 121).unwrap().is_block());
             unsafe {
                 match previous {
                     Some(value) => std::env::set_var("TM_HOME", value),

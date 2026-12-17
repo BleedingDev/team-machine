@@ -12,7 +12,7 @@ import { column, fill } from '~/interface/layout'
 const terminalPage = style(column, fill)
 
 // agent-opened shells use a pushed screen so the edge swipe returns to chat.
-export function SessionTerminalScreen({ sessionId }: { sessionId: string }) {
+export function SessionTerminalScreen({ sessionId, title }: { sessionId: string; title?: string }) {
   const connection = useTeamMachineConnectionValue()
   const { session } = useSession(sessionId)
   const insets = useSafeAreaInsets()
@@ -24,7 +24,7 @@ export function SessionTerminalScreen({ sessionId }: { sessionId: string }) {
         options={{
           headerShown: true,
           headerBackButtonDisplayMode: 'minimal',
-          title: session ? sessionDisplayTitle(session) : 'Terminal',
+          title: title || (session ? sessionDisplayTitle(session) : 'Terminal'),
         }}
       />
       <div {...terminalPage} style={{ marginBottom: insets.bottom }}>

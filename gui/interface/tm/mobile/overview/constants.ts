@@ -9,7 +9,7 @@ import type { ConnectSheetMode } from '../ConnectSheet'
 export const OVERVIEW_PANE_GROUND = { dark: '#000000', light: '#ffffff' } as const
 
 export const CONNECT_MODES: { mode: ConnectSheetMode; title: string; subtitle: string }[] = [
-  { mode: 'scan', title: 'Scan QR Code', subtitle: 'Run tm app connect' },
+  { mode: 'scan', title: 'Scan QR Code', subtitle: 'Pair a phone in Settings on your computer' },
   { mode: 'manual', title: 'Enter Manually', subtitle: 'Daemon URL + token' },
 ]
 

@@ -109,6 +109,7 @@ pub fn run(request: TaskRequest) -> Result<i32> {
             parent,
             assignee,
             labels,
+            search,
             all_projects,
             all,
             global,
@@ -122,6 +123,7 @@ pub fn run(request: TaskRequest) -> Result<i32> {
             parent,
             assignee,
             labels,
+            search,
             all_projects,
             all,
             global,
@@ -376,6 +378,7 @@ fn list(
     parent: Option<String>,
     assignee: Option<String>,
     labels: Vec<String>,
+    search: Option<String>,
     all_projects: bool,
     all: bool,
     global: bool,
@@ -383,13 +386,23 @@ fn list(
     output: crate::cli::TaskListOutput,
     field_marks: bool,
 ) -> Result<i32> {
+    let words: Vec<String> = search
+        .iter()
+        .flat_map(|text| text.split_whitespace())
+        .map(str::to_lowercase)
+        .collect();
+    let found = |id: &str, title: &str, body: &str| {
+        let text = format!("{id} {title} {body}").to_lowercase();
+        words.iter().all(|word| text.contains(word.as_str()))
+    };
+    let wants_bodies = output == crate::cli::TaskListOutput::JsonWithBodies;
     let filter = tasks::TaskFilter {
         status: status.as_deref().map(TaskStatus::parse).transpose()?,
         include_terminal: all,
         assignees: assignee.into_iter().collect(),
         labels,
         parent_ids: parent.into_iter().collect(),
-        bodies: output == crate::cli::TaskListOutput::JsonWithBodies,
+        bodies: wants_bodies || !words.is_empty(),
         ..tasks::TaskFilter::everything()
     };
     let cwd = if global {
@@ -444,13 +457,22 @@ fn list(
             return Ok(1);
         }
         listing.tasks.retain(|task| {
+            let text = |key: &str| task[key].as_str().unwrap_or_default();
             (!ready || task["status"] == "open")
                 && blocker.as_ref().is_none_or(|id| {
                     task["blocked_by"]
                         .as_array()
                         .is_some_and(|edges| edges.iter().any(|edge| edge.as_str() == Some(id)))
                 })
+                && found(text("id"), text("title"), text("body"))
         });
+        if !wants_bodies {
+            for task in &mut listing.tasks {
+                if let Some(task) = task.as_object_mut() {
+                    task.remove("body");
+                }
+            }
+        }
         if let Some(limit) = limit.filter(|limit| *limit > 0) {
             listing.tasks.truncate(limit);
         }
@@ -465,6 +487,11 @@ fn list(
             && blocker
                 .as_ref()
                 .is_none_or(|id| task.blocked_by.contains(id))
+            && found(
+                &task.id,
+                &task.title,
+                task.body.as_deref().unwrap_or_default(),
+            )
     });
     let tasks = &listing.tasks;
     let partial = listing.partial;
@@ -552,6 +579,8 @@ struct ListTask {
     assignees: Vec<String>,
     #[serde(default)]
     blocked_by: Vec<String>,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -934,7 +963,7 @@ fn select_task_dependencies(
     let mut records = tasks::merge_copies(records);
     tasks::dependency_statuses(&mut records);
     records.retain(|task| wanted.contains(&task.id));
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    records.sort_by(TaskRecord::cmp_newest_first);
     records
 }
 
@@ -1149,6 +1178,7 @@ fn held_tasks_filter(session: &str, include_terminal: bool) -> tasks::TaskFilter
     tasks::TaskFilter {
         include_terminal,
         assignees: vec![session.to_string()],
+        bodies: false,
         ..tasks::TaskFilter::everything()
     }
 }
@@ -2558,6 +2588,8 @@ mod tests {
         write("t-new", "open", &["worker"], None);
         assert_eq!(held_ids(), ["t-assigned", "t-claimed", "t-new"]);
         writer.execute_batch("ROLLBACK").unwrap();
+        // restore the indexed inputs so reader cleanup only waits for the exclusive lock.
+        std::fs::remove_file(dir.join("t-new.md")).unwrap();
 
         assert_eq!(journal_mode("PRAGMA journal_mode=DELETE"), "delete");
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();

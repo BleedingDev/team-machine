@@ -257,6 +257,20 @@ const REPLY_WATCHER_SCRIPT: &str = "agent-reply.ts";
 const LEGACY_REPLY_WATCHER_SCRIPT: &str = "watch-agent-reply.sh";
 const TASK_WATCHER_SCRIPT: &str = "git-task.ts";
 
+pub(crate) fn file_contains_watcher_command(file: &str, pattern: &str) -> String {
+    let script = include_str!("../../scripts/watch/file.ts");
+    let (_, body) = script.split_once('\n').expect("file watcher shebang");
+    crate::commands::spawn::shell_words(&[
+        "bun".into(),
+        "--no-env-file".into(),
+        "-e".into(),
+        format!("process.argv.splice(1, 0, 'file.ts');\n{body}"),
+        "--".into(),
+        file.into(),
+        pattern.into(),
+    ])
+}
+
 pub(crate) fn reply_watcher_command(sessions: &[String]) -> Result<String> {
     for session in sessions {
         if session.is_empty()
@@ -2133,7 +2147,7 @@ fn stop_transferred_remote_commands(job: &WaitJob, started: Instant) -> Result<(
         if command.parent_at_launch == owner {
             continue;
         }
-        let result = super::spawn::stop_transferred_waited_session(&command.id, owner, started);
+        let result = super::spawn::stop_owned_waited_session(&command.id, owner, started);
         let note = match result {
             Ok(true) => format!("tm wait: remote session `{}` stopped", command.id),
             Ok(false) => continue,
@@ -3568,9 +3582,24 @@ struct FleetWait {
 
 /// a wait runs where its command runs, not where its session lives.
 fn fleet_waits(session: &str) -> Result<serde_json::Value> {
-    crate::commands::federated::DaemonClient::load_fleet().and_then(|client| {
-        client.get_json::<serde_json::Value>(&format!("/api/fleet/waits-open?session={session}"))
-    })
+    crate::commands::federated::DaemonClient::load_fleet()
+        .and_then(|client| client.get_json::<serde_json::Value>(&fleet_waits_path(session)))
+}
+
+fn fleet_waits_path(session: &str) -> String {
+    format!("/api/fleet/waits-open?session={session}")
+}
+
+pub(crate) fn fleet_confirms_no_wait(
+    client: &crate::commands::federated::DaemonClient,
+    session: &str,
+    timeout: Duration,
+) -> bool {
+    client
+        .get_json_once_with_timeout::<serde_json::Value>(&fleet_waits_path(session), timeout)
+        .is_ok_and(|answer| {
+            answer["open"].as_bool() == Some(false) && wait_coverage_error(&answer).is_none()
+        })
 }
 
 fn fleet_wait_jobs(answer: &serde_json::Value) -> Vec<FleetWait> {
@@ -3631,17 +3660,25 @@ fn open(session: &str) -> Result<i32> {
 
 /// only a fully covered fleet (every consulted machine answered, owner's store included) proves none (exit 1); otherwise unanswered (exit 2).
 fn open_none_or_unanswered(answer: &serde_json::Value) -> Result<i32> {
+    if let Some(error) = wait_coverage_error(answer) {
+        eprintln!("unanswered: {error}");
+        return Ok(2);
+    }
+    println!("none");
+    Ok(1)
+}
+
+fn wait_coverage_error(answer: &serde_json::Value) -> Option<String> {
     let unreachable: Vec<&str> = answer
         .get("unreachable")
         .and_then(serde_json::Value::as_array)
         .map(|peers| peers.iter().filter_map(serde_json::Value::as_str).collect())
         .unwrap_or_default();
     if !unreachable.is_empty() {
-        eprintln!(
-            "unanswered: peer {} never reported; its wait store is uncovered",
+        return Some(format!(
+            "peer {} never reported; its wait store is uncovered",
             unreachable.join(", ")
-        );
-        return Ok(2);
+        ));
     }
     // older answers carry no `owner_covered`; a clean one still proves none. only a tracked-uncovered owner vetoes.
     let owner_covered = answer
@@ -3649,18 +3686,14 @@ fn open_none_or_unanswered(answer: &serde_json::Value) -> Result<i32> {
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
     if !owner_covered {
-        match answer.get("owner").and_then(serde_json::Value::as_str) {
-            Some(owner) => {
-                eprintln!("unanswered: owner {owner} is unreachable; its wait store is uncovered");
-            }
-            None => {
-                eprintln!("unanswered: session owner is unknown; no wait store can vouch for it");
-            }
-        }
-        return Ok(2);
+        return Some(
+            match answer.get("owner").and_then(serde_json::Value::as_str) {
+                Some(owner) => format!("owner {owner} is unreachable; its wait store is uncovered"),
+                None => "session owner is unknown; no wait store can vouch for it".into(),
+            },
+        );
     }
-    println!("none");
-    Ok(1)
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

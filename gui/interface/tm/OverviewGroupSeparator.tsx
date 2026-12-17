@@ -26,10 +26,10 @@ const desktopGroupHeader = style(row, {
 })
 const desktopGroupText = style(textSize.true, {
   fontFamily: 'system-ui',
-  fontSize: 11,
-  lineHeight: '13px',
-  fontWeight: '600',
-  color: ink.secondary,
+  fontSize: 12,
+  lineHeight: '16px',
+  fontWeight: '500',
+  color: ink.tertiary,
 })
 const desktopGroupName = style(desktopGroupText, fill, singleLine)
 const desktopGroupCount = style(desktopGroupText, { fontWeight: '400', fontVariantNumeric: 'tabular-nums' })

@@ -15,15 +15,13 @@ type MeshBuilder = {
   vertices: number[]
   indices: number[]
   uv?: number[]
-  custom?: number[]
 }
 
-function createBuilder(withUv = false, withCustom = false): MeshBuilder {
+function createBuilder(withUv = false): MeshBuilder {
   return {
     vertices: [],
     indices: [],
     ...(withUv ? { uv: [] } : null),
-    ...(withCustom ? { custom: [] } : null),
   }
 }
 
@@ -33,12 +31,10 @@ function pushVertex(
   n: Vec3,
   c: Vec3,
   uv?: readonly [number, number],
-  custom?: readonly [number, number, number, number],
 ): number {
   const index = b.vertices.length / 9
   b.vertices.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2])
   if (b.uv && uv) b.uv.push(uv[0], uv[1])
-  if (b.custom && custom) b.custom.push(custom[0], custom[1], custom[2], custom[3])
   return index
 }
 
@@ -73,7 +69,6 @@ function finishBuilder(b: MeshBuilder, minRadius = 0): Geometry {
     indices: new Uint32Array(b.indices),
     radius,
     ...(b.uv ? { uv: new Float32Array(b.uv) } : null),
-    ...(b.custom ? { custom: new Float32Array(b.custom) } : null),
   }
 }
 
@@ -428,9 +423,12 @@ export function buildCrumpleCardMesh({
   const swirlSign = rand() > 0.5 ? 1 : -1
   const swirlPhase = rand() * 6.283
 
-  const b = createBuilder(true, true)
-  const flatN: Vec3 = [0, 0, 1]
-  const white: Vec3 = [1, 1, 1]
+  const stride = cols + 1
+  const count = stride * (rows + 1)
+  const vertices = new Float32Array(count * 9)
+  const uv = new Float32Array(count * 2)
+  const custom = new Float32Array(count * 4)
+  const indices = new Uint32Array(cols * rows * 6)
 
   for (let row = 0; row <= rows; row++) {
     const sy = 1 - (row / rows) * 2
@@ -471,11 +469,13 @@ export function buildCrumpleCardMesh({
       // wrap center -> front (+Z), mid-card -> equator, edges/corners -> tucked on back (-Z)
       const theta = Math.min(Math.PI * 0.935, rho * Math.PI * 0.90)
       const sinTh = Math.sin(theta)
-      const dir: Vec3 = [sinTh * Math.cos(phi), sinTh * Math.sin(phi), Math.cos(theta)]
+      const dx = sinTh * Math.cos(phi)
+      const dy = sinTh * Math.sin(phi)
+      const dz = Math.cos(theta)
 
       let h3d = 0
       for (const pl of planes) {
-        const proj = (dir[0] * pl.axis[0] + dir[1] * pl.axis[1] + dir[2] * pl.axis[2]) * pl.freq + pl.phase
+        const proj = (dx * pl.axis[0] + dy * pl.axis[1] + dz * pl.axis[2]) * pl.freq + pl.phase
         const frac = proj - Math.floor(proj)
         const tri = 1 - Math.abs(frac * 2 - 1)
         h3d += tri * pl.weight
@@ -489,40 +489,46 @@ export function buildCrumpleCardMesh({
         hSheet += tri * sf.weight
       }
 
-      const dA = Math.max(0, dir[0] * indentA[0] + dir[1] * indentA[1] + dir[2] * indentA[2] - 0.44)
-      const dB = Math.max(0, dir[0] * indentB[0] + dir[1] * indentB[1] + dir[2] * indentB[2] - 0.48)
+      const dA = Math.max(0, dx * indentA[0] + dy * indentA[1] + dz * indentA[2] - 0.44)
+      const dB = Math.max(0, dx * indentB[0] + dy * indentB[1] + dz * indentB[2] - 0.48)
       const pinch = (dA * dA + dB * dB) * 0.58
 
       const radScale = Math.max(0.56, Math.min(1.18, 0.70 + h3d * 0.48 - pinch))
-      const wadX = dir[0] * ballRadius * radScale * 1.07
-      const wadY = dir[1] * ballRadius * radScale * 0.94
-      const wadZ = dir[2] * ballRadius * radScale * 1.02
+      const wadX = dx * ballRadius * radScale * 1.07
+      const wadY = dy * ballRadius * radScale * 0.94
+      const wadZ = dz * ballRadius * radScale * 1.02
 
       // signed ridge (-1 = deep crease valley, +1 = sharp raised origami ridge)
       const combinedH = h3d * 0.58 + hSheet * 0.42
       const ridge = Math.max(-1, Math.min(1, (combinedH - 0.48) * 2.5 - pinch * 1.8))
 
-      pushVertex(b, [x, y, 0], flatN, white, [u, v], [wadX, wadY, wadZ, ridge])
+      const i = row * stride + col
+      vertices[i * 9] = x
+      vertices[i * 9 + 1] = y
+      // normal (0,0,1) and white vertex color
+      vertices.fill(1, i * 9 + 5, i * 9 + 9)
+      uv[i * 2] = u
+      uv[i * 2 + 1] = v
+      custom[i * 4] = wadX
+      custom[i * 4 + 1] = wadY
+      custom[i * 4 + 2] = wadZ
+      custom[i * 4 + 3] = ridge
+
+      if (row === rows || col === cols) continue
+      // alternate the diagonal of adjacent quads
+      const base = (row * cols + col) * 6
+      const bl = i + stride
+      const odd = (row + col) & 1
+      indices[base] = i
+      indices[base + 1] = bl
+      indices[base + 2] = odd ? i + 1 : bl + 1
+      indices[base + 3] = odd ? i + 1 : i
+      indices[base + 4] = odd ? bl : bl + 1
+      indices[base + 5] = odd ? bl + 1 : i + 1
     }
   }
 
-  const stride = cols + 1
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const tl = row * stride + col
-      const tr = tl + 1
-      const bl = tl + stride
-      const br = bl + 1
-      // alternating checkerboard diagonals for isotropic origami diamond facets, CCW facing +Z
-      if (((row + col) & 1) === 0) {
-        b.indices.push(tl, bl, br, tl, br, tr)
-      } else {
-        b.indices.push(tl, bl, tr, tr, bl, br)
-      }
-    }
-  }
-
-  return finishBuilder(b, Math.hypot(halfW, halfH) * 1.25)
+  return { vertices, uv, custom, indices, radius: Math.hypot(halfW, halfH) * 1.25 }
 }
 
 /**

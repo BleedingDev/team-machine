@@ -1,4 +1,5 @@
 import type { ApiWsEvent } from "./api";
+import { MAX_CACHED_SESSIONS } from "./sessionCacheModel";
 import type { TeamMachineViewModel } from "./types";
 
 export const EMPTY_MODEL: TeamMachineViewModel = {
@@ -61,14 +62,13 @@ const PRUNABLE_SESSION_MAPS = [
 export function pruneInactiveSessions(
   model: TeamMachineViewModel,
   keepIds: ReadonlySet<string>,
-  maxSessions = 16,
 ): TeamMachineViewModel {
   const seen = new Set<string>();
   for (const key of PRUNABLE_SESSION_MAPS) {
     const map = model[key];
     for (const id in map) seen.add(id);
   }
-  if (seen.size <= maxSessions) return model;
+  if (seen.size <= MAX_CACHED_SESSIONS) return model;
   const evict: string[] = [];
   for (const id of seen) {
     if (keepIds.has(id) || model.streamingBySession[id]) continue;

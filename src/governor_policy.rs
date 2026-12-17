@@ -11,16 +11,6 @@ pub(super) struct Clocks {
     pub was_under_floor: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Peer {
-    pub machine_id: String,
-    pub label: String,
-    pub online: bool,
-    pub last_seen_ms: u64,
-    pub cpu_idle_percent: Option<f64>,
-}
-
 #[derive(Debug, Serialize)]
 pub(super) struct Candidate {
     pub root_pid: u32,
@@ -28,6 +18,8 @@ pub(super) struct Candidate {
     pub cpu_percent: f64,
     pub deadline_bound: bool,
     pub holds_shared_lock: bool,
+    /// the heavy window priority the job runs under; 0 outside one.
+    pub priority: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,14 +39,13 @@ pub(super) struct Jobs {
 #[derive(Debug, Serialize)]
 pub(super) struct Observation {
     pub observed_at_ms: u64,
-    pub machine_id: String,
     pub local_idle_percent: f64,
     pub cores: u64,
     pub quiet_held: bool,
+    pub quiet_waiting: bool,
     pub builder_only: bool,
     pub paused_count: usize,
     pub clocks: Clocks,
-    pub machines: Vec<Peer>,
     pub jobs: Option<Jobs>,
 }
 
@@ -77,7 +68,6 @@ pub(super) struct Action {
 #[serde(deny_unknown_fields)]
 pub(super) struct Thresholds {
     pub idle_floor_percent: f64,
-    pub peer_idle_floor_percent: f64,
     pub sustained_window_seconds: u64,
 }
 
@@ -93,7 +83,8 @@ pub(super) struct Plan {
     pub inspect_candidates: bool,
     pub resume: Vec<Action>,
     pub pause: Option<Action>,
-    pub peer: Option<Peer>,
+    /// jobs next in line for a pause, told before it happens.
+    pub warn: Vec<Action>,
 }
 
 #[derive(Serialize)]
@@ -118,11 +109,11 @@ pub(super) async fn evaluate(state: Observation) -> Result<(Observation, Plan)> 
         );
         match plan.decision {
             Decision::Hold | Decision::ObserveJobs => ensure!(
-                plan.resume.is_empty() && plan.pause.is_none() && plan.peer.is_none(),
+                plan.resume.is_empty() && plan.pause.is_none() && plan.warn.is_empty(),
                 "a governor hold or observation cannot include actions"
             ),
             Decision::Apply => ensure!(
-                !plan.resume.is_empty() || plan.pause.is_some(),
+                !plan.resume.is_empty() || plan.pause.is_some() || !plan.warn.is_empty(),
                 "governor policy has no actions to apply"
             ),
         }
@@ -152,23 +143,24 @@ pub(super) async fn evaluate(state: Observation) -> Result<(Observation, Plan)> 
                             .any(|candidate| candidate.root_pid == job.root_pid)),
                 "governor policy did not identify an observed eligible job"
             );
+            let mut warned = std::collections::HashSet::new();
+            ensure!(
+                plan.warn.iter().all(|job| !job.reason.trim().is_empty()
+                    && warned.insert(job.root_pid)
+                    && plan
+                        .pause
+                        .as_ref()
+                        .is_none_or(|pause| pause.root_pid != job.root_pid)
+                    && jobs
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.root_pid == job.root_pid)),
+                "governor policy warned a job it did not observe running"
+            );
         } else {
             ensure!(
                 plan.decision != Decision::Apply,
                 "governor policy needs a job observation to act"
-            );
-        }
-        if let Some(peer) = &plan.peer {
-            ensure!(
-                plan.pause.is_some()
-                    && state
-                        .machines
-                        .iter()
-                        .any(|known| known.machine_id == peer.machine_id
-                            && known.label == peer.label
-                            && known.online
-                            && known.cpu_idle_percent == peer.cpu_idle_percent),
-                "governor policy did not identify an observed idle peer"
             );
         }
         Ok((state, plan))

@@ -11,6 +11,7 @@ import '~/theme/one-ui.css'
 import './mobile-composer-chrome.css'
 import { generatedThemes } from '~/theme/generatedThemes'
 import { ComposerActionMenu } from '~/one-ui/ComposerActionMenu'
+import type { VoicePhase } from './voiceCaptureTypes'
 import type { MenuAction } from './menuActions'
 import { ComposerReactionsMenu } from '~/one-ui/ComposerReactionsMenu'
 import { ComposerModelChip } from './ComposerModelChip'
@@ -48,7 +49,6 @@ import {
 
 // left and right corner capsules share one hang and one height so their
 // vertical centers match.
-// Android lays the glass composer out on an opaque material surface; iOS and the web float it on glass
 const HAS_GLASS = One.platform !== 'android'
 export const COMPOSER_CORNER_GLASS_HEIGHT = 30
 export const COMPOSER_CORNER_GLASS_TOP = -27
@@ -108,8 +108,6 @@ type SendMenu = {
 type WorkflowMenu = {
   items: { id: string; title: string; subtitle?: string; disabled?: boolean }[]
 }
-
-type VoicePhase = 'idle' | 'checking' | 'downloading' | 'starting' | 'recording' | 'stopping'
 
 type TextInputBehavior = {
   autoCapitalize: 'none' | 'sentences' | 'words' | 'characters'
@@ -382,8 +380,10 @@ export const MobileComposerChrome = memo(function MobileComposerChrome({
 
   const steadyInput = expanded === 1
   const glassTopInset = glass ? GLASS_BODY_TOP : 0
-  // UITextView draws its line lower than the web and Mac text fields.
-  const restingTextTop = One.platform === 'web' || IS_MACOS ? MOBILE_TEXTAREA_GLASS_PADDING : MOBILE_TEXTAREA_PADDING_TOP
+  // uitextview draws its line lower than the other text fields.
+  const restingTextTop = One.platform === 'web' || IS_MACOS
+    ? MOBILE_TEXTAREA_GLASS_PADDING
+    : MOBILE_TEXTAREA_PADDING_TOP + (glass && One.platform === 'android' ? 2.5 : 0)
   const inputPaddingTop = (steadyInput ? MOBILE_TEXTAREA_GLASS_PADDING : restingTextTop) + glassTopInset
   const inputPaddingBottom = steadyInput ? MOBILE_TEXTAREA_GLASS_PADDING : MOBILE_TEXTAREA_SINGLE_BOTTOM_PADDING
   const inputMaxHeight = TEXTAREA_LINE_HEIGHT * Math.max(1, maxInputLines) + inputPaddingTop + inputPaddingBottom
@@ -480,7 +480,7 @@ export const MobileComposerChrome = memo(function MobileComposerChrome({
       />
       {glass ? null : undoClearButton}
       <VoiceButton
-        label={voiceRecording ? 'Stop voice input' : voiceBusy ? 'Cancel voice input' : 'Start voice input'}
+        label={voicePhase === 'loading' ? 'Loading speech model. Stop voice input' : voiceRecording ? 'Stop voice input' : voiceBusy ? 'Cancel voice input' : 'Start voice input'}
         active={voiceVisuallyActive || voiceRecording}
         disabled={voiceButtonDisabled}
         onPress={handleVoiceAccessibilityPress}
@@ -488,7 +488,7 @@ export const MobileComposerChrome = memo(function MobileComposerChrome({
         onPressOut={handleVoicePressOut}
       >
         <span className="tm-composer-mic">
-          {voicePhase === 'stopping' || voicePhase === 'downloading' ? (
+          {voicePhase === 'stopping' || voicePhase === 'loading' ? (
             <progress aria-label="Voice input working" style={{ color: raised }} />
           ) : (
             // busy phases still take a press (a press during them cancels), so
@@ -599,7 +599,7 @@ export const MobileComposerChrome = memo(function MobileComposerChrome({
         autoCapitalize={textInputBehavior.autoCapitalize}
         autoCorrect={textInputBehavior.autoCorrect}
         spellCheck={textInputBehavior.spellCheck}
-        placeholder={collapsed ? 'Message' : voiceRecording ? 'Listening…' : glass && !expandedPlaceholder ? 'Message' : placeholder}
+        placeholder={voicePhase === 'loading' ? 'Listening · Loading model…' : collapsed ? 'Message' : voiceRecording ? 'Listening…' : glass && !expandedPlaceholder ? 'Message' : placeholder}
         placeholderTextColor={retro ? '#596b7d' : card.color9}
         hitSlop={inputIsSingleLine ? { top: 6, bottom: 6 } : undefined}
         style={{
@@ -703,16 +703,16 @@ export const MobileComposerChrome = memo(function MobileComposerChrome({
               data-glass={glass || undefined}
               style={retro || flush ? { borderRadius: 0 } : undefined}
             >
-              {retro || (glass && HAS_GLASS) ? null : (
+              {retro || glass ? null : (
                 <Skinned
                   skin="composer.fill"
                   className="tm-composer-fill"
-                  style={{ background: One.platform !== 'android' ? card.color1 : glass ? 'var(--color3)' : 'var(--pageBg)' }}
+                  style={{ background: HAS_GLASS ? card.color1 : 'var(--pageBg)' }}
                 />
               )}
               {/* the fill sits under a clear glass rather than replacing the
                   material, so the specular edge and blur survive. */}
-              {HAS_GLASS && !retro ? (
+              {(glass || HAS_GLASS) && !retro ? (
                 <SkinnedGlass
                   radius={28}
                   variant={glass ? 'regular' : 'clear'}

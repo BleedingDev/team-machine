@@ -140,6 +140,12 @@ enum WatchPath {
     LogsDir(PathBuf),
 }
 
+#[derive(Default)]
+struct WatchBatch {
+    rescan: bool,
+    changed: HashSet<WatchPath>,
+}
+
 async fn dispatch(
     machine: std::sync::Arc<crate::machine::Machine>,
     started_at: u64,
@@ -158,7 +164,11 @@ async fn dispatch(
 
     let root = crate::paths::scopes_dir()?;
     let watched_root = root.clone();
-    let (files_tx, mut files_rx) = tokio::sync::mpsc::channel(64);
+    // fsevents waits for the callback when changing watches. never wait for
+    // the dispatcher here: coalesce paths and queue just one wakeup.
+    let changes = std::sync::Arc::new(std::sync::Mutex::new(WatchBatch::default()));
+    let incoming = changes.clone();
+    let (files_tx, mut files_rx) = tokio::sync::mpsc::channel(1);
     let mut watcher =
         notify::recommended_watcher(move |changed: notify::Result<notify::Event>| {
             let paths = match changed {
@@ -197,7 +207,12 @@ async fn dispatch(
                 }
                 _ => None,
             };
-            let _ = files_tx.blocking_send(paths);
+            let mut batch = incoming.lock().unwrap();
+            match paths {
+                Some(paths) => batch.changed.extend(paths),
+                None => batch.rescan = true,
+            }
+            let _ = files_tx.try_send(());
         })?;
     watch_scopes(&mut watcher, Some(&root), scope_dirs(&root)?)?;
     let (mut tail, initial) = Tail::new(started_at, &root)?;
@@ -226,23 +241,19 @@ async fn dispatch(
                         Err(error) => tracing::debug!("decode fleet hook event: {error:#}"),
                     }
                 }
-                Some(paths) = files_rx.recv() => {
-                    let mut rescan = paths.is_none();
-                    let mut changed: HashSet<_> = paths.into_iter().flatten().collect();
-                    while let Ok(batch) = files_rx.try_recv() {
-                        rescan |= batch.is_none();
-                        changed.extend(batch.into_iter().flatten());
-                    }
+                Some(()) = files_rx.recv() => {
+                    let WatchBatch { rescan, changed } = std::mem::take(&mut *changes.lock().unwrap());
                     let mut paths = HashSet::new();
                     if rescan {
                         watch_scopes(&mut watcher, None, scope_dirs(&root)?)?;
                         paths.extend(log_paths(&root)?);
+                    } else {
+                        let new_scopes = changed.iter().filter_map(|path| match path {
+                            WatchPath::LogsDir(dir) => dir.parent().map(Path::to_path_buf),
+                            WatchPath::Log(_) => None,
+                        });
+                        watch_scopes(&mut watcher, None, new_scopes.collect())?;
                     }
-                    let new_scopes = changed.iter().filter_map(|path| match path {
-                        WatchPath::LogsDir(dir) => dir.parent().map(Path::to_path_buf),
-                        WatchPath::Log(_) => None,
-                    });
-                    watch_scopes(&mut watcher, None, new_scopes.collect::<Vec<_>>())?;
                     for path in changed {
                         match path {
                             WatchPath::Log(log) => { paths.insert(log); }
@@ -478,6 +489,9 @@ fn watch_scopes(
     root: Option<&Path>,
     scopes: Vec<PathBuf>,
 ) -> Result<()> {
+    if root.is_none() && scopes.is_empty() {
+        return Ok(());
+    }
     let mut paths = watcher.paths_mut();
     if let Some(root) = root {
         paths.add(root, RecursiveMode::NonRecursive)?;

@@ -2201,6 +2201,7 @@ esac
             quiet_wait: None,
             noise_wait: false,
             unavailable: false,
+            quiet_deferred: false,
             yielded: 0,
             min_cpu_idle_percent: None,
             max_gpu_busy_percent: None,

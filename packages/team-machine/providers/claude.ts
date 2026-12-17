@@ -1,5 +1,5 @@
 import { writeAtomicPrivate } from './lib/claude-home'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   accessSync,
@@ -69,31 +69,72 @@ function resolveClaudeBinary(ctx: ScriptContext): string | null {
   return isExecutable(fallback) ? fallback : null
 }
 
-function runProcess(
+// a timed-out probe (for example claude auth status blocked on a locked keychain) must reap its whole
+// process group so child security helpers do not survive reparented to pid 1.
+export async function runProcess(
   bin: string,
   args: string[],
   env: Record<string, string | undefined> = {},
   cwd?: string,
   timeout = 60_000,
-) {
-  const result = spawnSync(bin, args, {
-    encoding: 'utf8',
-    cwd,
-    timeout,
-    env: { ...process.env, TM_NO_WRAP: '1', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
+): Promise<{ ok: boolean; status: number | null; out: string; err: string; error?: string }> {
+  return await new Promise((resolvePromise) => {
+    const child = spawn(bin, args, {
+      cwd,
+      detached: process.platform !== 'win32',
+      env: { ...process.env, TM_NO_WRAP: '1', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    let err = ''
+    let error: string | undefined
+    let settled = false
+    let killGrace: ReturnType<typeof setTimeout> | undefined
+    const killGroup = (signal: NodeJS.Signals) => {
+      if (child.pid === undefined) return
+      if (process.platform !== 'win32') {
+        try {
+          process.kill(-child.pid, signal)
+          return
+        } catch {}
+      }
+      try {
+        child.kill(signal)
+      } catch {}
+    }
+    const timer = setTimeout(() => {
+      error = `timed out after ${timeout}ms`
+      killGroup('SIGTERM')
+      killGrace = setTimeout(() => killGroup('SIGKILL'), 1_000)
+    }, timeout)
+    const finish = (status: number | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (killGrace) clearTimeout(killGrace)
+      resolvePromise({ ok: status === 0 && !error, status, out: out.trim(), err: err.trim(), error })
+    }
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk) => {
+      out += chunk
+    })
+    child.stderr?.on('data', (chunk) => {
+      err += chunk
+    })
+    child.on('error', (caught) => {
+      error = caught.message
+      finish(null)
+    })
+    child.on('close', (code) => {
+      if (process.platform !== 'win32') killGroup('SIGKILL')
+      finish(code)
+    })
   })
-  return {
-    ok: result.status === 0,
-    status: result.status,
-    out: (result.stdout ?? '').trim(),
-    err: (result.stderr ?? '').trim(),
-    error: result.error?.message,
-  }
 }
 
-function readBinaryVersion(bin: string): string | null {
-  const result = runProcess(bin, ['--version'], {}, undefined, 4_000)
+async function readBinaryVersion(bin: string): Promise<string | null> {
+  const result = await runProcess(bin, ['--version'], {}, undefined, 4_000)
   if (!result.ok) return null
   const first = (result.out || result.err)
     .split('\n')
@@ -393,7 +434,7 @@ async function claudeSignedIn({
   if (home && !probeEnv.CLAUDE_CONFIG_DIR) {
     probeEnv.CLAUDE_CONFIG_DIR = home
   }
-  const result = runProcess(bin, ['auth', 'status', '--json'], probeEnv, ctx.cwd, 15_000)
+  const result = await runProcess(bin, ['auth', 'status', '--json'], probeEnv, ctx.cwd, 15_000)
   let parsed: unknown = null
   try {
     parsed = JSON.parse(result.out)
@@ -597,7 +638,7 @@ export default defineHarness({
   async version({ ctx }: HarnessVersionInput): Promise<HarnessVersionResult> {
     const bin = resolveClaudeBinary(ctx)
     if (!bin) return { installed: false, version: null, path: null }
-    return { installed: true, version: readBinaryVersion(bin), path: bin }
+    return { installed: true, version: await readBinaryVersion(bin), path: bin }
   },
 
   async install({ ctx }: HarnessInstallInput): Promise<HarnessInstallResult> {
@@ -606,11 +647,11 @@ export default defineHarness({
       return {
         installed: true,
         changed: false,
-        version: readBinaryVersion(existing),
+        version: await readBinaryVersion(existing),
         path: existing,
       }
     }
-    const result = runProcess(
+    const result = await runProcess(
       'bash',
       ['-o', 'pipefail', '-c', 'curl -fsSL https://claude.ai/install.sh | bash'],
       { HOME: ctx.loginHome },
@@ -626,7 +667,7 @@ export default defineHarness({
     return {
       installed: installed !== null,
       changed: installed !== null,
-      version: installed ? readBinaryVersion(installed) : null,
+      version: installed ? await readBinaryVersion(installed) : null,
       path: installed,
     }
   },
@@ -636,9 +677,9 @@ export default defineHarness({
     if (!bin) {
       return { updated: false, before: null, after: null, message: 'not installed' }
     }
-    const before = readBinaryVersion(bin)
-    const result = runProcess(bin, ['update'], {}, undefined, 600_000)
-    const after = readBinaryVersion(bin)
+    const before = await readBinaryVersion(bin)
+    const result = await runProcess(bin, ['update'], {}, undefined, 600_000)
+    const after = await readBinaryVersion(bin)
     if (!result.ok || !after) {
       const detail = (result.error || result.err || result.out)
         .slice(-300)

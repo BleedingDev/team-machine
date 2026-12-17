@@ -1,8 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { act, createElement, memo, useCallback } from 'react'
-// @ts-expect-error react-reconciler ships runtime JS without bundled TypeScript declarations
 import Reconciler from 'react-reconciler'
-// @ts-expect-error react-reconciler/constants ships runtime JS without bundled TypeScript declarations
 import { ConcurrentRoot, DefaultEventPriority } from 'react-reconciler/constants'
 
 type TestSlices = {
@@ -72,6 +70,7 @@ function createHeadlessRoot() {
     () => {},
     () => {},
     () => {},
+    null,
   )
   return {
     render(node: ReturnType<typeof createElement>) {

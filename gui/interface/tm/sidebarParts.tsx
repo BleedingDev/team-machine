@@ -100,6 +100,7 @@ const divider = style(column, {
 const controlBand = style(column, {
   paddingLeft: SIDEBAR_CONTROL_INSET,
   paddingRight: SIDEBAR_CONTROL_INSET,
+  paddingTop: IS_MACOS ? 8 : 0,
   paddingBottom: 8,
   gap: 6,
   flexShrink: 0,

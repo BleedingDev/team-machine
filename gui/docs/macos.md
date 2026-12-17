@@ -57,8 +57,15 @@ Keychain, gated by device-owner authentication. The default ad-hoc signature
 is suitable for local development and fixture checks.
 
 Use `--package-only` with the version, build number and Sparkle feed URL to
-create a Developer ID-signed DMG in `release/<build-number>`. Notarize the DMG
-and sign the Sparkle appcast with your own Developer ID and Sparkle keys.
+create a Developer ID-signed DMG in `release/<build-number>`. Pass the
+`tm-macos-arm64` release artifact from the same commit as `--daemon-binary`.
+The build signs the helper before sealing the app, so the notarized DMG
+and the Sparkle archive carry the same binary. Notarize the DMG and sign
+the Sparkle appcast with your own Developer ID and Sparkle keys.
+
+The direct download starts its local service on launch and adds `tm` to
+`~/.local/bin` when that command is available. The service keeps running
+after the app quits and picks up the new binary when the updated app opens.
 
 ## Native walkthrough
 

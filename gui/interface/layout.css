@@ -6,7 +6,6 @@
 /* the raised surface menus and dialogs share: fill, hairline, shadow and the page scrim */
 :root {
   --tm-elevated-bg: light-dark(#ffffff, #1c1c1e);
-  --tm-elevated-border: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.14));
   --tm-elevated-shadow: 0 8px 24px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.5));
   --tm-elevated-shadow-high: 0 24px 64px -12px light-dark(rgba(15, 18, 28, 0.24), rgba(0, 0, 0, 0.7)),
     0 8px 24px -8px light-dark(rgba(15, 18, 28, 0.12), rgba(0, 0, 0, 0.5));

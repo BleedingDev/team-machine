@@ -1,6 +1,12 @@
 import { One } from 'one'
 import { Alert } from '~/interface/platform/alert'
-import type { ConnectionProfile, ResolvedEndpoint } from '~/features/tm/connectionProfile'
+import {
+  loadConnectionProfile,
+  saveConnectionProfile,
+  type ConnectionProfile,
+  type ResolvedEndpoint,
+} from '~/features/tm/connectionProfile'
+import { normalizeEndpointUrl } from '~/features/tm/fleetEndpoints'
 import { pairAndActivateCloudConnection } from '~/features/tm/cloud/cloudPairing'
 import { runTrustedDevicePairing, type PairingResumeState } from '~/features/tm/cloud/pairingDriver'
 import {
@@ -51,7 +57,7 @@ function showTrustedDeviceApprovalAlert(
   const command = `tm app relay device approve ${pending.request_id}`
   Alert.alert(
     title,
-    `The Mac created this request ID after the phone asked to register. Run this complete command in a normal Terminal on the Mac whose QR you scanned:\n\n${command}\n\n${scopeHint} The Terminal and phone must show the same fingerprint:\n${displayTrustedDeviceFingerprint(pending.key_fingerprint)}`,
+    `On the computer you scanned, open Settings → Connection → Pair a phone. If the fingerprints match, choose Approve. ${scopeHint}\n\n${displayTrustedDeviceFingerprint(pending.key_fingerprint)}\n\nOr run this command on that computer:\n${command}`,
     [
       {
         text: 'Copy command',
@@ -71,18 +77,28 @@ function showTrustedDeviceApprovalAlert(
   )
 }
 
+export async function completeDirectPairing({ baseUrl, token, pin }: Pick<ResolvedEndpoint, 'baseUrl' | 'token' | 'pin'>) {
+  const profile = loadConnectionProfile()
+  if (!profile?.machineEncryptionKey || profile.cloud || profile.deviceID) return false
+  if (pin || !token || token !== profile.token) return false
+  const active = normalizeEndpointUrl(baseUrl)
+  if (!profile.urls.some(url => normalizeEndpointUrl(url) === active)) return false
+  await pairNativeDirectDevice(profile, { baseUrl, token, transport: 'direct' }, () => false)
+  return !!loadConnectionProfile()?.deviceID
+}
+
 export async function pairNativeDirectDevice(
   profile: ConnectionProfile,
   endpoint: ResolvedEndpoint,
   isCancelled: () => boolean,
   pairingNonce?: string,
-): Promise<ConnectionProfile> {
+): Promise<void> {
   const daemonBearer = profile.token
   if (endpoint.transport !== 'direct' || !daemonBearer || !profile.machineEncryptionKey) {
-    return profile
+    return
   }
   const availability = await deviceKeyStore.availability().catch(() => ({ available: false }))
-  if (!availability.available) return profile
+  if (!availability.available) return
 
   const deviceID = profile.deviceID ?? `direct-${encodeBase64URL(encryptionRandomBytes(12))}`
   const existingKeys = await deviceKeyStore.listDeviceKeys(deviceID)
@@ -123,7 +139,7 @@ export async function pairNativeDirectDevice(
           showTrustedDeviceApprovalAlert(
             pending,
             'Approve this device',
-            'This approves this device to resume finished sessions on the paired Mac.',
+            'Approval lets you resume or hand off finished chats.',
             () => {
               approvalAlertOpen = false
             },
@@ -132,7 +148,16 @@ export async function pairNativeDirectDevice(
         resume,
       })
       if (outcome.status === 'active') {
-        return { ...profile, deviceID }
+        const current = loadConnectionProfile()
+        if (
+          isCancelled() || !current || current.cloud || current.token !== daemonBearer ||
+          current.deviceID !== profile.deviceID ||
+          current.machineEncryptionKey?.key_fingerprint !== profile.machineEncryptionKey.key_fingerprint
+        ) {
+          throw new Error('The connection changed during pairing.')
+        }
+        saveConnectionProfile({ ...current, deviceID })
+        return
       }
       if (outcome.status === 'paused' && outcome.reason === 'backgrounded') {
         resume = outcome.resume

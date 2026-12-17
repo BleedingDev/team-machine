@@ -13,11 +13,42 @@ install_dir="${HOME}/.local/lib/team-machine"
 bin_dir="${HOME}/.local/bin"
 command_path="$bin_dir/tm"
 executable="$install_dir/tm"
+link=$(readlink "$command_path" 2>/dev/null || true)
+app_executable() {
+  app=$1
+  [ -x "$app/Contents/Resources/tm" ] || return 1
+  [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" = dev.teammachine.one-v3 ] || return 1
+  printf '%s\n' "$app/Contents/Resources/tm"
+}
+if [ "$platform" = macos-arm64 ]; then
+  case "$link" in
+    /*.app/Contents/Resources/tm) bundled=$(app_executable "${link%/Contents/Resources/tm}" || true) ;;
+    *) bundled= ;;
+  esac
+  if [ -z "$bundled" ]; then
+    bundled=$(app_executable "$HOME/Applications/Team Machine.app" || app_executable '/Applications/Team Machine.app' || true)
+  fi
+  if [ -n "$bundled" ] && { [ "$link" != "$executable" ] || [ ! -x "$executable" ]; }; then
+    executable=$bundled
+  fi
+else
+  bundled=
+fi
 if [ -e "$command_path" ] || [ -L "$command_path" ]; then
-  if [ "$(readlink "$command_path" || true)" != "$executable" ]; then
+  if [ "$link" != "$executable" ]; then
     printf 'Move the existing command at %s before installing Team Machine.\n' "$command_path" >&2
     exit 1
   fi
+fi
+
+if [ -n "$bundled" ]; then
+  mkdir -p "$bin_dir"
+  if [ ! -L "$command_path" ]; then
+    ln -s "$executable" "$command_path"
+  fi
+  printf 'Available at %s.\n' "$command_path"
+  printf '%s\n' 'Open Team Machine to start the local service.'
+  exit 0
 fi
 
 mkdir -p "$install_dir" "$bin_dir"

@@ -55,7 +55,7 @@ const CAPABILITY_RESULT_DEADLINE_MS = 15_000
 const CAPABILITY_RESPONSE_DEADLINE_MS = 5 * 60 * 1000
 const CAPABILITY_RECORD_DEADLINE_MS = 10_000
 const CAPABILITY_RESPONSE_MAX_BYTES = 8 * 1024 * 1024
-const CAPABILITY_STREAMED_RESPONSE_MAX_BYTES = 256 * 1024 * 1024
+const CAPABILITY_STREAMED_RESPONSE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 export type PinnedCapabilityClient = {
   readonly expiresAtMs: number
@@ -689,11 +689,17 @@ async function fetchCapabilityResponseStream(options: {
   const abortFromCaller = () => abort.abort(options.signal?.reason)
   if (options.signal?.aborted) abortFromCaller()
   else options.signal?.addEventListener('abort', abortFromCaller, { once: true })
-  const deadlineAtMs = Math.min(
+  const nextDeadlineAtMs = () => Math.min(
     options.grant.expires_at_ms,
     options.now() + CAPABILITY_RESPONSE_DEADLINE_MS,
   )
-  const deadline = setTimeout(() => abort.abort(), Math.max(0, deadlineAtMs - options.now()))
+  let deadlineAtMs = nextDeadlineAtMs()
+  let deadline = setTimeout(() => abort.abort(), Math.max(0, deadlineAtMs - options.now()))
+  const touchStreamingDeadline = () => {
+    clearTimeout(deadline)
+    deadlineAtMs = nextDeadlineAtMs()
+    deadline = setTimeout(() => abort.abort(), Math.max(0, deadlineAtMs - options.now()))
+  }
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let completed = false
   try {
@@ -782,6 +788,8 @@ async function fetchCapabilityResponseStream(options: {
         const readDeadline = Math.min(deadlineAtMs, recordDeadline ?? deadlineAtMs)
         const { done, value } = await readBefore(reader, readDeadline, options.now)
         if (done) break
+        // active streams extend their idle progress deadline up to grant expiry.
+        touchStreamingDeadline()
         await consume(value)
       }
     }

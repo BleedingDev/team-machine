@@ -21,11 +21,12 @@ import { messageWindowQueryLimit } from '~/features/session/selectedMessageWindo
 import { IS_MACOS, IS_WEB } from '~/features/tm/platform'
 import { MESSAGE_PAGE } from '~/features/tm/storeConfig'
 import { messagesBySession } from '~/features/tm/data/message/queries'
-import { Check, Copy, Pause } from '~/interface/icons/lucide'
-import { copyText } from '~/interface/platform/siteActions'
+import { Pause } from '~/interface/icons/lucide'
 import { slotEffortTag } from '~/features/tm/launchWho'
 import { cancelScrollUpdate, deferWhileScrolling, useZeroScrollActivity } from '~/features/tm/zero/scrollUpdates'
 import { preloadLiveQueryView, useZeroLiveRuntime } from '~/features/tm/zeroClient'
+import { subscribeForegroundRemint } from '~/features/tm/zeroForegroundRemint'
+import { nowMs } from '~/features/tm/now'
 import { useMacStartupSettled } from '~/features/tm/macLaunchState'
 import { settleComposerFocus } from './composerFocus'
 import { useLatestRef, useStableCallback } from './useStableCallback'
@@ -42,14 +43,16 @@ import {
   OverviewSidebarRowsContext,
   OverviewWorkflowRow,
 } from './OverviewAdminRow'
-import { OVERVIEW_TOUCH_ROWS, RETRO_ROW_HEIGHT } from './overviewRowMetrics'
+import { CHILD_TITLE_GAP, OVERVIEW_TOUCH_ROWS, overviewRowSizes, type OverviewRowSizes } from './overviewRowMetrics'
+import { useDensity } from '~/interface/platform/densityPref'
 import { OverviewGroupSeparator } from './OverviewGroupSeparator'
+import { EmptyState } from './EmptyState'
 import { isLive } from '~/features/tm/sessionView'
 import { SubscriptionGate, type LiveSubscriptionGate } from '~/features/tm/liveSubscriptionGate'
 import { useTeamMachineConnected, useTeamMachineRosterSession, useTeamMachineSessionsRead } from '~/features/tm/store'
 import { preparePhoneChatRead, releasePhoneChatPress } from './mobile/mobileChatOpenIntent'
 import { useFeedHistoryConfig } from './mobile/feedHistoryPref'
-import { LIST_X, LIST_Y, ROW_HEIGHT, SLOT_ROW_HEIGHT } from './overviewGridNativeConstants'
+import { LIST_X, LIST_Y, SLOT_ROW_HEIGHT } from './overviewGridNativeConstants'
 import {
   overviewListItemKey,
   overviewListItemSize,
@@ -112,7 +115,8 @@ const slotRow = style(row, fill, {
   height: SLOT_ROW_HEIGHT,
   minHeight: SLOT_ROW_HEIGHT,
   alignItems: 'center',
-  gap: 7,
+  // the outline indent leaves the child title gap, so the slot's square lands on the child title column
+  gap: { default: CHILD_TITLE_GAP, touch: 7 },
   minWidth: 0,
   overflow: 'hidden',
   userSelect: 'none',
@@ -121,6 +125,7 @@ const slotRow = style(row, fill, {
 const slotIconBox = style(row, {
   width: 12,
   height: 12,
+  marginRight: { default: 3, touch: 0 },
   alignItems: 'center',
   justifyContent: 'center',
   flexShrink: 0,
@@ -128,6 +133,7 @@ const slotIconBox = style(row, {
 const slotDashedBox = style({
   width: 12,
   height: 12,
+  marginRight: { default: 3, touch: 0 },
   borderRadius: 3,
   borderWidth: 1.25,
   borderStyle: 'dashed',
@@ -158,29 +164,9 @@ const slotMorePill = style(textSize[1], singleLine, {
   fontVariantNumeric: 'tabular-nums',
 })
 
-const emptyTitle = style(textSize[5], { fontWeight: '800', color: 'var(--color9)' })
-
-const emptyMessage = style(textSize[3], { color: 'var(--color8)', textAlign: 'center' })
-
-const starterTitle = style(textSize[5], { fontWeight: '700', color: 'var(--color12)' })
-const starterMessage = style(textSize[3], { color: 'var(--color10)', textAlign: 'center', maxWidth: 300 })
-const starterCommand = style(row, {
-  alignItems: 'center',
-  gap: 10,
-  marginTop: 6,
-  paddingLeft: 14,
-  paddingRight: 12,
-  paddingTop: 9,
-  paddingBottom: 9,
-  borderRadius: 10,
-  backgroundColor: 'var(--color3)',
-  opacity: { active: 0.7 },
-})
-const starterCommandText = style(textSize[3], { fontFamily: 'var(--f-family-mono)', color: 'var(--color12)' })
-const STARTER_COMMAND = 'tm run'
-
 const WINDOW_ROWS_BEYOND_VIEWPORT = 4
 const INITIAL_WINDOW_ROWS = 24
+const CHAT_PRELOAD_MS = 60_000
 const MOUNT_BUFFER_VIEWPORTS =
   One.platform === 'ios' || IS_MACOS ? 2 : 3
 
@@ -210,6 +196,7 @@ type BoardRowProps = {
   rowTitle: OverviewRowTitle
   scheme: ShadowScheme
   retro: boolean
+  sizes: OverviewRowSizes
 }
 
 const BoardRow = memo(
@@ -239,6 +226,7 @@ const BoardRow = memo(
     rowTitle,
     scheme,
     retro,
+    sizes,
   }: BoardRowProps) {
     const sidebar = useContext(OverviewSidebarRowsContext)
     const baseCard = 'card' in item ? item.card : undefined
@@ -391,7 +379,7 @@ const BoardRow = memo(
         )
       }
     }
-    const height = overviewListItemSize(item, retro)
+    const height = overviewListItemSize(item, sizes)
     return (
       <div {...column} id={`overview-board-row:${rowKey}`} style={{ height, opacity }} ref={contentRef}>
         {content}
@@ -427,6 +415,7 @@ function boardRowPropsEqual(a: BoardRowProps, b: BoardRowProps): boolean {
     a.rowTitle === b.rowTitle &&
     a.scheme === b.scheme &&
     a.retro === b.retro &&
+    a.sizes === b.sizes &&
     sameBoardItem(a.item, b.item)
   )
 }
@@ -489,7 +478,8 @@ export const OverviewGrid = memo(function OverviewGrid({
 }: OverviewGridProps) {
   const listRef = useRef<VirtualListHandle | null>(null)
   const retro = useAppSkinId() === 'retro'
-  const rowHeight = retro ? RETRO_ROW_HEIGHT : ROW_HEIGHT
+  const sizes = overviewRowSizes(useDensity(), retro)
+  const rowHeight = sizes.card
   const ownRefreshRef = useRef<RetroRefreshHandle>(null)
   const refreshRef = externalRefreshRef ?? ownRefreshRef
   const retroRefresh = retro && !!onRefresh
@@ -548,7 +538,7 @@ export const OverviewGrid = memo(function OverviewGrid({
   // the frame can extend above the clipped viewport during a split seam drag.
   const [listHeight, setListHeight] = useState(0)
   const sessionWindowHeight = listHeight || INITIAL_WINDOW_ROWS * rowHeight
-  const itemEnds = useMemo(() => overviewItemEnds(listItems, retro), [listItems, retro])
+  const itemEnds = useMemo(() => overviewItemEnds(listItems, sizes), [listItems, sizes])
   const fallbackSelection = useValue(selectedSessionId ?? '')
   const selection = externalSelection ?? fallbackSelection
   const committedSignal = committedSelection ?? (externalSelection ? selection : undefined)
@@ -574,11 +564,13 @@ export const OverviewGrid = memo(function OverviewGrid({
   }, [])
   const startupSettled = useMacStartupSettled()
   const preloadPhoneChats = oneNative && active && publishMainOrder
-  const preloadVisibleChatRows = preloadPhoneChats || (IS_MACOS && startupSettled && active && !!onDoubleTapSession)
+  // the chats list keeps the transcripts on screen warm so opening one is a warm switch
+  const preloadVisibleChatRows = preloadPhoneChats || ((IS_MACOS || IS_WEB) && startupSettled && active && publishMainOrder)
   const feedPage = useFeedHistoryConfig().page
-  const preloadLimit = messageWindowQueryLimit(IS_MACOS ? Math.min(feedPage, MESSAGE_PAGE) : feedPage)
+  // the same first window a selected chat opens with (useSelectedMessageWindow): a full page only for a phone open
+  const preloadLimit = messageWindowQueryLimit(oneNative ? feedPage : Math.min(feedPage, MESSAGE_PAGE))
   const zeroRuntime = useZeroLiveRuntime()
-  const preloads = useRef(new Map<string, () => void>())
+  const preloads = useRef(new Map<string, { release: () => void; expires: number }>())
   const cancelPreload = useRef<(() => void) | undefined>(undefined)
   const preloadVisibleChats = useStableCallback(() => {
     if (!preloadVisibleChatRows) return false
@@ -592,8 +584,9 @@ export const OverviewGrid = memo(function OverviewGrid({
       topInset,
       0,
     )
-    for (const [id, release] of current) {
-      if (visible.has(id)) continue
+    const now = nowMs()
+    for (const [id, { release, expires }] of current) {
+      if (visible.has(id) && expires > now) continue
       release()
       current.delete(id)
     }
@@ -601,15 +594,14 @@ export const OverviewGrid = memo(function OverviewGrid({
     const activeId = readSelectedId()
     for (const id of visible) {
       if (id === activeId || current.has(id)) continue
-      if ((oneNative || IS_MACOS) && startedPreload) return true
+      if (startedPreload) return true
       const entry = zeroRuntime?.getView(messagesBySession, {
         session_id: id,
         limit: preloadLimit,
-      }, { ttl: '1m' })
+      }, { ttl: CHAT_PRELOAD_MS })
       if (entry) {
         startedPreload = true
-        // warm the ttl window without holding live background IVM subscriptions for every sidebar chat.
-        current.set(id, preloadLiveQueryView(entry))
+        current.set(id, { release: preloadLiveQueryView(entry), expires: now + CHAT_PRELOAD_MS })
       }
     }
     return false
@@ -636,12 +628,14 @@ export const OverviewGrid = memo(function OverviewGrid({
   })
   useEffect(() => {
     const current = preloads.current
+    const unsubscribe = preloadPhoneChats && subscribeForegroundRemint(updatePreloads)
     return () => {
+      if (unsubscribe) unsubscribe()
       cancelPendingPreload()
-      for (const release of current.values()) release()
+      for (const { release } of current.values()) release()
       current.clear()
     }
-  }, [cancelPendingPreload, preloadLimit, preloadVisibleChatRows, zeroRuntime])
+  }, [cancelPendingPreload, preloadLimit, preloadPhoneChats, preloadVisibleChatRows, updatePreloads, zeroRuntime])
   useEffect(() => {
     if (listHeight) updatePreloads()
   }, [listHeight, listItems, preloadLimit, preloadVisibleChatRows, updatePreloads, zeroRuntime])
@@ -1009,6 +1003,7 @@ export const OverviewGrid = memo(function OverviewGrid({
         rowTitle={rowTitle}
         scheme={scheme}
         retro={retro}
+        sizes={sizes}
       />
     )
   }, [
@@ -1032,6 +1027,7 @@ export const OverviewGrid = memo(function OverviewGrid({
     rowTitle,
     retro,
     scheme,
+    sizes,
     selectSession,
     selection,
     toggleGroupCollapsed,
@@ -1209,7 +1205,6 @@ const OverviewGridEmptyState = memo(function OverviewGridEmptyState({
   onLayout: (width: number, height: number) => void
 }) {
   const measure = useSize(onLayout)
-  const [copied, setCopied] = useState(false)
   // an empty board says nothing until sync has delivered the fleet's real rows:
   // connecting comes before the first pull lands, so wait for the session read.
   const synced = useTeamMachineConnected()
@@ -1218,32 +1213,17 @@ const OverviewGridEmptyState = memo(function OverviewGridEmptyState({
   if (allEmpty && !searching) {
     return (
       <div {...emptyState} data-testid="overview-empty-global" ref={measure}>
-        <span {...starterTitle}>Start your first agent</span>
-        <span {...starterMessage}>Tap + to start a chat, or run this in Terminal on your Mac.</span>
-        <UI.Button
-          {...starterCommand}
-          data-testid="overview-starter-command"
-          aria-label={`Copy ${STARTER_COMMAND}`}
-          onClick={() => {
-            void copyText(STARTER_COMMAND).then((ok) => setCopied(ok !== false))
-          }}
-        >
-          <span {...starterCommandText}>{STARTER_COMMAND}</span>
-          {copied ? <Check size={15} color="var(--green10)" /> : <Copy size={15} color="var(--color10)" />}
-        </UI.Button>
+        <EmptyState art="chats" title="No chats yet" message="Chats you start appear here." />
       </div>
     )
   }
   return (
     <div {...emptyState} data-testid={allEmpty ? 'overview-empty-global' : 'overview-empty-workspace'} ref={measure}>
-      <span {...emptyTitle}>
-        {searching ? 'No matching chats' : 'No chats in this workspace'}
-      </span>
-      {searching ? null : (
-        <span {...emptyMessage}>
-          Pick another workspace, or All.
-        </span>
-      )}
+      <EmptyState
+        art={searching ? 'search' : 'chats'}
+        title={searching ? 'No matching chats' : 'No chats in this workspace'}
+        message={searching ? undefined : 'Pick another workspace, or All.'}
+      />
     </div>
   )
 })

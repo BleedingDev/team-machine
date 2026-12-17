@@ -392,7 +392,7 @@ fn write_setup(plan: &InstallPlan) -> Result<()> {
         write_wrapper(plan, command)?;
     }
     update_rc_file(plan)?;
-    update_tm_path_file(&plan.home, plan.shell)?;
+    update_tm_path_file(&plan.home, plan.shell, true)?;
     update_git_guard_files(&plan.home)
 }
 
@@ -407,6 +407,19 @@ pub(crate) fn install_cli_links(home: &Path, installed: &Path) -> Result<()> {
     fs::create_dir_all(&bin_dir).with_context(|| format!("create {}", bin_dir.display()))?;
     let primary = bin_dir.join(crate::paths::BINARY_NAME);
     if primary == installed {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if crate::paths::mac_app_for_binary(installed).is_some() {
+        // creating the link directly makes a simultaneous CLI install safe, too.
+        match std::os::unix::fs::symlink(installed, &primary) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).with_context(|| format!("link {}", primary.display())),
+        }
+        if fs::read_link(&primary).ok().as_deref() == Some(installed) {
+            update_tm_path_file(home, ShellKind::Zsh, false)?;
+        }
         return Ok(());
     }
     match fs::symlink_metadata(&primary) {
@@ -694,30 +707,37 @@ fn update_rc_file(plan: &InstallPlan) -> Result<()> {
 /// `~/.zshenv` only. appends `~/.local/bin` and the mise shims dir when missing, never
 /// the wrapper dir, so wrapped `claude`/`codex` keep resolving through their wrappers.
 /// zsh-only: bash has no equivalent file for non-interactive non-login shells.
-fn update_tm_path_file(home: &Path, shell: ShellKind) -> Result<()> {
+fn update_tm_path_file(home: &Path, shell: ShellKind, include_mise: bool) -> Result<()> {
     if shell != ShellKind::Zsh {
         return Ok(());
     }
     let marker_start = "# >>> tm command PATH >>>";
     let marker_end = "# <<< tm command PATH <<<";
+    let path = home.join(".zshenv");
+    let existing = match fs::read_to_string(&path) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    if !include_mise && existing.lines().any(|line| line == marker_start) {
+        return Ok(());
+    }
+    let mise = if include_mise {
+        "case \":$PATH:\" in\n  \
+         *\":$HOME/.local/share/mise/shims:\"*) ;;\n  \
+         *) [ -d \"$HOME/.local/share/mise/shims\" ] && export PATH=\"$PATH:$HOME/.local/share/mise/shims\" ;;\n\
+         esac\n"
+    } else {
+        ""
+    };
     let block = format!(
         "{marker_start}\n\
-         # non-login ssh (`ssh <machine> tm ...`) never reads ~/.zshrc or\n\
-         # ~/.zprofile, so append the tm symlink dir and the mise shims here.\n\
-         # only these dirs: never the wrapper dir, so agent commands keep\n\
-         # resolving through their wrappers.\n\
          case \":$PATH:\" in\n  \
          *\":$HOME/.local/bin:\"*) ;;\n  \
          *) export PATH=\"$PATH:$HOME/.local/bin\" ;;\n\
          esac\n\
-         case \":$PATH:\" in\n  \
-         *\":$HOME/.local/share/mise/shims:\"*) ;;\n  \
-         *) [ -d \"$HOME/.local/share/mise/shims\" ] && export PATH=\"$PATH:$HOME/.local/share/mise/shims\" ;;\n\
-         esac\n\
-         {marker_end}\n"
+         {mise}{marker_end}\n"
     );
-    let path = home.join(".zshenv");
-    let existing = fs::read_to_string(&path).unwrap_or_default();
     let next = replace_marked_block(&existing, marker_start, marker_end, &block);
     if existing != next {
         write_rc_text(&path, &next)?;
@@ -994,7 +1014,7 @@ mod tests {
         {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path();
-            update_tm_path_file(home, ShellKind::Zsh).unwrap();
+            update_tm_path_file(home, ShellKind::Zsh, true).unwrap();
 
             let local_bin = home.join(".local/bin");
             std::fs::create_dir_all(&local_bin).unwrap();

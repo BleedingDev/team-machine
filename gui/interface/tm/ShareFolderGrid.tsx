@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, useState, type ReactElement } from 'react'
 import type { ShareItem } from '~/features/tm/types'
+import { useZeroListScroll } from '~/features/tm/zero/scrollUpdates'
 import { FileText, Folder, Play } from '~/interface/icons/lucide'
 import { shareIsImage, shareIsVideo } from './shareMedia'
 import { useSharedAttachmentUrls } from './useSharedAttachment'
@@ -115,6 +116,7 @@ export const ShareFolderGrid = memo(function ShareFolderGrid({
   bg?: 'color1' | 'transparent'
   header?: ReactElement
 }) {
+  const onScroll = useZeroListScroll(true)
   const images = useMemo(() => items.filter((item) => item.kind === 'file' && shareIsImage(item)), [items])
   const urls = useSharedAttachmentUrls(images, { cacheDirect: false })
   const gallery = useMemo(() => sessionImageGallery(images, urls), [images, urls])
@@ -197,6 +199,7 @@ export const ShareFolderGrid = memo(function ShareFolderGrid({
         <MediaGallery urls={gallery.urls} ids={galleryIds} names={gallery.names}>
           <UI.VirtualList
             items={rows}
+            onScroll={onScroll}
             itemKey={tileRowKey}
             estimatedRowHeight={viewport.rowHeight}
             initialRowCount={viewport.initialRowCount}

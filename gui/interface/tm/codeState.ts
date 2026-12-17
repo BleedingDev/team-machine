@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { TeamMachineClient, type ApiWorktreeGitOverview } from '~/features/tm/api'
+import { TeamMachineClient, type ApiCommitDiff, type ApiWorktreeGitOverview } from '~/features/tm/api'
 import { cloudConnectionMode, fetchActiveCloudWorktreeJSON } from '~/features/tm/cloud/cloudConnectionRuntime'
 import { projectGitOverviews } from '~/features/tm/data/project/queries'
 import { useFixtureRows } from '~/features/tm/conformanceScenarioContext'
+import { fixtureReads } from '~/features/tm/fixtureReads'
 import { useTeamMachineConnectionValue } from '~/features/tm/store'
 import type { TeamMachineConnection } from '~/features/tm/types'
-import { useQuery } from '~/features/tm/zeroClient'
+import { useQuery, useZeroCacheScope } from '~/features/tm/zeroClient'
 import type { ProjectGitOverviewRow, ProjectRow, WorktreeRow } from '~/features/tm/zeroSchema'
+import { changeSetFilesToFiles } from '~/features/workspace/changeModel'
 import { fetchCommitDiff } from '~/features/workspace/commitDiff'
 import { useHeldValue } from './mobile/useStableMenuActions'
 import { uiState } from './uiState'
@@ -59,6 +61,7 @@ function useClient({ url, token, pin }: TeamMachineConnection) {
 const READ_CACHE_LIMIT = 64
 const DIFF_CACHE_LIMIT = 32
 const readCache = new Map<string, unknown>()
+const pendingReads = new Map<string, Promise<unknown>>()
 type CommitDiff = Awaited<ReturnType<typeof fetchCommitDiff>>
 const diffCache = new Map<string, CommitDiff>()
 
@@ -71,15 +74,25 @@ function rememberBounded<T>(cache: Map<string, T>, key: string, value: T, limit:
   }
 }
 
-export function useWorkspaceRead<T>(key: string | undefined, load: (client: TeamMachineClient) => Promise<T>): Read<T> {
+export function useWorkspaceRead<T>(resource: string | undefined, load: (client: TeamMachineClient) => Promise<T>): Read<T> {
   const client = useClient(useTeamMachineConnectionValue())
+  const scope = useZeroCacheScope()
+  const key = resource && JSON.stringify([scope, client.baseUrl, resource])
   const [state, setState] = useState<{ key: string } & Read<T> | null>(null)
   useEffect(() => {
     if (!key) return
-    let current = true
-    load(client).then(
-      (value) => {
+    const id = JSON.stringify([cloudConnectionMode(), client.token, client.pin, key])
+    let request = pendingReads.get(id) as Promise<T> | undefined
+    if (!request) {
+      request = load(client).then((value) => {
         rememberBounded(readCache, key, value, READ_CACHE_LIMIT)
+        return value
+      }).finally(() => pendingReads.delete(id))
+      pendingReads.set(id, request)
+    }
+    let current = true
+    request.then(
+      (value) => {
         if (current) setState({ key, status: 'ready', value })
       },
       (error: unknown) => {
@@ -91,7 +104,7 @@ export function useWorkspaceRead<T>(key: string | undefined, load: (client: Team
     return () => {
       current = false
     }
-    // the key names the project and the path, which is everything load reads.
+    // callers include the checkout and revision in the resource key.
   }, [client, key])
   if (!key) return { status: 'loading' }
   if (state?.key === key) return state
@@ -105,12 +118,28 @@ export type DiffState =
   | { status: 'ready'; diff: CommitDiff }
   | { status: 'error'; message: string }
 
+function readFixtureCommitDiff(sha: string, projectId: string | undefined, patchOnly: boolean): CommitDiff | undefined {
+  const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''
+  const raw = fixtureReads.get(`/api/commits/${encodeURIComponent(sha)}/diff${query}`)
+  if (!raw) return undefined
+  const { files, ...commit } = JSON.parse(raw) as ApiCommitDiff
+  return { ...commit, files: changeSetFilesToFiles(files, patchOnly) }
+}
+
 export function useCommitDiff(sha: string | undefined, projectId: string | undefined, patchOnly = false): DiffState {
   const client = useClient(useTeamMachineConnectionValue())
   const key = sha ? `${projectId ?? ''}:${sha}:${patchOnly}` : undefined
+  const fixtureDiff = useMemo(() => {
+    if (!sha || !key) return undefined
+    const cached = diffCache.get(key)
+    if (cached) return cached
+    const parsed = readFixtureCommitDiff(sha, projectId, patchOnly)
+    if (parsed) rememberBounded(diffCache, key, parsed, DIFF_CACHE_LIMIT)
+    return parsed
+  }, [key, patchOnly, projectId, sha])
   const [state, setState] = useState<{ key: string; value: DiffState } | null>(null)
   useEffect(() => {
-    if (!sha || !key) return
+    if (!sha || !key || fixtureDiff) return
     let current = true
     fetchCommitDiff(client, sha, projectId, patchOnly).then(
       (diff) => {
@@ -126,8 +155,9 @@ export function useCommitDiff(sha: string | undefined, projectId: string | undef
     return () => {
       current = false
     }
-  }, [client, key, patchOnly, projectId, sha])
+  }, [client, fixtureDiff, key, patchOnly, projectId, sha])
   if (!key) return { status: 'idle' }
+  if (fixtureDiff) return { status: 'ready', diff: fixtureDiff }
   if (state?.key === key) return state.value
   const cached = diffCache.get(key)
   if (cached) return { status: 'ready', diff: cached }

@@ -33,7 +33,8 @@ export function Dialog({
   leading,
   dismissable = true,
   closeLabel = 'Close',
-  width = 440,
+  size,
+  width,
   role,
 }: DialogProps) {
   const [shaking, setShaking] = useState(false)
@@ -62,37 +63,73 @@ export function Dialog({
   const hasFooter = !!(primary || secondary || leading)
 
   return (
-    <UI.Dialog.Root
-      open={open}
-      onOpenChange={handleOpenChange}
-      presentation="adaptive"
-    >
+    <DialogSurface open={open} onOpenChange={handleOpenChange} size={size} width={width} role={role} shaking={shaking} closeLabel={closeLabel}>
+      <div className="tm-dialog-header">
+        <div className="tm-dialog-title-row">
+          {icon}
+          <UI.Dialog.Title className="tm-dialog-title">{title}</UI.Dialog.Title>
+        </div>
+        {subtitle ? (
+          <UI.Dialog.Description className="tm-dialog-subtitle">{subtitle}</UI.Dialog.Description>
+        ) : null}
+      </div>
+      {children ? <DialogBody>{children}</DialogBody> : null}
+      {hasFooter ? (
+        <div className="tm-dialog-footer">
+          <DialogActions leading={leading} secondary={secondary} primary={primary} />
+        </div>
+      ) : null}
+    </DialogSurface>
+  )
+}
+
+// the one modal surface on web and Mac. small cards size to their content;
+// large ones (settings, a task) take a fixed frame and scroll their own
+// content. either becomes a bottom sheet below One's compact width.
+export function DialogSurface({
+  open,
+  onOpenChange,
+  onOpenChangeComplete,
+  size = 'small',
+  width = 440,
+  label,
+  role,
+  shaking = false,
+  closeLabel = 'Close',
+  children,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean, details: { reason: string; cancel: () => void }) => void
+  // after the open or close animation
+  onOpenChangeComplete?: (open: boolean) => void
+  size?: 'small' | 'large'
+  width?: number
+  // names a surface that draws no dialog title
+  label?: string
+  role?: 'dialog' | 'alertdialog'
+  shaking?: boolean
+  // false: the content draws its own close
+  closeLabel?: string | false
+  children: ReactNode
+}) {
+  return (
+    <UI.Dialog.Root open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete} presentation="adaptive">
       <UI.Dialog.Viewport className="tm-dialog" role={role}>
         <UI.Dialog.Backdrop className="tm-dialog-backdrop" />
         <UI.Dialog.Popup
           className="tm-dialog-popup"
+          data-size={size}
           data-shake={shaking ? '' : undefined}
-          style={{ width, ...panelStyle }}
+          aria-label={label}
+          style={{ width: size === 'small' ? width : undefined, ...panelStyle }}
         >
-          <div className="tm-dialog-header">
-            <div className="tm-dialog-title-row">
-              {icon}
-              <UI.Dialog.Title className="tm-dialog-title">{title}</UI.Dialog.Title>
-            </div>
-            {subtitle ? (
-              <UI.Dialog.Description className="tm-dialog-subtitle">{subtitle}</UI.Dialog.Description>
-            ) : null}
-          </div>
-          {children ? <DialogBody>{children}</DialogBody> : null}
-          {hasFooter ? (
-            <div className="tm-dialog-footer">
-              <DialogActions leading={leading} secondary={secondary} primary={primary} />
-            </div>
-          ) : null}
+          {children}
           {/* last in focus order: the first field takes focus when the dialog opens */}
-          <UI.Dialog.Close className="tm-dialog-close" aria-label={closeLabel}>
-            <XIcon size={15} color="color10" />
-          </UI.Dialog.Close>
+          {closeLabel === false ? null : (
+            <UI.Dialog.Close className="tm-dialog-close" aria-label={closeLabel}>
+              <XIcon size={15} color="color10" />
+            </UI.Dialog.Close>
+          )}
         </UI.Dialog.Popup>
       </UI.Dialog.Viewport>
     </UI.Dialog.Root>
@@ -101,7 +138,7 @@ export function Dialog({
 
 // scrolls when the card is shorter than its content, fading whichever edge has
 // more to scroll
-function DialogBody({ children }: { children: ReactNode }) {
+export function DialogBody({ children }: { children: ReactNode }) {
   const bodyRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })

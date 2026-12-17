@@ -88,7 +88,8 @@ pub(crate) fn configured_profile(name: &str) -> Result<crate::config_engine::Win
     crate::config_engine::runtime_global_engine()?
         .windows
         .profiles
-        .remove(name)
+        .get(name)
+        .cloned()
         .with_context(|| format!("no windows.profiles.{name} in configuration"))
 }
 
@@ -113,7 +114,7 @@ fn profile_of(entry: &WindowEntry) -> Option<crate::config_engine::WindowProfile
 
 fn window_settings() -> crate::config_engine::WindowsSettings {
     crate::config_engine::runtime_global_engine()
-        .map(|engine| engine.windows)
+        .map(|engine| engine.windows.clone())
         .unwrap_or_default()
 }
 /// the exit code for a wait that timed out, as `bun remote` uses.
@@ -160,7 +161,7 @@ fn local_window_config(
     let mut policy = engine.machine_policy(machine.id(), machine.label());
     let stalled = crate::storage_admission::read(&policy);
     crate::storage_admission::apply_fallback(&mut policy, &stalled)?;
-    Ok((policy, engine.windows))
+    Ok((policy, engine.windows.clone()))
 }
 
 /// how often a waiting request reads machine policy again.
@@ -974,6 +975,7 @@ fn run_in_window_terms(
         quiet_wait: (kind == WindowKind::Quiet).then(|| windows::QuietWait::new(timeout)),
         noise_wait: false,
         unavailable: false,
+        quiet_deferred: false,
         yielded: 0,
         min_cpu_idle_percent: min_idle,
         max_gpu_busy_percent: max_gpu_busy,
@@ -995,6 +997,11 @@ fn run_in_window_terms(
     let handoff = predecessor.as_ref().filter(|grant| {
         terms.successor && grant.narrow && grant.lease_ms.is_some() && grant.pgid == Some(pid)
     });
+    // background shells can leave SIGINT ignored. arm before queueing so a
+    // cancelled request cannot start a command later.
+    let mut signals =
+        signal_hook::iterator::Signals::new([libc::SIGINT, libc::SIGTERM, libc::SIGHUP])
+            .context("watching window termination signals")?;
     if let Some(grant) = handoff {
         windows::with_gate(|state| state.pending.push(me.clone()))?;
         phase_release::handoff(grant)?;
@@ -1046,6 +1053,14 @@ fn run_in_window_terms(
         .then(WaitProgress::from_env)
         .flatten();
     loop {
+        if let Some(signal) = signals.pending().next() {
+            if queued {
+                windows::try_gate(POLL, |state| {
+                    state.pending.retain(|entry| entry.id != me.id)
+                })?;
+            }
+            return Ok(128 + signal);
+        }
         if launcher_gone(launcher) {
             eprintln!(
                 "[tm window] the process that launched this request is gone; leaving the queue"
@@ -1091,6 +1106,17 @@ fn run_in_window_terms(
             });
         let admission_policy = quiet_policy.as_ref().unwrap_or(&policy);
         let mut measured = measure(admission_policy)?;
+        let quiet_queue = if kind == WindowKind::Quiet {
+            let local_agents =
+                crate::session::count_live_local_agents(me.session.as_deref()).unwrap_or_default();
+            let timeout_ms =
+                admission_timeout.map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
+            windows::snapshot()
+                .ok()
+                .map(|state| quiet_queue_facts(&state, &me, local_agents, timeout_ms))
+        } else {
+            None
+        };
         // the rule is a script a starved host can run past its deadline; the
         // waiter keeps its place and asks again, giving up on a rule that stays down.
         measured.host.admission = match crate::window_policy::evaluate_local(
@@ -1100,6 +1126,8 @@ fn run_in_window_terms(
                 cores: measured.cores,
                 load_1m: measured.load_1m,
                 io_stalled_processes: measured.io_stalled_processes,
+                quiet_loan_until_ms: None,
+                quiet_queue,
             },
             crate::window_policy::Terms {
                 profile: terms.profile.as_deref(),
@@ -1124,6 +1152,12 @@ fn run_in_window_terms(
             quiet_admitted = true;
         } else if quiet_admitted {
             measured.host.admission.keep_quiet_admission();
+        }
+        let quiet_deferred =
+            kind == WindowKind::Quiet && measured.host.admission.quiet_wait().is_some();
+        me.quiet_deferred = quiet_deferred;
+        if quiet_deferred {
+            sampling = false;
         }
         measured.recovery_idle_percent = measured
             .host
@@ -1209,6 +1243,7 @@ fn run_in_window_terms(
             let me = &WindowEntry {
                 boost,
                 borrowed_quiet: borrowing,
+                quiet_deferred,
                 ..me.clone()
             };
             let mut orphan_blocker = None;
@@ -1230,7 +1265,7 @@ fn run_in_window_terms(
                     )
                 });
             }
-            if kind == WindowKind::Quiet {
+            if kind == WindowKind::Quiet && !quiet_deferred {
                 orphans = windows::orphaned_maintenance_groups(state);
                 state.pending.retain(|entry| !entry.borrowed_quiet);
             }
@@ -1239,6 +1274,7 @@ fn run_in_window_terms(
                     Some(entry) => {
                         entry.boost = boost;
                         entry.borrowed_quiet = borrowing;
+                        entry.quiet_deferred = quiet_deferred;
                     }
                     None => state.pending.push(me.clone()),
                 }
@@ -1388,14 +1424,6 @@ fn run_in_window_terms(
                 ))
             } else if timed_out() {
                 Decision::Wait("admission deadline reached; command never started".into())
-            } else if matches!(queued_decision, Decision::Drain(_))
-                && let Some(reason) =
-                    windows::watchdog::contended_drain(state, me, &policy, measured.now_ms)
-            {
-                if let Err(error) = windows::watchdog::record_contended(me, &reason) {
-                    tracing::warn!(%error, "cannot record contended quiet drain notice");
-                }
-                Decision::Refuse(reason)
             } else if matches!(
                 queued_decision,
                 Decision::Refuse(_) | Decision::Unavailable(_)
@@ -1448,12 +1476,24 @@ fn run_in_window_terms(
                 }
                 other => other,
             };
+            let decision = if kind == WindowKind::Quiet
+                && !quiet_deferred
+                && let Decision::Wait(current) | Decision::Drain(current) = &decision
+                && !timed_out()
+                && let Some(reason) =
+                    windows::watchdog::contended_wait(state, me, &policy, measured.now_ms, current)
+            {
+                Decision::Refuse(reason)
+            } else {
+                decision
+            };
             on_cpu_idle = !heavy_limit_reached
                 && scope_blocker.is_none()
                 && matches!(decision, Decision::Wait(_))
                 && windows::waits_on_cpu_idle(&view, me, &policy, &measured);
             // the outside-noise monitor holds a request decide() already granted.
             let noise_wait = me.kind == WindowKind::Quiet
+                && !quiet_deferred
                 && matches!(decision, Decision::Wait(_))
                 && !timed_out()
                 && orphan_blocker.is_none()
@@ -1484,6 +1524,7 @@ fn run_in_window_terms(
                         entry.waiting_for = Some(reason.clone());
                         entry.noise_wait = noise_wait;
                         entry.unavailable = unavailable;
+                        entry.quiet_deferred = quiet_deferred;
                     }
                 }
                 _ => state.pending.retain(|entry| entry.id != me.id),
@@ -1499,10 +1540,17 @@ fn run_in_window_terms(
                 // here, so queued time never counts as held time.
                 let mut granted = me.clone();
                 granted.quiet_wait = None;
+                granted.quiet_deferred = false;
                 granted.granted_ms = Some(crate::events::now_ms());
                 if borrowing {
                     granted.lease_ms =
                         lend_max.map(|cap| granted.lease_ms.map_or(cap, |lease| lease.min(cap)));
+                }
+                if kind == WindowKind::Quiet
+                    && let Some(cap_ms) = measured.host.admission.quiet_max_lease_ms()
+                {
+                    granted.lease_ms =
+                        Some(granted.lease_ms.map_or(cap_ms, |lease| lease.min(cap_ms)));
                 }
                 // the ancestor's grant becomes this one under the same lock.
                 if let Some(ancestor) = &me.successor_of {
@@ -1567,7 +1615,7 @@ fn run_in_window_terms(
                     "[tm window] find an eligible host with tm machine place --json --cores {}",
                     me.cores
                 );
-                eprintln!("{}", timeout_phase_line(kind, started.elapsed()));
+                report_window_timing(kind, started.elapsed(), None);
                 return Ok(EXIT_TIMED_OUT);
             }
             Decision::Refuse(reason) => {
@@ -1604,7 +1652,7 @@ fn run_in_window_terms(
                         rerun
                     ])
                 );
-                eprintln!("{}", timeout_phase_line(kind, started.elapsed()));
+                report_window_timing(kind, started.elapsed(), None);
                 return Ok(EXIT_TIMED_OUT);
             }
             Decision::Wait(reason) | Decision::Drain(reason) => {
@@ -1640,7 +1688,7 @@ fn run_in_window_terms(
                         kind.as_str(),
                         queued_for.as_secs()
                     );
-                    eprintln!("{}", timeout_phase_line(kind, queued_for));
+                    report_window_timing(kind, queued_for, None);
                     return Ok(EXIT_TIMED_OUT);
                 }
                 // a busy gate already spent this poll waiting for the lock,
@@ -1720,20 +1768,12 @@ fn run_in_window_terms(
             }
         }
     }
-    if queued_for >= Duration::from_secs(1) {
-        eprintln!(
-            "[tm window] {} granted after {}s; the command is running now",
-            kind.as_str(),
-            queued_for.as_secs()
-        );
-    }
-    if kind == WindowKind::Heavy
-        && me.memory_mib == 0
-        && !me.memory_exempt
+    if me.memory_mib == 0
         && let Some(budget) = policy.heavy_memory_mib
+        && windows::memory_reservation(&me, budget) > 0
     {
         eprintln!(
-            "[tm window] default memory reservation: {budget} MiB; use --memory-mib to specify the job's reservation"
+            "[tm window] default memory reservation: {budget} MiB; set the job's reservation with tm run --param memory_mib=MIB"
         );
     }
     if beside_idle {
@@ -1772,6 +1812,7 @@ fn run_in_window_terms(
             launcher,
             handoff.is_some(),
             wait_deadline,
+            signals,
         )
     })();
     // the command's own outcome stands: a gate starved past its wait leaves this grant to the next
@@ -1785,26 +1826,37 @@ fn run_in_window_terms(
     result
 }
 
-/// terminal evidence for a request that timed out before admission: the queue
-/// wait is real time, but nothing was admitted and nothing executed, so a
-/// detached reader must not attribute the elapsed to the command.
-fn timeout_phase_line(kind: WindowKind, queued: Duration) -> String {
-    format!(
-        "[tm window] {} not admitted: queued {}s, command never started",
-        kind.as_str(),
-        queued.as_secs()
-    )
-}
+const RED_QUEUE: Duration = Duration::from_secs(5 * 60);
+const RED_WALL: Duration = Duration::from_secs(20 * 60);
 
-/// terminal evidence for a granted window: the queue wait and the command's
-/// own run as separate whole seconds, never one mixed elapsed.
-fn release_phase_line(kind: WindowKind, queued: Duration, ran: Duration) -> String {
-    format!(
-        "[tm window] {} window released: queued {}s, command ran {}s",
-        kind.as_str(),
-        queued.as_secs(),
-        ran.as_secs()
-    )
+fn report_window_timing(kind: WindowKind, queued: Duration, ran: Option<Duration>) {
+    let wall = queued + ran.unwrap_or_default();
+    let over = match (queued > RED_QUEUE, wall > RED_WALL) {
+        (true, true) => " (queue over 5m, wall over 20m)",
+        (true, false) => " (queue over 5m)",
+        (false, true) => " (wall over 20m)",
+        (false, false) => "",
+    };
+    let kind = kind.as_str();
+    match ran {
+        Some(ran) => eprintln!(
+            "[tm window] {kind} window released: queued {}s, command ran {}s, wall {}s{over}",
+            queued.as_secs(),
+            ran.as_secs(),
+            wall.as_secs(),
+        ),
+        None => eprintln!(
+            "[tm window] {kind} not admitted: queued {}s, command never started{over}",
+            queued.as_secs()
+        ),
+    }
+    if !over.is_empty() && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        eprintln!(
+            "::warning::[iteration] tm {kind} window wall {}ms, queue {}ms{over}",
+            wall.as_millis(),
+            queued.as_millis(),
+        );
+    }
 }
 
 /// terminal evidence for a grant whose child never spawned: admitted, but the
@@ -2159,12 +2211,14 @@ fn runner_grant_leaf(kind: WindowKind, cores: u32, id: &str) -> Result<Option<Ru
     }
     let cgroup = std::fs::read_to_string("/proc/self/cgroup")?;
     let Some(service) = cgroup.lines().find_map(|line| {
-        let path = line.strip_prefix("0::/system.slice/actions.runner.")?;
-        let end = path.find(".service/")? + ".service".len();
-        Some(format!(
-            "/sys/fs/cgroup/system.slice/actions.runner.{}",
-            &path[..end]
-        ))
+        let (slice, unit) = line.strip_prefix("0::/")?.split_once('/')?;
+        // never move a job out of a memory-bounded child scope.
+        let service = unit.strip_suffix("/runner")?;
+        (matches!(slice, "system.slice" | "runners.slice")
+            && !service.contains('/')
+            && service.starts_with("actions.runner.")
+            && service.ends_with(".service"))
+        .then(|| format!("/sys/fs/cgroup/{slice}/{service}"))
     }) else {
         return Ok(None);
     };
@@ -2369,7 +2423,8 @@ fn local_heavy_environment(
     if kind == WindowKind::Heavy && local {
         Ok(crate::config_engine::runtime_global_engine()?
             .windows
-            .local_heavy_environment)
+            .local_heavy_environment
+            .clone())
     } else {
         Ok(Default::default())
     }
@@ -2405,6 +2460,7 @@ fn run_command(
     launcher: Option<libc::pid_t>,
     handed_off: bool,
     wait_deadline: Option<u64>,
+    mut signals: signal_hook::iterator::Signals,
 ) -> Result<i32> {
     let mut deadline = max
         .map(|lease| {
@@ -2439,6 +2495,9 @@ fn run_command(
             kind.as_str()
         );
         return Ok(124);
+    }
+    if let Some(signal) = signals.pending().next() {
+        return Ok(128 + signal);
     }
     // the shell execs and then waits. a blocking pre_exec never reaches exec,
     // so Command::spawn waits forever and the parent never releases the pipe.
@@ -2641,8 +2700,7 @@ fn run_command(
     } else {
         crate::pty::PROCESS_GROUP_GRACE
     };
-    let mut signal_watch = None;
-    let stop_signal = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let mut stop_signal = libc::SIGTERM;
     #[cfg(target_os = "macos")]
     let mut budget = None;
     let mut deadline_exhausted = false;
@@ -2661,7 +2719,6 @@ fn run_command(
             Ok(())
         })??;
 
-        signal_watch = Some(watch_stop_signal(Arc::clone(&stop_signal))?);
         if me.independent.is_some() {
             let started =
                 child_start_ms.context("independent command kernel identity unreadable")?;
@@ -2683,6 +2740,13 @@ fn run_command(
         if let Some(writer) = hold_writer.take() {
             // safety: closing the write end lets the enrolled shell exec the command.
             unsafe { libc::close(writer) };
+        }
+        if queued >= Duration::from_secs(1) {
+            eprintln!(
+                "[tm window] {} granted after {}s; the command is running now",
+                kind.as_str(),
+                queued.as_secs()
+            );
         }
         #[cfg(target_os = "macos")]
         {
@@ -2737,6 +2801,7 @@ fn run_command(
                     #[cfg(target_os = "macos")]
                     budget.take();
                     phase_released = true;
+                    report_window_timing(kind, queued, Some(command_started.elapsed()));
                     if handoff {
                         deadline = None;
                         eprintln!(
@@ -2757,7 +2822,8 @@ fn run_command(
                     let _ = reply.write_all(b"refused\n");
                 }
             }
-            if stop_signal.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            if let Some(signal) = signals.pending().next() {
+                stop_signal = signal;
                 eprintln!("[tm window] stop signal received; ending the command");
                 break Ok(None);
             }
@@ -2847,15 +2913,11 @@ fn run_command(
         .iter()
         .map(|(&pid, &start)| (pid, start))
         .collect();
-    let signal = match stop_signal.load(std::sync::atomic::Ordering::Acquire) {
-        0 => libc::SIGTERM,
-        signal => signal,
-    };
     let descendants_settled = crate::pty::end_window_descendants(
         std::process::id(),
         pgid,
         &starts,
-        signal,
+        stop_signal,
         cleanup_grace,
     );
     let status = child.wait();
@@ -2867,14 +2929,11 @@ fn run_command(
         unsafe { libc::close(writer) };
     }
     let ran = command_started.elapsed();
-    if let Some(watch) = signal_watch {
-        watch.close();
-    }
     drop(terminal);
     if phase_released {
         eprintln!("[tm window] command ended after phase release");
     } else {
-        eprintln!("{}", release_phase_line(kind, queued, ran));
+        report_window_timing(kind, queued, Some(ran));
     }
     #[cfg(not(target_os = "macos"))]
     let debt: Option<f64> = None;
@@ -2907,27 +2966,6 @@ fn run_command(
         code
     };
     Ok(code)
-}
-
-/// let the shared teardown deliver the signal once to each owned process.
-fn watch_stop_signal(
-    stop_signal: Arc<std::sync::atomic::AtomicI32>,
-) -> Result<signal_hook::iterator::Handle> {
-    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
-    let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP])
-        .context("watching window termination signals")?;
-    let handle = signals.handle();
-    std::thread::spawn(move || {
-        for signal in signals.forever() {
-            let _ = stop_signal.compare_exchange(
-                0,
-                signal,
-                std::sync::atomic::Ordering::Release,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-        }
-    });
-    Ok(handle)
 }
 
 /// A command in a background process group that reads the terminal is
@@ -3118,8 +3156,10 @@ fn rank_windows<'a>(
                 }
             }
             if heavy {
-                if u64::from(requested) > load.cores {
-                    return never(format!("{requested} cores requested, over the machine's {}", load.cores));
+                let idle_floor = decision.idle_floor(need.narrow);
+                let limit = crate::admission::max_request_cores(load.cores, idle_floor);
+                if u64::from(requested) > limit {
+                    return never(format!("{requested} cores requested, over the {limit} this machine can schedule with its {idle_floor:.0}% idle floor (of {} cores)", load.cores));
                 }
                 if windows.is_some_and(|windows| windows.heavy_slots == Some(0)) {
                     return never("this machine takes no heavy windows".into());
@@ -3256,6 +3296,30 @@ fn rank_windows<'a>(
             })
     });
     verdicts
+}
+
+/// the Mac other than this one where heavy work starts soonest, ranked exactly as `tm machine
+/// place` ranks it: its label and the cores it admits now.
+pub(crate) fn best_heavy_mac(
+    snapshot: &crate::fleet_state::FleetState,
+    local_id: &str,
+) -> Result<Option<(String, f64)>> {
+    Ok(
+        rank_window(snapshot, WindowKind::Heavy, local_id, &PlaceNeed::default())?
+            .into_iter()
+            .filter(|verdict| !verdict.local && verdict.disposition == Disposition::Admit)
+            .find(|verdict| {
+                snapshot.machines.iter().any(|machine| {
+                    machine.label == verdict.label
+                        && machine
+                            .load
+                            .as_ref()
+                            .and_then(|load| load.operating_system.as_deref())
+                            == Some("macos")
+                })
+            })
+            .and_then(|verdict| Some((verdict.label, verdict.score?))),
+    )
 }
 
 fn rank_window(
@@ -3474,11 +3538,13 @@ fn status_json(state: &windows::WindowState) -> Result<serde_json::Value> {
             row["simulator_owner"] = owner.into();
         }
     }
-    for (entry, row) in state
+    for (index, (entry, row)) in state
         .pending
         .iter()
         .zip(value["pending"].as_array_mut().unwrap())
+        .enumerate()
     {
+        row["queue_arrival_position"] = (index + 1).into();
         // the admission reason a pending quiet request is waiting on, always present.
         row["noise_wait"] = entry.noise_wait.into();
         row["yielded"] = entry.yielded.into();
@@ -3511,25 +3577,59 @@ fn status(all: bool, json: bool) -> Result<i32> {
             return Ok(0);
         }
         println!(
-            "{:<12} {:>10} {:>13}  quiet",
-            "machine", "heavy held", "heavy waiting"
+            "{:<12} {:>10} {:>13}  {:<7}  {:<17}  oldest active",
+            "machine", "heavy held", "heavy waiting", "quiet", "oldest wait"
         );
+        let now_ms = crate::events::now_ms();
+        let age_since = |since: Option<u64>, limit, over, has_work| {
+            since.map_or_else(
+                || {
+                    if has_work {
+                        "unknown".into()
+                    } else {
+                        "-".into()
+                    }
+                },
+                |since_ms| {
+                    let age_ms = now_ms.saturating_sub(since_ms);
+                    let age = crate::commands::wait::format_duration_ms(age_ms);
+                    if Duration::from_millis(age_ms) > limit {
+                        format!("{age} ({over})")
+                    } else {
+                        age
+                    }
+                },
+            )
+        };
         for (label, online, windows) in rows {
-            match windows {
-                Some(windows) => println!(
-                    "{label:<12} {:>10} {:>13}  {}",
-                    windows.heavy_held,
-                    windows.heavy_waiting,
-                    if windows.quiet {
+            match (online, windows) {
+                (false, _) => println!("{label:<12} offline"),
+                (true, Some(windows)) => {
+                    let quiet = if windows.quiet {
                         "held"
                     } else if windows.quiet_waiting {
                         "waiting"
                     } else {
                         "no"
-                    }
-                ),
-                None if online => println!("{label:<12} unknown (not reported)"),
-                None => println!("{label:<12} offline"),
+                    };
+                    let waiting = age_since(
+                        windows.oldest_waiting_since_ms,
+                        RED_QUEUE,
+                        "over 5m",
+                        windows.heavy_waiting > 0 || windows.quiet_waiting,
+                    );
+                    let active = age_since(
+                        windows.oldest_active_since_ms,
+                        RED_WALL,
+                        "over 20m",
+                        windows.heavy_held > 0 || windows.quiet,
+                    );
+                    println!(
+                        "{label:<12} {:>10} {:>13}  {quiet:<7}  {waiting:<17}  {active}",
+                        windows.heavy_held, windows.heavy_waiting,
+                    );
+                }
+                (true, None) => println!("{label:<12} unknown (not reported)"),
             }
         }
         return Ok(0);
@@ -3545,7 +3645,7 @@ fn status(all: bool, json: bool) -> Result<i32> {
         println!("no windows held or waiting");
     }
     for (label, entries) in [("held", &state.grants), ("waiting", &state.pending)] {
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
             // held entries report the grant's own age, never the queue wait;
             // waiting entries report the request age. legacy grants have
             // no known held age.
@@ -3566,7 +3666,11 @@ fn status(all: bool, json: bool) -> Result<i32> {
                 entry.command
             );
             if let Some(reason) = &entry.waiting_for {
-                println!("         waiting for: {reason}");
+                println!(
+                    "         queue arrival {} of {}: {reason}",
+                    index + 1,
+                    entries.len()
+                );
             }
             if entry.noise_wait || entry.yielded > 0 {
                 println!(
@@ -3587,6 +3691,53 @@ fn status(all: bool, json: bool) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+fn quiet_queue_facts(
+    state: &windows::WindowState,
+    me: &WindowEntry,
+    local_active_sessions: u32,
+    admission_timeout_ms: Option<u64>,
+) -> crate::window_policy::QuietQueueFacts {
+    let held = state
+        .grants
+        .iter()
+        .any(|grant| grant.kind == WindowKind::Quiet);
+    let mut pending = 0u32;
+    let mut oldest_pending_ms: Option<u64> = None;
+    let mut saw_me = false;
+    for entry in state
+        .pending
+        .iter()
+        .filter(|entry| entry.kind == WindowKind::Quiet && !entry.unavailable)
+    {
+        pending = pending.saturating_add(1);
+        oldest_pending_ms =
+            Some(oldest_pending_ms.map_or(entry.since_ms, |oldest| oldest.min(entry.since_ms)));
+        if entry.id == me.id {
+            saw_me = true;
+        }
+    }
+    if !saw_me {
+        pending = pending.saturating_add(1);
+        oldest_pending_ms =
+            Some(oldest_pending_ms.map_or(me.since_ms, |oldest| oldest.min(me.since_ms)));
+    }
+    let heavy_held = state
+        .grants
+        .iter()
+        .filter(|grant| grant.kind == WindowKind::Heavy && !grant.service)
+        .count() as u32;
+    crate::window_policy::QuietQueueFacts {
+        held,
+        pending,
+        oldest_pending_ms,
+        last_ended_ms: state.recent_quiet_runs.last().map(|run| run.ended_ms),
+        recent_runs: state.recent_quiet_runs.clone(),
+        heavy_held,
+        local_active_sessions,
+        admission_timeout_ms,
+    }
 }
 
 #[cfg(test)]
@@ -3637,12 +3788,15 @@ mod tests {
             heavy_waiting_priority: None,
             quiet,
             quiet_waiting,
+            oldest_waiting_since_ms: None,
+            oldest_active_since_ms: None,
             quiet_blocks_heavy: Some(quiet_waiting),
             heavy_slots: Some(1),
             heavy_admission_counts: None,
             heavy_memory_full: false,
             quiet_granted_ms: quiet.then_some(500),
             quiet_lease_ms: quiet.then_some(60_000),
+            quiet_loan_until_ms: None,
             quiet_lend_max_ms: None,
         });
         info
@@ -3783,7 +3937,11 @@ mod tests {
             let machines = vec![host];
             let decisions = std::collections::BTreeMap::from([(
                 machines[0].machine_id.clone(),
-                crate::window_policy::Decision::default(),
+                serde_json::from_value(serde_json::json!({
+                    "decision": "allow", "reason": "healthy",
+                    "heavy_idle_percent": 25.0, "narrow_idle_percent": 0.0
+                }))
+                .unwrap(),
             )]);
             let policy = crate::config_engine::MachinePolicy {
                 heavy_limits: Some(crate::config_engine::HeavyLimits {
@@ -3792,7 +3950,7 @@ mod tests {
                 }),
                 ..policy
             };
-            let rank_heavy = |narrow| {
+            let rank_heavy = |narrow, cores| {
                 rank_windows(
                     &machines,
                     WindowKind::Heavy,
@@ -3800,6 +3958,7 @@ mod tests {
                     &PlaceNeed {
                         named: true,
                         narrow,
+                        cores,
                         ..Default::default()
                     },
                     |machine| (&policy, &decisions[&machine.machine_id]),
@@ -3807,14 +3966,17 @@ mod tests {
                     0,
                 )
             };
-            let heavy = rank_heavy(false);
+            let heavy = rank_heavy(false, 2.0);
             assert_eq!(heavy[0].disposition, Disposition::Wait);
             assert!(
                 heavy[0]
                     .reason
                     .contains("10 live agents, over the 5-agent limit for heavy work")
             );
-            let narrow = rank_heavy(true);
+            let impossible = rank_heavy(false, 7.0);
+            assert_eq!(impossible[0].disposition, Disposition::Never);
+            assert!(impossible[0].reason.contains("over the 6"));
+            let narrow = rank_heavy(true, 7.0);
             assert_eq!(narrow[0].disposition, Disposition::Admit);
         }
     }

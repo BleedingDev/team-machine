@@ -29,15 +29,57 @@ pub fn register_explicit_slug(slug: &str, session_id: &str) -> Result<String> {
 
 pub(crate) const EXACT_LAUNCH_SLUG_ENV: &str = "TM_EXACT_LAUNCH_SLUG";
 
-pub(crate) fn register_launch_slug(slug: &str, session_id: &str) -> Result<String> {
-    paths::validate_session_id(session_id)?;
-    validate_explicit_slug(slug)?;
-    register_canonical_slug(
-        slug,
-        session_id,
-        true,
-        std::env::var_os(EXACT_LAUNCH_SLUG_ENV).is_some(),
-    )
+pub(crate) fn pin_launch_slug(
+    record: &mut crate::session::SessionRecord,
+    explicit: Option<&str>,
+) -> Result<()> {
+    let canonical = if let Some(raw) = explicit {
+        let slug = crate::title::slugify_explicit(raw)
+            .with_context(|| format!("`--slug {raw}` has no usable slug characters"))?;
+        validate_explicit_slug(&slug)?;
+        crate::note!("phase record_slug_claim");
+        register_canonical_slug(
+            &slug,
+            &record.id,
+            true,
+            std::env::var_os(EXACT_LAUNCH_SLUG_ENV).is_some(),
+        )?
+    } else if record.slug.is_none()
+        && let Some(agent) = record.agent.as_deref()
+    {
+        let profile = agent.split_once(':').map_or(agent, |(_, name)| name);
+        let workspace = crate::scope::project_name(crate::session::config_resolution_cwd(record));
+        let workspace = crate::title::slugify_explicit(&workspace);
+        let profile = crate::title::slugify_explicit(profile);
+        let workspace = workspace.as_deref().unwrap_or("workspace");
+        let profile = profile.as_deref().unwrap_or("profile");
+        let budget = crate::title::SESSION_SLUG_MAX_CHARS - 1;
+        let profile_max = budget.saturating_sub(workspace.len()).max(budget / 2);
+        let profile = profile[..profile.len().min(profile_max)].trim_end_matches('-');
+        let workspace =
+            workspace[..workspace.len().min(budget - profile.len())].trim_end_matches('-');
+        crate::note!("phase record_slug_claim");
+        register_slug(&format!("{workspace}-{profile}"), &record.id)?
+    } else {
+        return Ok(());
+    };
+
+    record.slug = Some(canonical.clone());
+    if record.title.as_deref().is_none_or(str::is_empty) {
+        record.title = Some(canonical.clone());
+    }
+    record.slug_pinned = true;
+    crate::note!("phase record_slug_write");
+    crate::session::mutate_record(&record.id, |durable| {
+        durable.slug = Some(canonical.clone());
+        if durable.title.as_deref().is_none_or(str::is_empty) {
+            durable.title = record.title.clone();
+        }
+        durable.slug_pinned = true;
+    })
+    .with_context(|| format!("persist launch slug for `{}`", record.id))?;
+    crate::note!("phase record_slug_published");
+    Ok(())
 }
 
 fn launch_slug_lock_path(slug: &str) -> Result<PathBuf> {

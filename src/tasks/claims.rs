@@ -1039,11 +1039,17 @@ pub(super) fn ownership_lane_records(
             .iter()
             .map(|oid| format!("{oid}\n"))
             .collect::<String>();
-        let output = git_input(
-            lane,
-            &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
-            input.as_bytes(),
-        )?;
+        let check = || {
+            git_input(
+                lane,
+                &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                input.as_bytes(),
+            )
+        };
+        let mut output = check()?;
+        if fetch_promised_task_blobs(lane, &output)? {
+            output = check()?;
+        }
         anyhow::ensure!(
             output.lines().count() == objects.len()
                 && output.lines().all(|line| line.ends_with(" blob")),
@@ -1285,7 +1291,7 @@ pub(crate) fn active_ownership_for_stop(
     let mut owned = cached;
     for dir in dirs {
         let mut held = scan_files_stamped(&dir, &holds)?;
-        held.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+        held.sort_by(TaskRecord::cmp_newest_first);
         owned.extend(held.into_iter().map(|record| (dir.clone(), record)));
     }
     Ok(owned)
@@ -1430,7 +1436,7 @@ pub(super) fn foreign_cache_ownership(
         }));
     }
     let mut held: Vec<_> = records.into_iter().filter(|record| holds(record)).collect();
-    held.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    held.sort_by(|a, b| a.cmp_newest_first(b));
     Ok(ForeignCache::Held(
         held.into_iter()
             .map(|record| (cache.clone(), Arc::unwrap_or_clone(record)))
@@ -2091,7 +2097,7 @@ pub(super) fn mirror_scan(dir: &Path, project: Option<&str>) -> Arc<MirrorScan> 
             );
         }
     }
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    records.sort_by(|a, b| a.cmp_newest_first(b));
     let claimed = records
         .iter()
         .enumerate()

@@ -8,4 +8,4 @@ export function usePerformanceRecording() {
 
 export function setPerformanceRecording(_enabled: boolean) {}
 
-export function installRollingProfiler(_emit: PerfEmit, _setLagSampling: (enabled: boolean) => void) {}
+export function installRollingProfiler(_emit: PerfEmit, _setLagSampling: (enabled: boolean, foreground: boolean) => void) {}

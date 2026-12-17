@@ -11,13 +11,11 @@ export type VoiceCapture = {
   cancel(): void
 }
 
-export type VoicePhase =
-  | 'idle'
-  | 'checking'
-  | 'downloading'
-  | 'starting'
-  | 'recording'
-  | 'stopping'
+export type VoicePhase = 'idle' | 'starting' | 'loading' | 'recording' | 'stopping'
+
+export function micIsLive(phase: VoicePhase) {
+  return phase === 'loading' || phase === 'recording'
+}
 
 export type UseVoiceTranscriptionOptions = {
   sessionId?: string
@@ -37,7 +35,6 @@ export type VoiceTranscription = {
   phase: VoicePhase
   // false where this device has no microphone to record from
   available: boolean
-  progress: number
   isRecording: boolean
   isBusy: boolean
   error: string

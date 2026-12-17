@@ -9,7 +9,6 @@ import { useAppSkinId } from '~/interface/skins/skinPref'
 import { Search } from '~/interface/icons/lucide'
 import { column, fill, row } from '~/interface/layout'
 import { ChatsHeader } from './ChatsHeader'
-import { setChatSearch, setChatSearchOpen, useChatSearch, useChatSearchOpen } from '../../chatSearch'
 import { OverviewGrid } from '../../OverviewGrid'
 import { ChatNoticeCard, ConnectionNoticeRow, useConnectionNotice } from '../../ConnectionNotice'
 import { TaskSlotsSheet } from '../../TaskSlotsSheet'
@@ -21,31 +20,15 @@ import { useWorkspaceWindow } from '~/interface/tm/useWorkspaceWindow'
 import type { MenuAction } from '../../menuActions'
 import { useStableCallback } from '../../useStableCallback'
 import { useSessionMenuActionsBuilder } from '../../SessionMenu'
-import { SIDEBAR_HEADER_BACKGROUND } from '../appearance'
 import { useWorkspaceInsets } from '../insets'
 import type { SectionProps } from '../sections'
 import { openInSideSplit } from '../splitState'
 import { activeChatRouteId, activeChatSelection, setChatScrubbing } from '../workspaceSignals'
 import type { RetroRefreshHandle } from '../../RetroTimelineRefresh'
 
+// the wide layouts search from the command palette; a phone width or Android filters in place
 const chatSearchWrap = style(column, {
-  padding: IS_MACOS ? '0 10px 8px' : '0 12px 8px',
-  flexShrink: 0,
-})
-const webOverlaySearchWrap = style(chatSearchWrap, {
-  position: 'absolute',
-  left: 0,
-  right: 0,
-  zIndex: 5,
-  backgroundColor: SIDEBAR_HEADER_BACKGROUND,
-  backdropFilter: 'blur(16px)',
-})
-
-// docked cleanly at the foot of the Mac sidebar without live-resize glass refraction overhead
-const MAC_FLOATING_SEARCH_EDGE = 10
-const MAC_SEARCH_HEIGHT = 30
-const macFloatingSearch = style(column, {
-  padding: `6px ${MAC_FLOATING_SEARCH_EDGE}px ${MAC_FLOATING_SEARCH_EDGE}px`,
+  padding: '0 12px 8px',
   flexShrink: 0,
 })
 
@@ -54,12 +37,6 @@ const chatSearchRow = style(row, {
   alignItems: 'center',
   gap: 8,
   paddingInline: 10,
-})
-
-const macChatSearchBox = style(chatSearchRow, {
-  height: MAC_SEARCH_HEIGHT,
-  borderRadius: 15,
-  backgroundColor: 'light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07))',
 })
 
 const webChatSearchBox = style(chatSearchRow, {
@@ -98,10 +75,8 @@ export const ChatsSidebar = memo(function ChatsSidebar({ onOpenSession: onSelect
   const { reconnect } = useTeamMachineConnection()
   const refreshRef = useRef<RetroRefreshHandle>(null)
   const showHeader = !wide
-  const searchQuery = useChatSearch()
-  // a wide web sidebar opens the field from its header's search button
-  const searchOpen = useChatSearchOpen()
-  const searchOnDemand = wide && !nativeSplit && !IS_ANDROID
+  const inlineSearch = !wide || IS_ANDROID
+  const [searchQuery, setSearchQuery] = useState('')
   const router = useRouter()
   const openWindow = useWorkspaceWindow()
   const startupSettled = useMacStartupSettled()
@@ -151,23 +126,19 @@ export const ChatsSidebar = memo(function ChatsSidebar({ onOpenSession: onSelect
     actions.push(...buildSessionMenuActions(session))
     return actions
   })
-  const webOverlaySearch = searchOnDemand && (searchOpen || !!searchQuery)
-  const listTopInset = !retro && (nativeSplit || wide) ? top + (webOverlaySearch ? 38 : 0) : 0
+  const listTopInset = !retro && (nativeSplit || wide) ? top : 0
   return (
     <div {...chatPane}>
       {(retro || (showHeader && !IS_MACOS)) && (
         <ChatsHeader live={live} top={retro && nativeSplit ? top : undefined} onRefresh={retro ? () => refreshRef.current?.start() : undefined} />
       )}
-      {!nativeSplit && (!searchOnDemand || searchOpen || searchQuery) && (
-        <div
-          {...(webOverlaySearch ? webOverlaySearchWrap : chatSearchWrap)}
-          style={webOverlaySearch ? { top } : !wide && top ? { paddingTop: top + 4 } : undefined}
-        >
-          <ChatSearchField autoFocus={searchOnDemand} />
+      {inlineSearch && (
+        <div {...chatSearchWrap} style={!wide && top ? { paddingTop: top + 4 } : undefined}>
+          <ChatSearchField query={searchQuery} onChange={setSearchQuery} />
         </div>
       )}
       {!cards.length && <EmptyListNotice inset={listTopInset} />}
-      <MessageSearchResults query={searchQuery} topInset={webOverlaySearch ? listTopInset : 0} onOpenSession={onSelect} />
+      {inlineSearch && <MessageSearchResults query={searchQuery} onOpenSession={onSelect} />}
       <div {...chatListFrame} onPointerEnter={handleListPointerEnter} onPointerLeave={handleListPointerLeave}>
         <OverviewGrid
           active={focused}
@@ -192,7 +163,6 @@ export const ChatsSidebar = memo(function ChatsSidebar({ onOpenSession: onSelect
           publishMainOrder
         />
       </div>
-      {nativeSplit && <div {...macFloatingSearch}><ChatSearchField /></div>}
       {slotLane && slotsEditor ? (
         <TaskSlotsSheet
           lane={slotLane}
@@ -215,11 +185,10 @@ export const ChatsSidebar = memo(function ChatsSidebar({ onOpenSession: onSelect
   )
 })
 
-function ChatSearchField({ autoFocus = false }: { autoFocus?: boolean }) {
-  const query = useChatSearch()
+function ChatSearchField({ query, onChange }: { query: string; onChange: (query: string) => void }) {
   const label = 'Search chats'
-  const field = (
-    <div {...(IS_MACOS ? macChatSearchBox : IS_ANDROID ? androidChatSearchBox : webChatSearchBox)}>
+  return (
+    <div {...(IS_ANDROID ? androidChatSearchBox : webChatSearchBox)}>
       <Search size={IS_ANDROID ? 20 : 14} color="color10" />
       <input
         {...chatSearchInput}
@@ -228,23 +197,15 @@ function ChatSearchField({ autoFocus = false }: { autoFocus?: boolean }) {
         aria-label={label}
         placeholder={label}
         value={query}
-        autoFocus={autoFocus}
-        onChange={(event) => setChatSearch(event.currentTarget.value)}
-        onBlur={autoFocus ? () => { if (!query) setChatSearchOpen(false) } : undefined}
-        onKeyDown={autoFocus ? (event) => {
-          if (event.key !== 'Escape') return
-          setChatSearch('')
-          setChatSearchOpen(false)
-        } : undefined}
+        onChange={(event) => onChange(event.currentTarget.value)}
       />
       {IS_ANDROID && query ? (
-        <Android.IconButton accessibilityLabel="Clear search" style={ANDROID_CLEAR} onClick={() => setChatSearch('')}>
+        <Android.IconButton accessibilityLabel="Clear search" style={ANDROID_CLEAR} onClick={() => onChange('')}>
           <Android.Icon name="close" size={20} />
         </Android.IconButton>
       ) : null}
     </div>
   )
-  return field
 }
 
 const ANDROID_SEARCH_TEXT = { height: 40, fontSize: 16 }

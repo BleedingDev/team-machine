@@ -69,6 +69,6 @@ export function useSharedMobileComposerEngagement(): MobileComposerEngagement {
 
 export function useReportPipOverlayModal(_active: boolean) {}
 
-export function usePipOverlayModal() {
+export function usePipOverlayModal(_enabled?: boolean) {
   return false
 }

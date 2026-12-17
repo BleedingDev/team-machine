@@ -46,65 +46,8 @@ pub fn run(req: ConnectRequest) -> Result<i32> {
     let loopback_only = is_loopback_host(&host);
     let token = info.token.clone();
 
-    let mut machine = crate::machine::Machine::load_or_init().context("load machine identity")?;
-    let urls = candidate_urls(&req, port, &machine);
-    if urls.is_empty() {
-        bail!(
-            "no reachable network address found — join wifi or a tailnet, or pass an explicit \
-             `--url http://<host>:{port}`"
-        );
-    }
-
-    let encryption = machine_encryption_anchor(&mut machine)?;
-    let cloud = match load_cloud_connect()? {
-        Some(config) => {
-            if loopback_only || token.is_none() {
-                bail!(
-                    "cloud phone pairing is configured, but the daemon is not reachable with a bearer; run `tm app connect --setup` before emitting the cloud credential"
-                );
-            }
-            // with no tailnet address the cloud credential cannot be emitted, but the owner must still get a pairing code: the link carries every direct route and the tunnel, the one route that works away from home.
-            let payload = cloud_connect_payload(config, port)?;
-            if payload.is_none() {
-                eprintln!(
-                    "Team Machine: no Tailscale address here, so this code carries no cloud credential."
-                );
-                eprintln!(
-                    "  it still carries this machine's direct routes and its tunnel, so pairing works."
-                );
-            }
-            payload
-        }
-        None => None,
-    };
-    // a live tunnel's URL and PIN go in too so one scan configures home and away: local first, tunnel as fallback.
-    let tunnel = crate::commands::daemon_tunnel::public_endpoint();
-    let link = match &cloud {
-        Some(_) => build_bootstrap_link(
-            &urls,
-            token
-                .as_deref()
-                .context("cloud pairing requires a daemon bearer")?,
-            tunnel.as_ref(),
-            &encryption,
-        ),
-        None => {
-            // only an uncaptured human terminal can arm a single-use direct-QR pairing proof.
-            let direct_nonce = if std::env::var_os("TM_SESSION").is_none() && token.is_some() {
-                crate::cloud_devices::arm_direct_pairing_nonce(crate::session::now_ms()).ok()
-            } else {
-                None
-            };
-            build_link(
-                &urls,
-                token.as_deref(),
-                tunnel.as_ref(),
-                &encryption,
-                None,
-                direct_nonce.as_deref(),
-            )
-        }
-    };
+    let PairingCode { urls, tunnel, link } =
+        pairing_code(Some(&req), port, token.as_deref(), loopback_only)?;
 
     if let Some(simulator) = &req.simulator {
         // try the Dev app's scheme first, then Release. simctl can print the secret URL in errors, so report only the status.
@@ -174,6 +117,88 @@ pub fn run(req: ConnectRequest) -> Result<i32> {
     }
 
     Ok(0)
+}
+
+struct PairingCode {
+    urls: Vec<String>,
+    tunnel: Option<(String, String)>,
+    link: String,
+}
+
+pub(crate) fn phone_qr(port: u16, token: &str) -> Result<String> {
+    let code = pairing_code(None, port, Some(token), false)?;
+    crate::qr::render_qr_png(&code.link)
+}
+
+fn pairing_code(
+    req: Option<&ConnectRequest>,
+    port: u16,
+    token: Option<&str>,
+    loopback_only: bool,
+) -> Result<PairingCode> {
+    let mut machine = crate::machine::Machine::load_or_init().context("load machine identity")?;
+    let urls = match req {
+        Some(req) => candidate_urls(req, port, &machine),
+        None => live_candidate_urls(port),
+    };
+    if urls.is_empty() {
+        bail!(
+            "no reachable network address found — join wifi or a tailnet, or pass an explicit \
+             `--url http://<host>:{port}`"
+        );
+    }
+
+    let encryption = machine_encryption_anchor(&mut machine)?;
+    let cloud = match load_cloud_connect()? {
+        Some(config) => {
+            if loopback_only || token.is_none() {
+                bail!(
+                    "cloud phone pairing is configured, but the daemon is not reachable with a bearer; run `tm app connect --setup` before emitting the cloud credential"
+                );
+            }
+            // with no tailnet address the cloud credential cannot be emitted, but the owner must still get a pairing code: the link carries every direct route and the tunnel, the one route that works away from home.
+            let payload = cloud_connect_payload(config, port)?;
+            if req.is_some() && payload.is_none() {
+                eprintln!(
+                    "Team Machine: no Tailscale address here, so this code carries no cloud credential."
+                );
+                eprintln!(
+                    "  it still carries this machine's direct routes and its tunnel, so pairing works."
+                );
+            }
+            payload
+        }
+        None => None,
+    };
+    // a live tunnel's URL and PIN go in too so one scan configures home and away: local first, tunnel as fallback.
+    let tunnel = crate::commands::daemon_tunnel::public_endpoint();
+    let link = match &cloud {
+        Some(_) => build_bootstrap_link(
+            &urls,
+            token.context("cloud pairing requires a daemon bearer")?,
+            tunnel.as_ref(),
+            &encryption,
+        ),
+        None => {
+            // only an uncaptured human terminal can arm a single-use direct-QR pairing proof.
+            let direct_nonce =
+                if req.is_some() && std::env::var_os("TM_SESSION").is_none() && token.is_some() {
+                    crate::cloud_devices::arm_direct_pairing_nonce(crate::session::now_ms()).ok()
+                } else {
+                    None
+                };
+            build_link(
+                &urls,
+                token,
+                tunnel.as_ref(),
+                &encryption,
+                None,
+                direct_nonce.as_deref(),
+            )
+        }
+    };
+
+    Ok(PairingCode { urls, tunnel, link })
 }
 
 fn refuse_captured_pairing_output(session: Option<&std::ffi::OsStr>) -> Result<()> {

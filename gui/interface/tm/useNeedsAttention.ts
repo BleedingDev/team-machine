@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { sessionMessagesLoaded } from '~/features/session/useSession'
 import { markInboxRead } from '~/features/tm/inbox/inboxActions'
 import { useInboxItems } from '~/features/tm/inbox/useInbox'
 import { useMacStartupSettled } from '~/features/tm/macLaunchState'
 import { nowMs } from '~/features/tm/now'
+import { resolvedPendingSessionId } from '~/features/tm/pendingSessionLaunch'
 import { onSessionSend } from '~/features/tm/useTeamMachineActions'
 import { observeMutation, zero } from '~/features/tm/zeroClient'
 import { zeroClientAvailable } from '~/features/tm/zeroClientGate'
@@ -94,17 +96,21 @@ function unreadAlerts(sessionId: string, inbox: readonly InboxItemRow[]) {
 }
 
 function setTriage(sessionId: string, settledAt: number, snoozeUntil: number) {
-  if (!zeroClientAvailable()) return
-  observeMutation(zero.mutate.session.setChatControls({ id: sessionId, attentionSettledMs: settledAt, attentionSnoozeUntilMs: snoozeUntil }))
+  const id = resolvedPendingSessionId(sessionId)
+  // a chat still starting has no session row to settle yet
+  if (!zeroClientAvailable() || id.startsWith('pending-session-')) return
+  observeMutation(zero.mutate.session.setChatControls({ id, attentionSettledMs: settledAt, attentionSnoozeUntilMs: snoozeUntil }))
 }
 
-// opening a chat answers its Needs attention row until something newer pulls it back
+// opening a chat answers its Needs attention row until something newer pulls it back. native sync
+// pushes before it pulls, so the write waits for the chat's messages instead of delaying them.
 export function settleAttention(sessionId: string) {
-  setTriage(sessionId, nowMs(), 0)
+  const openedAt = nowMs()
+  sessionMessagesLoaded(sessionId).then(() => setTriage(sessionId, openedAt, 0), () => {})
 }
 
 // a reply from anywhere (the chat, the PiP, an answer card) answers the ask
-onSessionSend(settleAttention)
+onSessionSend((sessionId) => setTriage(sessionId, nowMs(), 0))
 
 function triage(session: SessionRow, inbox: readonly InboxItemRow[], snoozeUntil?: number) {
   const previous = attentionTriage(session)

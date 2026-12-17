@@ -1,9 +1,15 @@
-import { style, systemColor } from 'one'
+import { style, systemColor, usePathname, useRouter } from 'one'
 import { macOS } from 'one/macos'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useState, type ReactNode } from 'react'
 import { getLaunchDaemonPairingSync, getLocalDaemonTokenSync } from 'tm-local-token'
 import { hydrateLaunchConnection } from '~/macos/launchConnection'
+import { MoveToApplications } from '../../macos/native/MoveToApplicationsHost/MoveToApplications.swift'
+import { useLocalDaemonStartup } from '~/features/tm/localDaemonStartup'
+import { useMacStartupSettled } from '~/features/tm/macLaunchState'
+import { reopenOnboarding } from '~/features/onboarding/onboardingModel'
+import { DaemonStartupStep } from '~/screens/onboarding/OnboardingSteps'
+import { NEW_CHAT_HREF } from './workspace/chats/chatUrl'
 import { connectionConfig } from '~/features/tm/connectionConfig'
 import { DEV_DEFAULT_TEAM_MACHINE_URL } from '~/features/tm/connectionDefaultUrl'
 import { setStoredDemoLaunch, storedDemoLaunch } from '~/features/tm/demoLaunchFlag'
@@ -23,6 +29,19 @@ const hasLocalDaemonCredential = () => !!getLocalDaemonTokenSync() || !!getLaunc
 // the Mac App Store build cannot read ~/.team-machine, so it pairs through the link tm setup prints.
 const sandboxed = !!ProcessInfo.processInfo.environment.APP_SANDBOX_CONTAINER_ID
 
+function FirstRunOnboardingRedirect() {
+  const router = useRouter()
+  const pathname = usePathname()
+  // the empty chat list normally opens /new after Zero connects. setup must work before that.
+  useEffect(() => {
+    if (pathname === '/') {
+      reopenOnboarding()
+      void router.replace(NEW_CHAT_HREF, { scroll: false })
+    }
+  }, [pathname, router])
+  return null
+}
+
 // a Mac that has never run tm setup, or whose saved daemon refuses it: install, wait for the
 // local daemon, or try the demo.
 export function MacFirstRun({ children }: { children: ReactNode }) {
@@ -33,15 +52,25 @@ export function MacFirstRun({ children }: { children: ReactNode }) {
   const { status, error } = useTeamMachineConnectionValue()
   const refused = status === 'error' && !!error?.startsWith('401')
   const linked = useConnectionLinks()
+  const startup = useLocalDaemonStartup()
+  const starting = firstRun && startup && startup.status !== 'running'
+  const settled = useMacStartupSettled()
+  useEffect(() => {
+    if (settled && !firstRun) void MoveToApplications.offerIfNeeded()
+  }, [firstRun, settled])
   if (storedDemoLaunch()) {
     return (
-      <>
-        {children}
+      <div {...demoShell}>
+        <div {...demoBody}>{children}</div>
         <DemoBanner />
-      </>
+      </div>
     )
   }
-  if (!refused && (!firstRun || done)) return children
+  if (!firstRun && !connectionConfig.isHydrated() && startup?.status === 'failed') {
+    return <div {...panel}><DaemonStartupStep startup={startup} /></div>
+  }
+  if (!connectionConfig.isHydrated()) return starting ? <><FirstRunOnboardingRedirect />{children}</> : children
+  if (!refused && (!firstRun || done || startup)) return starting ? <><FirstRunOnboardingRedirect />{children}</> : children
   return <FirstRunPanel linked={linked.paired} openLink={linked.open} onConnected={() => setDone(true)} />
 }
 
@@ -184,10 +213,12 @@ function DemoBanner() {
   }
   return (
     <div {...bannerWrap} data-testid="mac-demo-banner">
-      <div {...banner}>
+      <div {...bannerLeft}>
+        <span {...bannerDot} />
         <span {...bannerLabel}>Demo Workspace</span>
-        <macOS.Button testID="mac-demo-connect" title="Connect Mac" prominent onPress={leave} style={BANNER_BUTTON} />
+        <span {...bannerHint}>Sample data · changes stay local</span>
       </div>
+      <macOS.Button testID="mac-demo-connect" title="Connect Mac" prominent onPress={leave} style={BANNER_BUTTON} />
     </div>
   )
 }
@@ -195,7 +226,7 @@ function DemoBanner() {
 const WIDE_BUTTON = { width: 160, height: 28 } as const
 const COPY_BUTTON = { width: 84, height: 28 } as const
 const DEMO_BUTTON = { width: 120, height: 28 } as const
-const BANNER_BUTTON = { width: 110, height: 24 } as const
+const BANNER_BUTTON = { width: 110, height: 24, flexShrink: 0 } as const
 const WAITING_ICON = { width: 14, height: 14 } as const
 const FIELD_BORDER = `1px solid ${systemColor.separator}`
 
@@ -289,29 +320,38 @@ const demoHint = style({
   color: 'var(--color10)',
 })
 
-// the title bar's trailing edge is empty in every section, so the pill never covers content.
-// below the unified toolbar, so it never covers the window's toolbar items
+const demoShell = style(column, fill, { minWidth: 0, minHeight: 0 })
+const demoBody = style(column, fill, { minWidth: 0, minHeight: 0, position: 'relative' })
+
+// slim non-overlapping bottom status strip so demo controls never cover toolbar items,
+// Dashboard cards, Code diff stats, or narrow chat text
 const bannerWrap = style(row, {
-  position: 'absolute',
-  top: 60,
-  right: 16,
-  justifyContent: 'flex-end',
-  pointerEvents: 'none',
+  flexShrink: 0,
+  height: 36,
+  paddingLeft: 14,
+  paddingRight: 10,
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 12,
+  backgroundColor: 'var(--color2)',
+  borderTopWidth: 0.5,
+  borderTopStyle: 'solid',
+  borderTopColor: systemColor.separator,
 })
 
-const banner = style(row, {
-  pointerEvents: 'auto',
+const bannerLeft = style(row, fill, {
   alignItems: 'center',
-  gap: 10,
-  paddingLeft: 14,
-  paddingRight: 6,
-  paddingTop: 5,
-  paddingBottom: 5,
-  borderRadius: 999,
-  backgroundColor: 'var(--color2)',
-  borderWidth: 0.5,
-  borderStyle: 'solid',
-  borderColor: 'var(--color6)',
+  gap: 8,
+  minWidth: 0,
+  overflow: 'hidden',
+})
+
+const bannerDot = style({
+  width: 6,
+  height: 6,
+  borderRadius: 3,
+  flexShrink: 0,
+  backgroundColor: 'var(--blue10)',
 })
 
 const bannerLabel = style({
@@ -319,5 +359,18 @@ const bannerLabel = style({
   fontSize: 12,
   lineHeight: '16px',
   fontWeight: '600',
+  color: 'var(--color12)',
+  flexShrink: 0,
+})
+
+const bannerHint = style({
+  fontFamily: 'var(--f-family)',
+  fontSize: 12,
+  lineHeight: '16px',
   color: 'var(--color10)',
+  flexShrink: 1,
+  minWidth: 0,
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
 })

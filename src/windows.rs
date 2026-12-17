@@ -155,6 +155,9 @@ pub struct WindowEntry {
     pub noise_wait: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
+    /// held back by the host's scripted quiet schedule (debounce / cooldown); does not block heavy work or trigger pre-grant backgrounding until cleared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet_deferred: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub yielded: u32,
     /// caller timing thresholds for a quiet request: wait for at least this much CPU idle and at most this much GPU busy; `None` means the sample never gates the grant.
@@ -174,7 +177,7 @@ pub struct WindowEntry {
     pub priority: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boost: Option<i32>,
-    /// memory (MiB) reserved against `heavy_memory_mib` while held; zero uses the heavy default.
+    /// memory (MiB) reserved while held; zero uses the default for full heavy work.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub memory_mib: u64,
     /// the profile opted out of the memory budget and pressure gate: work that compiles nothing reserves none.
@@ -260,6 +263,9 @@ pub struct WindowState {
     /// last job-cpu census per held heavy grant, shared by every admission check so refused-at-once heavy and polling quiet read one idle history.
     #[serde(default)]
     pub idle_samples: std::collections::HashMap<String, IdleSample>,
+    /// bounded mechanical history of recent completed quiet grants (newest last), passed as raw facts to the window policy script.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_quiet_runs: Vec<crate::window_policy::QuietRunRecord>,
 }
 
 /// excess CPU repays at the command's admitted core rate, counting only toward heavy core fit.
@@ -344,12 +350,26 @@ pub struct IdleSample {
     average: Option<HeavyCpuAverage>,
 }
 
+const MAX_RECENT_QUIET_RUNS: usize = 16;
+
 impl WindowState {
     fn track_quiet_idle(&mut self, now_ms: u64) {
         if self.has_quiet() {
             self.quiet_idle_since_ms = None;
         } else {
             self.quiet_idle_since_ms.get_or_insert(now_ms);
+        }
+    }
+
+    pub(crate) fn record_quiet_run(&mut self, started_ms: u64, ended_ms: u64) {
+        self.recent_quiet_runs
+            .push(crate::window_policy::QuietRunRecord {
+                started_ms,
+                ended_ms: ended_ms.max(started_ms),
+            });
+        if self.recent_quiet_runs.len() > MAX_RECENT_QUIET_RUNS {
+            let excess = self.recent_quiet_runs.len() - MAX_RECENT_QUIET_RUNS;
+            self.recent_quiet_runs.drain(0..excess);
         }
     }
 
@@ -508,7 +528,7 @@ impl WindowState {
 
 impl WindowEntry {
     fn quiet_barrier(&self) -> bool {
-        self.kind == WindowKind::Quiet && !self.unavailable
+        self.kind == WindowKind::Quiet && !self.unavailable && !self.quiet_deferred
     }
 
     fn queued_quiet(&self, policy: &MachinePolicy, now_ms: u64) -> bool {
@@ -552,11 +572,9 @@ pub fn sample_heavy_jobs(
     let Ok(rows) = crate::process_hygiene::scan_ps() else {
         return Default::default();
     };
-    due.map(|grant| {
-        let cpu = crate::process_hygiene::window_job_cpu(&rows, grant.holder_pid, grant.pgid);
-        (grant.id.clone(), cpu)
-    })
-    .collect()
+    let sample = crate::process_hygiene::window_cpu_sampler(&rows);
+    due.map(|grant| (grant.id.clone(), sample(grant.holder_pid, grant.pgid)))
+        .collect()
 }
 
 pub fn without_lent(state: &WindowState, lent: &std::collections::HashSet<String>) -> WindowState {
@@ -573,6 +591,7 @@ pub fn without_lent(state: &WindowState, lent: &std::collections::HashSet<String
         pending: state.pending.clone(),
         idle_samples: state.idle_samples.clone(),
         cpu_repayments: state.cpu_repayments.clone(),
+        recent_quiet_runs: state.recent_quiet_runs.clone(),
     }
 }
 
@@ -947,7 +966,7 @@ fn measured_heavy_cores(state: &WindowState, grant: &WindowEntry, now_ms: u64) -
 fn charged_heavy_cores(state: &WindowState, grant: &WindowEntry, now_ms: u64) -> u32 {
     let reserved = f64::from(grant.cores);
     measured_heavy_cores(state, grant, now_ms).map_or(grant.cores, |cores| {
-        cores.clamp(reserved / 2.0, reserved).ceil() as u32
+        cores.clamp(reserved / 4.0, reserved).ceil() as u32
     })
 }
 
@@ -1077,6 +1096,7 @@ pub(crate) struct BackgroundWindow(WindowEntry, BackgroundMode);
 
 #[derive(Clone, Copy)]
 enum BackgroundMode {
+    Scheduled,
     Light,
     InProcess,
     Child { parallel: bool },
@@ -1113,12 +1133,19 @@ fn background_denial(
     me: &WindowEntry,
     mode: BackgroundMode,
 ) -> Option<BackgroundDenial> {
-    let capped = !matches!(mode, BackgroundMode::Light);
+    let capped = !matches!(mode, BackgroundMode::Light | BackgroundMode::Scheduled);
+    // scheduled hooks apply their own scripted quiet-defer/maintenance gate; let
+    // them through while quiet waiters are only draining behind a held heavy job,
+    // while keeping full exclusion during held quiet grants and active sampling.
+    let allow_during_heavy_drain = matches!(mode, BackgroundMode::Scheduled);
+    let blocked_by_pending_quiet = state.pending.iter().any(|entry| {
+        entry.queued_quiet(policy, now)
+            && (!allow_during_heavy_drain
+                || entry.noise_wait
+                || !quiet_is_draining(state, entry, policy))
+    });
     if heavy_quiet_wait(state, now).is_some()
-        || state
-            .pending
-            .iter()
-            .any(|entry| entry.queued_quiet(policy, now))
+        || blocked_by_pending_quiet
         || (capped
             && policy.quiet_lending.is_some()
             && state.quiet_lend_max_ms(policy, now).is_none())
@@ -1169,6 +1196,15 @@ impl BackgroundWindow {
 
     pub(crate) fn try_acquire_child(command: &str, parallel: bool) -> Result<BackgroundAcquire> {
         Self::acquire_outcome(command, BackgroundMode::Child { parallel })
+    }
+
+    pub(crate) fn try_acquire_scheduled(command: &str) -> Result<Option<Self>> {
+        Ok(
+            match Self::acquire_outcome(command, BackgroundMode::Scheduled)? {
+                BackgroundAcquire::Granted(window) => Some(*window),
+                BackgroundAcquire::Denied(_) => None,
+            },
+        )
     }
 
     pub(crate) fn try_acquire_light(command: &str) -> Result<BackgroundAcquire> {
@@ -1223,6 +1259,7 @@ impl BackgroundWindow {
             quiet_wait: None,
             noise_wait: false,
             unavailable: false,
+            quiet_deferred: false,
             yielded: 0,
             min_cpu_idle_percent: None,
             max_gpu_busy_percent: None,
@@ -1365,15 +1402,7 @@ impl BackgroundWindow {
                     ));
                 }
                 let state = snapshot().map_err(std::io::Error::other)?;
-                if state
-                    .pending
-                    .iter()
-                    .any(|entry| entry.kind == WindowKind::Quiet)
-                    || state
-                        .grants
-                        .iter()
-                        .any(|entry| entry.kind == WindowKind::Quiet)
-                {
+                if state.has_quiet() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Interrupted,
                         "maintenance deferred for a quiet window",
@@ -1435,6 +1464,14 @@ pub fn decide(
             "a dev server holds its window until stopped; run setup in a window, then run the server directly without one"
                 .into(),
         );
+    }
+    if let Some(budget) = policy.heavy_memory_mib {
+        let requested = memory_reservation(me, budget);
+        if requested > budget {
+            return Decision::Refuse(format!(
+                "{requested} MiB requested, over the machine's {budget} MiB reservation budget"
+            ));
+        }
     }
     let light = light_heavy(me);
     // the governor resumes paused jobs once idle clears its recovery margin, so only a request that would eat into that margin waits.
@@ -1649,6 +1686,9 @@ pub fn decide(
         WindowKind::Quiet => {
             if let Some(reason) = measured.host.admission.quiet_refusal() {
                 return Decision::Refuse(reason.to_owned());
+            }
+            if let Some(reason) = measured.host.admission.quiet_wait() {
+                return Decision::Wait(reason.to_owned());
             }
             if let Some(wait) = quiet_queue_wait(state, me, policy, measured) {
                 return wait;
@@ -1961,7 +2001,7 @@ fn scope_wait(state: &WindowState, me: &WindowEntry, passed: &[&str]) -> Option<
         .iter()
         .take_while(|p| p.id != me.id)
         .filter(rival)
-        .filter(|p| !p.unavailable)
+        .filter(|p| !p.unavailable && !p.quiet_deferred)
         .filter(|p| !passed.contains(&p.id.as_str()))
         .filter(|p| !(light_heavy(me) && p.kind == WindowKind::Quiet && p.noise_wait))
         .find_map(|p| shared(p).map(|scope| (scope, p)))
@@ -1999,10 +2039,10 @@ fn browser_wait(me: &WindowEntry, policy: &MachinePolicy) -> Option<String> {
     (live >= limit).then(|| format!("{live} of {limit} browser lanes are held on this host"))
 }
 
-fn memory_reservation(entry: &WindowEntry, budget: u64) -> u64 {
+pub(crate) fn memory_reservation(entry: &WindowEntry, budget: u64) -> u64 {
     if entry.memory_exempt {
         0
-    } else if entry.kind == WindowKind::Heavy && entry.memory_mib == 0 {
+    } else if entry.kind == WindowKind::Heavy && !light_heavy(entry) && entry.memory_mib == 0 {
         budget
     } else {
         entry.memory_mib
@@ -2159,6 +2199,9 @@ pub fn quiet_needs_sample(
     policy: &MachinePolicy,
     now_ms: u64,
 ) -> bool {
+    if !me.quiet_barrier() {
+        return false;
+    }
     if state.grants.iter().any(|grant| {
         grant.kind == WindowKind::Quiet && me.successor_of.as_deref() != Some(&grant.id)
     }) {
@@ -2306,6 +2349,11 @@ pub fn try_gate<T>(wait: Duration, f: impl FnOnce(&mut WindowState) -> T) -> Res
     let state_path = dir.join("state.json");
     let before = read_state(&state_path)?;
     let mut state = before.clone();
+    let active_quiet = state
+        .grants
+        .iter()
+        .find(|grant| grant.kind == WindowKind::Quiet)
+        .map(|grant| (grant.id.clone(), grant.granted_ms.unwrap_or(grant.since_ms)));
     state.released.retain(entry_alive);
     state.grants.retain(entry_alive);
     state.pending.retain(entry_alive);
@@ -2339,7 +2387,13 @@ pub fn try_gate<T>(wait: Duration, f: impl FnOnce(&mut WindowState) -> T) -> Res
     {
         state.quiet_backfilled_head = None;
     }
-    state.track_quiet_idle(crate::events::now_ms());
+    let now_after = crate::events::now_ms();
+    if let Some((grant_id, started_ms)) = active_quiet
+        && !state.grants.iter().any(|grant| grant.id == grant_id)
+    {
+        state.record_quiet_run(started_ms, now_after);
+    }
+    state.track_quiet_idle(now_after);
     if state != before {
         write_state(&state_path, &state)?;
     }
@@ -2938,6 +2992,13 @@ pub fn summarize(
             .max(),
         quiet: quiet_grant.is_some(),
         quiet_waiting: count(&state.pending, WindowKind::Quiet) > 0,
+        oldest_waiting_since_ms: state.pending.iter().map(|entry| entry.since_ms).min(),
+        oldest_active_since_ms: state
+            .grants
+            .iter()
+            .filter(|entry| !entry.service && entry.command_started_ms.is_some())
+            .map(|entry| entry.since_ms)
+            .min(),
         // placement must not treat a quiet request's noise-yield turn as open capacity for movable heavy work.
         quiet_blocks_heavy: Some(
             state
@@ -2950,6 +3011,7 @@ pub fn summarize(
         heavy_memory_full: false,
         quiet_granted_ms: quiet_grant.and_then(|grant| grant.granted_ms),
         quiet_lease_ms: quiet_grant.and_then(|grant| grant.lease_ms),
+        quiet_loan_until_ms: None,
         quiet_lend_max_ms: state.quiet_lend_max_ms(policy, now_ms),
     }
 }
@@ -3136,7 +3198,7 @@ mod tests {
             assert_eq!(decide(&state, &build, &policy, &measured), Decision::Grant);
             assert_eq!(
                 reserved_heavy_cores_beside(&state, &Default::default(), measured.now_ms),
-                8
+                4
             );
             assert!(matches!(
                 decide(
@@ -3341,6 +3403,21 @@ mod tests {
             ));
             let summary = summarize(&yield_state, &policy, 0, 0, 1);
             assert_eq!(summary.quiet_blocks_heavy, Some(true));
+            assert_eq!(
+                summary.oldest_waiting_since_ms,
+                Some(pinned_heavy.since_ms - 1)
+            );
+            let mut running = movable_heavy.clone();
+            let mut unstarted = pinned_heavy.clone();
+            running.since_ms -= 5;
+            running.command_started_ms = Some(now_measured.now_ms);
+            unstarted.since_ms = running.since_ms - 1;
+            yield_state.grants = vec![unstarted, running.clone()];
+            assert_eq!(
+                summarize(&yield_state, &policy, 0, 0, 0).oldest_active_since_ms,
+                Some(running.since_ms),
+            );
+            yield_state.grants.clear();
             record_quiet_yield(
                 &mut yield_state,
                 &movable_heavy,
@@ -3494,6 +3571,12 @@ mod tests {
 
             state.grants.pop();
             full.memory_mib = 8192;
+            assert_eq!(
+                decide(&state, &full, &policy, &measured),
+                Decision::Refuse(
+                    "8192 MiB requested, over the machine's 6144 MiB reservation budget".into()
+                )
+            );
             let mut successor = entry("successor", WindowKind::Quiet);
             successor.successor_of = Some(holder.id);
             state.pending = vec![full, successor.clone()];
@@ -3537,6 +3620,7 @@ mod tests {
             quiet_wait: None,
             noise_wait: false,
             unavailable: false,
+            quiet_deferred: false,
             yielded: 0,
             min_cpu_idle_percent: None,
             max_gpu_busy_percent: None,
@@ -3554,5 +3638,145 @@ mod tests {
             profile: None,
             service: false,
         }
+    }
+
+    #[test]
+    fn deferred_quiet_does_not_block_heavy_or_sample_even_when_pending_empty() {
+        let policy = crate::config_engine::machine_policy(
+            &Default::default(),
+            &Default::default(),
+            "air",
+            "air",
+        );
+        let mut deferred = entry("q-1", WindowKind::Quiet);
+        deferred.quiet_deferred = true;
+        deferred.since_ms = 1_000;
+        deferred.scopes.push("capture".into());
+        let empty = WindowState::default();
+        assert!(
+            !super::quiet_needs_sample(&empty, &deferred, &policy, 2_000),
+            "deferred quiet request must not sample even when pending is empty"
+        );
+
+        let mut heavy = entry("h-1", WindowKind::Heavy);
+        heavy.cores = 2;
+        heavy.since_ms = 2_000;
+        heavy.scopes.clone_from(&deferred.scopes);
+        let mut state = WindowState {
+            pending: vec![deferred.clone(), heavy.clone()],
+            ..Default::default()
+        };
+        let measured = Measured {
+            host: MeasuredHost::default(),
+            cores: 8,
+            governor_paused_jobs: 0,
+            recovery_idle_percent: 20.0,
+            cpu_idle_percent: Some(90.0),
+            gpu_busy_percent: None,
+            free_disk_gib: Some(100.0),
+            home_free_disk_gib: Some(100.0),
+            memory_pressure: Some(MemoryPressureLevel::Normal),
+            memory_available_bytes: Some(16 * 1024 * 1024 * 1024),
+            load_1m: Some(1.0),
+            io_stalled_processes: Some(0),
+            now_ms: 2_000,
+        };
+        assert_eq!(
+            decide(&state, &heavy, &policy, &measured),
+            Decision::Grant,
+            "a debouncing/cooling-down quiet request must not block heavy work"
+        );
+        let summary = super::summarize(&state, &policy, 0, 1, 0);
+        assert_eq!(summary.quiet_blocks_heavy, Some(false));
+
+        let mut waiting_measured = measured.clone();
+        waiting_measured.host.admission = serde_json::from_value(serde_json::json!({
+            "decision": "allow",
+            "reason": "ok",
+            "heavy_idle_percent": 0.0,
+            "quiet": { "decision": "wait", "reason": "debouncing quiet window" }
+        }))
+        .unwrap();
+        assert_eq!(
+            decide(&state, &deferred, &policy, &waiting_measured),
+            Decision::Wait("debouncing quiet window".into())
+        );
+
+        assert!(!state.has_quiet());
+        deferred.quiet_deferred = false;
+        state.pending[0].quiet_deferred = false;
+        assert!(state.has_quiet() && super::scope_wait(&state, &heavy, &[]).is_some());
+        assert!(super::quiet_needs_sample(&state, &deferred, &policy, 2_000));
+
+        for i in 0..20u64 {
+            state.record_quiet_run(i * 10_000, i * 10_000 + 5_000);
+        }
+        assert_eq!(state.recent_quiet_runs.len(), super::MAX_RECENT_QUIET_RUNS);
+        assert_eq!(state.recent_quiet_runs.last().unwrap().ended_ms, 195_000);
+    }
+
+    #[test]
+    fn scheduled_background_admits_during_heavy_drain_but_blocks_sampling_and_grant() {
+        let policy = crate::config_engine::machine_policy(
+            &Default::default(),
+            &Default::default(),
+            "air",
+            "air",
+        );
+        let me = entry("maintenance-1", WindowKind::Heavy);
+        let mut heavy = entry("h-1", WindowKind::Heavy);
+        heavy.cores = 4;
+        heavy.granted_ms = Some(1_000);
+        let mut quiet = entry("q-1", WindowKind::Quiet);
+        quiet.since_ms = 2_000;
+
+        // 1. Quiet waiter draining behind held heavy build: Scheduled admits, Light/InProcess deny
+        let draining = WindowState {
+            grants: vec![heavy.clone()],
+            pending: vec![quiet.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::background_denial(
+                &draining,
+                &policy,
+                3_000,
+                &me,
+                super::BackgroundMode::Scheduled
+            ),
+            None
+        );
+        assert_eq!(
+            super::background_denial(&draining, &policy, 3_000, &me, super::BackgroundMode::Light),
+            Some(super::BackgroundDenial::Quiet)
+        );
+
+        // 2. Heavy finished; quiet waiter actively sampling (not draining): Scheduled denies
+        let sampling = WindowState {
+            pending: vec![quiet.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::background_denial(
+                &sampling,
+                &policy,
+                3_000,
+                &me,
+                super::BackgroundMode::Scheduled
+            ),
+            Some(super::BackgroundDenial::Quiet)
+        );
+
+        // 3. Quiet grant held: Scheduled denies
+        let mut granted_quiet = quiet;
+        granted_quiet.granted_ms = Some(3_000);
+        let held = WindowState {
+            grants: vec![granted_quiet],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::background_denial(&held, &policy, 4_000, &me, super::BackgroundMode::Scheduled),
+            Some(super::BackgroundDenial::Quiet)
+        );
     }
 }

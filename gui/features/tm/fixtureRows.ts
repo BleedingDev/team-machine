@@ -333,8 +333,8 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
         ],
         storage: null,
         providers: [
-          { id: 'claude', label: 'Claude', installed: true, version: '2.1.337', signed_in: true, sign_in_command: 'claude auth login', install_command: 'npm install -g @anthropic-ai/claude-code' },
-          { id: 'codex', label: 'Codex', installed: true, version: '0.118.0', signed_in: false, sign_in_command: 'codex login', install_command: 'npm install -g @openai/codex' },
+          { id: 'claude', label: 'Claude', installed: true, version: '2.1.337', signed_in: true, sign_in_command: 'claude auth login', install_command: 'curl -fsSL https://claude.ai/install.sh | bash' },
+          { id: 'codex', label: 'Codex', installed: true, version: '0.118.0', signed_in: false, sign_in_command: 'codex login', install_command: 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh' },
           { id: 'agy', label: 'Gemini', installed: true, version: '1.4.0', signed_in: true, sign_in_command: 'agy', install_command: null },
           { id: 'opencode', label: 'OpenCode', installed: false, version: null, signed_in: null, sign_in_command: 'opencode auth login', install_command: 'curl -fsSL https://opencode.ai/install | bash' },
         ],

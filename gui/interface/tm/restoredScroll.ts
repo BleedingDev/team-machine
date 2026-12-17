@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { useZeroScrollActivity } from '~/features/tm/zero/scrollUpdates'
 import { uiStateMap } from './uiState'
 import { useLatestRef } from './useStableCallback'
 
@@ -28,6 +29,7 @@ export function useRestoredScroll(
   id: string | undefined,
   onOffsetChange?: (offset: number) => void,
 ): RestoredScroll {
+  const trackScroll = useZeroScrollActivity(id !== undefined)
   const onOffsetChangeRef = useLatestRef(onOffsetChange)
   // the id the mounted element saves under, the offset still to reach, and the
   // scrollTops our attempts produced (their scroll events can arrive after a
@@ -85,11 +87,12 @@ export function useRestoredScroll(
         if (applied.current.some((value) => Math.abs(offset - value) <= 1)) return
         stopRestoring.current?.()
       }
+      trackScroll('scroll')
       onOffsetChangeRef.current?.(offset)
       latest.current = offset
       if (writeTimer.current === undefined) writeTimer.current = setTimeout(write, WRITE_THROTTLE_MS)
     },
-    [onOffsetChangeRef, write],
+    [onOffsetChangeRef, trackScroll, write],
   )
 
   useEffect(() => () => {

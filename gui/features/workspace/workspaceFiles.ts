@@ -4,43 +4,48 @@ import { cloudConnectionMode, fetchActiveCloudWorkspaceFile } from '../tm/cloud/
 
 export type WorkspaceEntry = { name: string; dir: boolean; size?: number | null }
 
-// a checkout read from its project's machine: through the cloud edge when the
-// app is connected that way, else straight from the daemon. the root folder is
-// '.', since the route needs a path.
-async function read(client: TeamMachineClient, projectId: string, path: string, content: 'tree' | 'source', options?: WorkspaceReadOptions) {
-  if (cloudConnectionMode() !== 'edge') return client.workspaceRead(projectId, path, content, options)
+// a folder under a machine's home; `branch` marks a git checkout.
+export type HomeFolder = { name: string; branch?: string }
+export type HomeFolders = { path: string; home: string; entries: HomeFolder[] }
+
+type ReadTarget = { projectID: string } | { machineID: string }
+
+// a read from a project's checkout or a machine's home: through the cloud edge
+// when the app is connected that way, else straight from the daemon.
+async function read(client: TeamMachineClient, target: ReadTarget, path: string, query: URLSearchParams) {
+  if (cloudConnectionMode() !== 'edge') return client.workspaceRead(path, query)
   const response = await fetchActiveCloudWorkspaceFile({
-    projectID: projectId,
+    ...target,
     path,
     requestPath: `/api/share/view/${workspacePath(path)}`,
-    query: `?${workspaceReadQuery(projectId, content, options)}`,
+    query: `?${query}`,
   })
   const text = new TextDecoder('utf-8').decode(response.body)
   if (response.prelude.status < 200 || response.prelude.status >= 300) throw new Error(text || `read failed: ${response.prelude.status}`)
   return text
 }
 
+const readWorkspace = (client: TeamMachineClient, projectId: string, path: string, content: 'tree' | 'source', options?: WorkspaceReadOptions) =>
+  read(client, { projectID: projectId }, path, workspaceReadQuery(projectId, content, options))
+
+// the folders in `path` (`~` or `~/<sub>`) on the machine whose daemon serves the
+// connection; over the edge, on `machineId`.
+export async function fetchHomeFolders(client: TeamMachineClient, machineId: string, path: string) {
+  return JSON.parse(await read(client, { machineID: machineId }, path, new URLSearchParams({ content: 'folders' }))) as HomeFolders
+}
+
 export async function fetchWorkspaceTree(client: TeamMachineClient, projectId: string, path: string) {
-  const { entries } = JSON.parse(await read(client, projectId, path || '.', 'tree')) as { entries: WorkspaceEntry[] }
+  const { entries } = JSON.parse(await readWorkspace(client, projectId, path || '.', 'tree')) as { entries: WorkspaceEntry[] }
   return entries
 }
 
 const previewRequests: Promise<unknown>[] = [Promise.resolve(), Promise.resolve()]
 
-async function readSource(client: TeamMachineClient, projectId: string, path: string, options?: WorkspaceReadOptions) {
-  if (!options?.worktreeId) return read(client, projectId, path, 'source', options)
-  try {
-    return await read(client, projectId, path, 'source', options)
-  } catch {
-    // if the worktree is retired, on another machine, or lacks this file,
-    // fall back to the project's primary checkout so code previews still load.
-    return read(client, projectId, path, 'source', { preview: options.preview })
-  }
-}
-
 export function fetchWorkspaceSource(client: TeamMachineClient, projectId: string, path: string, options?: WorkspaceReadOptions) {
-  if (!options?.preview) return readSource(client, projectId, path, options)
-  const request = previewRequests.shift()!.then(() => readSource(client, projectId, path, options))
-  previewRequests.push(request.catch(() => undefined))
+  // the daemon resolves the worktree hint and tries the primary checkout in the same read.
+  const load = () => readWorkspace(client, projectId, path, 'source', options)
+  if (!options?.preview) return load()
+  const request = previewRequests.shift()!.then(load)
+  previewRequests.push(request.then(() => {}, () => {}))
   return request
 }

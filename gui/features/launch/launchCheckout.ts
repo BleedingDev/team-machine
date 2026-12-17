@@ -12,7 +12,6 @@ export type LaunchCheckout = {
   useCurrent: () => void
   useExisting: (id: string) => void
   useFolder: (path: string) => void
-  onFolderChange: (path: string) => void
   onBaseChange: (ref: string) => void
 }
 type CheckoutForm = {
@@ -49,7 +48,6 @@ export function checkoutSelection({ checkout, createTree }: Pick<CheckoutForm, '
 export function chooseCheckout(form: Pick<CheckoutForm, 'checkout' | 'onCreateTreeChange'>, id: string) {
   const { checkout } = form
   if (id === 'current') checkout.useCurrent()
-  else if (id === 'folder') checkout.useFolder('')
   else if (id === 'new') {
     checkout.useCurrent()
     checkout.onBaseChange(checkout.defaultTree?.branch ? `refs/heads/${checkout.defaultTree.branch}` : 'HEAD')

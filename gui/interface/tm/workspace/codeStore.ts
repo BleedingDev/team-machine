@@ -6,6 +6,9 @@ function createStore() {
   const listeners = new Set<() => void>()
   return {
     get: () => value,
+    seed(next: CodeWorkspace) {
+      if (value === undefined) value = next
+    },
     set(next: CodeWorkspace | undefined) {
       if (Object.is(value, next)) return
       value = next

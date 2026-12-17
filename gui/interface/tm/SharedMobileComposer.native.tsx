@@ -541,8 +541,8 @@ export function useSharedMobileComposerEngagement() {
   return useComposerMeasurement('engagement')
 }
 
-export function usePipOverlayModal() {
-  return useComposerMeasurement('pipOverlayModal')
+export function usePipOverlayModal(enabled = true) {
+  return useComposerMeasurement('pipOverlayModal', enabled)
 }
 
 // FloatingPipProvider reports whether an expanded PiP card is covering the

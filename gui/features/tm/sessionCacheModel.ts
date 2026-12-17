@@ -4,10 +4,8 @@ import type { SessionRow } from './zeroSchema'
 // bump when the snapshot shape changes incompatibly — a mismatched cache is dropped.
 export const SESSION_CACHE_VERSION = 3
 
-// bounds keep the snapshot small enough to write and parse cheaply on the embedded JS heap.
-// in practice only sessions the user actually opened this run carry activity, so
-// the real snapshot is far under these ceilings — they are a safety cap.
-export const MAX_CACHED_SESSIONS = 12
+// persist a short tail for every chat in the in-memory visit history.
+export const MAX_CACHED_SESSIONS = 16
 export const MAX_CACHED_ACTIVITY = 30
 export const MAX_CACHED_MESSAGES = 15
 

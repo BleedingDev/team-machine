@@ -85,19 +85,18 @@ const salvageFailed = (entry: Entry) => {
 // an overdue entry the drain would keep (attached, unconfirmed or held) is
 // custody, not a lagging drain.
 async function drainable(entry: Entry): Promise<boolean> {
-  if (salvageFailed(entry)) return false
-  if (!entry.v2) return true
   const plan = await tm(['git', 'worktree', 'prune', '--entry', entry.path, '--json'], 60 * second)
   if (plan.code !== 0) return false
   const report = JSON.parse(plan.stdout) as { rows: { action: string }[] }
   return report.rows.some((row) => row.action === 'removed')
 }
 
-async function breach(key: string, entries: Entry[], thresholdMs: number, now: number, custody: boolean): Promise<Breach | undefined> {
+export async function breach(key: string, entries: Entry[], thresholdMs: number, now: number, custody: boolean): Promise<Breach | undefined> {
   let checks = 0
   const counted: Entry[] = []
   for (const entry of entries.sort((a, b) => a.retired_at - b.retired_at)) {
-    if (custody && now - entry.retired_at >= thresholdMs && checks++ < custodyChecks && !(await drainable(entry))) continue
+    if (custody && salvageFailed(entry)) continue
+    if (custody && entry.v2 && now - entry.retired_at >= thresholdMs && checks++ < custodyChecks && !(await drainable(entry))) continue
     counted.push(entry)
   }
   const over = counted.filter((entry) => now - entry.retired_at >= thresholdMs).length
@@ -178,7 +177,7 @@ export default (async ({ ctx, args, state, events }) => {
     const { roots: found, floorGib } = locations
     const width = underPressure(found, floorGib, now) ? pressureWidth : 1
     const run = await tm(['git', 'worktree', 'prune', '--apply', '--scheduled', discover ? 'discover' : 'resume',
-      '--drain-width', String(width), '--json'], 10 * 60 * second)
+      '--budget-secs', String(width * 240), '--drain-width', String(width), '--json'], 10 * 60 * second)
     if (run.code !== 0) throw new Error(`worktree prune failed (${run.code}): ${run.stderr.trim().split('\n').at(-1)}`)
     if (run.stderr.trim()) console.error('worktree sweep:', run.stderr.trim())
     if (!discover) return

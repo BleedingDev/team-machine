@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { style } from 'one'
 import { IS_MACOS } from '~/features/tm/platform'
 import { row, textSize } from '~/interface/layout'
+import { CHAT_TEXT } from '../style'
 import { formatTimeSeparator } from './sessionFeedModel'
 
 const chatDateSeparatorRow = style(row, {
@@ -14,8 +15,8 @@ const chatDateSeparatorRow = style(row, {
 
 const chatDateSeparatorText = style(textSize[1], {
   fontFamily: 'var(--f-family-rounded)',
-  fontSize: 12,
-  lineHeight: '16px',
+  fontSize: CHAT_TEXT.detail,
+  lineHeight: `${CHAT_TEXT.detailLineHeight}px`,
   color: 'var(--color9)',
   fontWeight: '600',
   flexShrink: IS_MACOS ? 0 : undefined,

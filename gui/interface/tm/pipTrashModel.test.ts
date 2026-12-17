@@ -6,9 +6,6 @@ import {
   TRASH_CAN_H,
   TRASH_CAN_W,
   TRASH_DRAG_CRUMPLE_MAX,
-  TRASH_HOLD_LEFT_X,
-  TRASH_HOLD_MIN_Y,
-  isInTrashHoldZone,
   trashCanMouth,
   trashCanRect,
   trashDragCrumple,
@@ -31,40 +28,20 @@ function assert(cond: unknown, msg: string): asserts cond {
 
 const screen = { w: 402, h: 874 }
 const insets = { top: 62, bottom: 34, left: 0, right: 0, safeTop: 62, safeBottom: 34 }
-
-// 1. Pulling straight down never peeks, crumples, or arms the trashcan
-assert(trashPeekAmount(0, 140) === 0, 'straight downward pull never peeks trashcan')
-assert(trashDragCrumple(0, 140) === 0, 'straight downward pull never crumples card')
-assert(trashPeekAmount(-10, 140) === 0, 'slight left drift does not peek trashcan')
-assert(!isInTrashHoldZone(0, 140, false), 'straight downward pull never enters hold zone')
-assert(!isInTrashHoldZone(-38, 140, false), 'shallow left pull stays below arm threshold')
-
-// 2. Pulling down-left ramps peek & live 3D drag crumple smoothly and enters hold zone with hysteresis
-const midPeek = trashPeekAmount(-60, 70)
-const midCrumple = trashDragCrumple(-60, 70)
-assert(midPeek > 0 && midPeek < 1, `down-left pull ramps peek smoothly (got ${midPeek})`)
-assert(midCrumple > 0 && midCrumple < TRASH_DRAG_CRUMPLE_MAX, `drag crumple ramps continuously (got ${midCrumple})`)
-assert(trashPeekAmount(-130, 110) === 1, 'deep down-left pull reaches full peek')
-assert(
-  Math.abs(trashDragCrumple(-130, 110) - TRASH_DRAG_CRUMPLE_MAX) < 1e-6,
-  'deep down-left pull reaches max pre-lock drag crumple',
-)
-assert(
-  isInTrashHoldZone(TRASH_HOLD_LEFT_X, TRASH_HOLD_MIN_Y, false),
-  'reaching hold thresholds enters hold zone',
-)
-assert(
-  isInTrashHoldZone(-36, TRASH_HOLD_MIN_Y - 8, true),
-  'hysteresis keeps armed state alive across minor hand jitter',
-)
-assert(
-  !isInTrashHoldZone(-18, TRASH_HOLD_MIN_Y, true),
-  'returning toward center disarms trash hold zone',
-)
-
-// 3. Wastebasket placement & mouth geometry stay within bottom-left safe area
 const can = trashCanRect(screen, insets)
 const mouth = trashCanMouth(can)
+
+const peek = (x: number, y: number, dx = -145, dy = 300) => trashPeekAmount(screen, { x, y }, dx, dy)
+assert(peek(109, 378, -111, 113) === 0, 'a short diagonal high on screen keeps the card flat')
+assert(peek(195, 730) === 0, 'a deep diagonal ending near the middle stays flat')
+assert(peek(64, 730, 0) === 0, 'a straight pull over the basket still minimizes')
+assert(peek(64, 730, -90, 60) === 0, 'a short pull starting low stays flat')
+const partial = trashDragCrumple(peek(115, 620))
+assert(partial > 0 && partial < TRASH_DRAG_CRUMPLE_MAX, 'crossing into the corner folds the card')
+assert(peek(70, 680) === 1, 'a deliberate pull into the bottom left locks the ball')
+assert(trashPeekAmount({ w: 1024, h: 1366 }, { x: 70, y: 680 }, -145, 300) === 0, 'the same point is too high on a tablet')
+assert(trashPeekAmount({ w: 1024, h: 1366 }, { x: 230, y: 1050 }, -145, 300) === 1, 'the corner scales with the screen')
+
 assert(can.w === TRASH_CAN_W && can.h === TRASH_CAN_H, 'wastebasket dimensions match spec')
 assert(can.x >= insets.left && can.y + can.h <= screen.h - insets.safeBottom, 'can clears safe area')
 assert(mouth.x > can.x && mouth.x < can.x + can.w, 'mouth is horizontally centered in basket')

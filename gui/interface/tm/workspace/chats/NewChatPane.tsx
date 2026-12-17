@@ -1,15 +1,14 @@
-import { style, useGlobalSearchParams, useIsFocused, useRouter, useSplit } from 'one'
+import { style, useGlobalSearchParams, useIsFocused, useRouter, useScreen } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { startPendingSessionLaunch } from '~/features/tm/pendingSessionLaunch'
 import { IS_NON_MAC_DESKTOP } from '~/features/tm/platform'
 import { effortOptionsForAgent, modelOptionsForAgent } from '~/features/tm/spawnModel'
-import { useTeamMachineCommands, useTeamMachineConnection, useTeamMachineOverviewRowData } from '~/features/tm/store'
+import { useTeamMachineCommands, useTeamMachineConnection, useTeamMachineOverviewRowData, useTeamMachineSessionsRead } from '~/features/tm/store'
 import { ArrowLeft, ChevronDown, Folder, GitBranch, Monitor } from '~/interface/icons/lucide'
 import { column, fill, row, textSize } from '~/interface/layout'
 import { ComposerFrame, composerColumn } from '../../Composer'
 import { ComposerSurface } from '../../ComposerChrome'
-import { composerActions } from '../../composerParts'
 import { toolbarPill, toolbarStaticPill, toolbarValue } from '../../composerToolbar'
 import { LaunchWhoPicker } from '../../LaunchWhoPicker'
 import { useNewChatProjectPref } from '../../mobile/launchRecipePref'
@@ -19,28 +18,26 @@ import { machineLaunchNotice } from '~/features/launch/machinePicker'
 import { MachineAdmissionNotice } from '../../mobile/MachineStatusIndicators'
 import { useSpawnMenuItemsForRows } from '../../mobile/useSpawnMenuItems'
 import { confirmSessionSpeed } from '../../SessionSpeedMark'
-import { COMPOSER_CONTROL, COMPOSER_CONTROL_GAP, COMPOSER_GLYPH, COMPOSER_GLYPH_STROKE, COMPOSER_PILL_HEIGHT, COMPOSER_TEXT_INSET } from '../../style'
+import { COMPOSER_GLYPH, COMPOSER_GLYPH_STROKE, NEW_CHAT_INSET } from '../../style'
 import { useComposer } from '../../useComposer'
 import { WorkspaceMenu, type WorkspaceMenuItem } from '../../WorkspaceMenu'
+import { FolderBrowser } from '../../FolderBrowser'
+import { displayFolderPath, useMachineHome } from '../../folderBrowserState'
 import { SidebarControls } from '../SidebarControls'
 import { useWorkspaceSectionLink } from '../WorkspaceRoutes'
 import { WorkspaceContent } from '../WorkspaceSurface'
 import { chatHref, NEW_CHAT_DRAFT } from './chatUrl'
-import { folderBasename, useSelfLocalStatus, WelcomeSection } from './WelcomeSection'
+import { completeOnboarding, folderLabel, HOME_FOLDER, ONBOARDING_COPY, readyProviderIds, useOnboarding, type OnboardingStepId } from '~/features/onboarding/onboardingModel'
+import { useSelfLocalStatus } from '~/features/onboarding/useSelfLocalStatus'
+import { usePendingLocalDaemonStartup } from '~/features/tm/localDaemonStartup'
+import { AgentsStep, DaemonStartupStep, FolderStep, PhoneStep } from '~/screens/onboarding/OnboardingSteps'
 
 const pane = style(column, fill, { position: 'relative', minHeight: 0, overflowY: 'auto', alignItems: 'center', justifyContent: 'center' })
 const corner = style(row, { position: 'absolute', left: 16, top: 0, height: 52, alignItems: 'center', gap: 'var(--c-space-2)' })
 const stack = style(composerColumn, { alignSelf: undefined, gap: 'var(--c-space-3)', marginTop: '-12vh' })
 const admission = style(column, {
-  paddingInline: COMPOSER_TEXT_INSET,
+  paddingInline: NEW_CHAT_INSET,
   paddingBottom: 'var(--c-space-2)',
-})
-// a folder path sits on its own line above the toolbar, in the toolbar's own pill geometry
-const checkoutFields = style(composerActions, { minHeight: COMPOSER_CONTROL, paddingBottom: COMPOSER_CONTROL_GAP })
-const checkoutInput = style(toolbarValue, {
-  flexGrow: 1, flexShrink: 1, minWidth: 140, maxWidth: 320, height: COMPOSER_PILL_HEIGHT,
-  paddingInline: 10, borderRadius: COMPOSER_PILL_HEIGHT / 2, borderWidth: 0, outline: 'none', fontFamily: 'inherit',
-  backgroundColor: 'light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07))',
 })
 
 const noop = () => {}
@@ -50,20 +47,20 @@ const noop = () => {}
 export function NewChatPane() {
   const router = useRouter()
   const focused = useIsFocused()
-  const { chooseFolder, welcome } = useGlobalSearchParams<{ chooseFolder?: string; welcome?: string }>()
-  const { collapsed, columnVisibility, toggleSidebar } = useSplit()
+  const { chooseFolder } = useGlobalSearchParams<{ chooseFolder?: string }>()
+  const { collapsed, columnVisibility, toggleSidebar } = useScreen().split!
   const selectSection = useWorkspaceSectionLink()
   const rows = useTeamMachineOverviewRowData()
   const { connection } = useTeamMachineConnection()
   const commands = useTeamMachineCommands()
-  const { localStatus } = useSelfLocalStatus()
+  const { machine: selfMachine, localStatus } = useSelfLocalStatus()
   const { spawnTargets, newChatMenuItems } = useSpawnMenuItemsForRows(rows)
   const lastProject = useNewChatProjectPref()
   const target = spawnTargets.find((candidate) => candidate.treeId && candidate.groupKey === lastProject)
     ?? spawnTargets.find((candidate) => candidate.treeId)
     ?? null
   const request = useMemo<LaunchSheetRequest>(() => ({
-    mode: 'new', target, checkout: true, chooseFolder: chooseFolder === '1',
+    mode: 'new', target, checkout: true, folder: chooseFolder === '1' ? '' : undefined,
   }), [target, chooseFolder])
   const form = useLaunchForm({
     open: true,
@@ -83,22 +80,19 @@ export function NewChatPane() {
     onSubmit: (_draft, text) => {
       const refused = form.onCreate(text)
       if (refused) throw new Error(refused)
+      completeOnboarding()
     },
     onTranscribeVoice: commands.transcribeVoice,
   })
-  useEffect(() => {
-    if (!focused) return
-    composer.inputRef.current?.focus()
-    const frame = requestAnimationFrame(() => composer.inputRef.current?.focus())
-    return () => cancelAnimationFrame(frame)
-  }, [composer.inputRef, focused])
-
   const providers = form.launchTargets
     .filter((option) => option.kind === 'agent' && !option.customAgent)
     .map((option) => ({ id: option.agent, label: option.label, models: modelOptionsForAgent(form.catalog, option.agent) }))
   const machines = form.machines
   const project = form.workspaces.find((item) => item.id === form.workspaceId)
   const machine = machines.find((item) => item.id === form.selectedMachineId)
+  // a chosen folder runs on this machine, so the browser lists its folders
+  const selfMachineId = machines.find((item) => item.isSelf)?.id
+  const home = useMachineHome(selfMachineId)
   const launchBlocked = form.machineNotice?.status === 'deny'
   const error = composer.error || form.error || form.profilesError || (form.createTree ? form.checkout.basesError : undefined)
   const { checkout } = form
@@ -111,11 +105,6 @@ export function NewChatPane() {
       if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
       // an open menu, select or popover takes this Escape to close itself
       if (document.querySelector('[role="dialog"], [role="menu"]:popover-open, .tm-menu:popover-open, [data-testid$="-popover"]:popover-open, dialog[open]')) return
-      if (editingFolder) {
-        event.preventDefault()
-        setEditingFolder(false)
-        return
-      }
       const inComposer = typeof document !== 'undefined' && document.activeElement === composer.inputRef.current
       if (inComposer && composer.draft.trim()) return
       event.preventDefault()
@@ -124,23 +113,38 @@ export function NewChatPane() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [composer.draft, composer.inputRef, editingFolder, focused, router])
-  const showWelcome = welcome === '1' || (form.workspaces.length === 0 && rows.sessionRows.length === 0)
+  }, [composer.draft, composer.inputRef, focused, router])
+  const sessionsRead = useTeamMachineSessionsRead()
+  const startup = usePendingLocalDaemonStartup(connection.url)
+  const onboarding = useOnboarding({
+    live: connection.status === 'live',
+    loaded: sessionsRead === 'ready',
+    sessions: rows.sessionRows.length,
+    workspaces: form.workspaces.length,
+  })
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStepId>('agents')
+  const step = onboarding ? onboardingStep : 'start'
+  useEffect(() => {
+    if (!focused || step !== 'start') return
+    composer.inputRef.current?.focus()
+    const frame = requestAnimationFrame(() => composer.inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [composer.inputRef, focused, step])
   const recentFolders = localStatus?.recent_folders ?? []
   const projectItems = useMemo<WorkspaceMenuItem[]>(() => {
     const existingPaths = new Set(rows.worktreeRows.map((item) => item.path).filter(Boolean))
     const recentItems: WorkspaceMenuItem[] = recentFolders
       .filter((path) => !existingPaths.has(path))
-      .map((path) => ({ id: `folder:${path}`, title: folderBasename(path), subtitle: path, checked: checkout.folder === path }))
+      .map((path) => ({ id: `folder:${path}`, title: folderLabel(path), subtitle: displayFolderPath(path, home), checked: checkout.folder === path }))
     return [
       ...form.workspaces.map((item) => ({ ...item, checked: checkout.folder === undefined && item.id === form.workspaceId })),
       ...recentItems,
       { id: 'folder:add', title: 'Add a Folder…' },
       { id: 'folder:none', title: 'Start Without a Project', checked: checkout.folder === '~' },
     ]
-  }, [checkout.folder, form.workspaceId, form.workspaces, recentFolders, rows.worktreeRows])
+  }, [checkout.folder, form.workspaceId, form.workspaces, home, recentFolders, rows.worktreeRows])
   const projectLabel = checkout.folder !== undefined
-    ? (checkout.folder.trim() ? folderBasename(checkout.folder) : 'Choose folder')
+    ? (checkout.folder.trim() ? folderLabel(checkout.folder) : 'Choose folder')
     : (project?.title ?? 'Choose folder')
   const providerRefusal = useMemo(() => {
     const matching = form.catalog?.runners.runners.filter(
@@ -153,7 +157,6 @@ export function NewChatPane() {
   function handleProjectSelect(id: string) {
     if (id === 'folder:add') {
       setEditingFolder(true)
-      checkout.useFolder('')
       return
     }
     if (id === 'folder:none') {
@@ -183,33 +186,42 @@ export function NewChatPane() {
           </UI.Button>
         ) : null}
       </div>
-      <div {...stack} style={showWelcome ? { marginTop: 0 } : undefined}>
-        {showWelcome ? (
-          <WelcomeSection
-            selectedFolder={checkout.folder}
-            onSelectFolder={(path) => {
-              setEditingFolder(false)
-              checkout.useFolder(path)
-              composer.inputRef.current?.focus()
-            }}
-            onAddFolder={() => {
-              setEditingFolder(true)
-              checkout.useFolder('')
+      <div {...stack}>
+        {step === 'agents' && startup ? (
+          <DaemonStartupStep startup={startup} />
+        ) : step === 'agents' ? (
+          <AgentsStep
+            machine={selfMachine}
+            providers={localStatus?.providers ?? []}
+            onContinue={() => setOnboardingStep('folder')}
+          />
+        ) : step === 'folder' ? (
+          <FolderStep
+            folder={checkout.folder ?? HOME_FOLDER}
+            home={home}
+            recentFolders={recentFolders}
+            onSelect={(path) => checkout.useFolder(path)}
+            onChoose={() => setEditingFolder(true)}
+            onContinue={() => {
+              if (checkout.folder === undefined) checkout.useFolder(HOME_FOLDER)
+              // the first chat runs on a provider that is signed in, not the last one picked
+              const ready = readyProviderIds(localStatus?.providers ?? [])
+              const launchable = ready.find((id) => providers.some((provider) => provider.id === id))
+              if (launchable && !ready.includes(form.agent)) form.onAgentChange(launchable)
+              setOnboardingStep('phone')
             }}
           />
-        ) : null}
+        ) : step === 'phone' ? (
+          <PhoneStep onContinue={() => setOnboardingStep('start')} />
+        ) : (
+        <>
+        {onboarding ? <span {...startTitle}>{ONBOARDING_COPY.start.title}</span> : null}
         <ComposerSurface>
           <ComposerFrame
             composer={{ ...composer, placeholder: connection.status === 'live' ? '' : composer.placeholder }}
             minLines={3}
             error={error}
             send={launchBlocked ? { ...composer.send, available: false, enabled: false } : composer.send}
-            fields={checkout.folder !== undefined && checkout.folder !== '~' && (editingFolder || !checkout.folder.trim()) ? (
-              <div {...checkoutFields}>
-                <input {...checkoutInput} aria-label="Folder path" placeholder="/path/to/folder"
-                  value={checkout.folder} onChange={(event) => checkout.onFolderChange(event.currentTarget.value)} />
-              </div>
-            ) : null}
             leading={
               <>
                 <ChoiceChip
@@ -228,7 +240,7 @@ export function NewChatPane() {
                     items={checkoutChoices(form).map((item) => ({ ...item, checked: item.id === checkoutChoice }))}
                     onSelect={(id) => {
                       setEditingFolder(id === 'folder')
-                      chooseCheckout(form, id)
+                      if (id !== 'folder') chooseCheckout(form, id)
                     }}
                   />
                 ) : null}
@@ -283,13 +295,28 @@ export function NewChatPane() {
             ) : null}
           />
         </ComposerSurface>
+        </>
+        )}
       </div>
+      {editingFolder && selfMachineId ? (
+        <FolderBrowser
+          machineId={selfMachineId}
+          initialPath={checkout.folder?.trim() || checkout.defaultTree?.path}
+          onChoose={(path) => {
+            setEditingFolder(false)
+            checkout.useFolder(path)
+            composer.inputRef.current?.focus()
+          }}
+          onCancel={() => setEditingFolder(false)}
+        />
+      ) : null}
       </div>
     </WorkspaceContent>
   )
 }
 
 const providerHint = style(textSize[2], { color: 'var(--orange10)' })
+const startTitle = style(textSize[6], { fontWeight: '600', color: 'var(--color12)', paddingInline: NEW_CHAT_INSET })
 
 function ChoiceChip({ icon, label, title, items, onSelect, showSingle }: {
   icon?: ReactNode

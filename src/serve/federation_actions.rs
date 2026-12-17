@@ -192,80 +192,10 @@ pub(super) async fn dispatch_fed_server_frame(
             FrameAction::Continue
         }
         FedServerMsg::Spawn { request_id, spec } => {
-            // the attempt is pre-recorded under the caller's launch token before anything that can
-            // outlive this frame, as the local `/api/spawn` path does: a `SpawnLookup` during
-            // resolution must see "preparing", never "absent", and a frame arriving after the
-            // caller abandoned the attempt must not launch a second session.
             let out = control_tx.clone();
             let launch_state = state.clone();
             tokio::spawn(async move {
-                let gate = match hold_launch_gate(&launch_state) {
-                    Ok(gate) => gate,
-                    Err(error) => {
-                        send_request_ack(&out, request_id, Err(error)).await;
-                        return;
-                    }
-                };
-                let launch_token = spec.launch_token.clone();
-                if let Some(token) = launch_token.as_deref()
-                    && let Err(error) = crate::launch_attempt::bind_payload(
-                        token,
-                        &(&spec.cwd, &spec.command, &spec.env, &spec.permissions),
-                        spec.stdin_b64.as_deref(),
-                    )
-                {
-                    send_request_ack(&out, request_id, Err(error)).await;
-                    return;
-                }
-                let attempt = match launch_token.as_deref() {
-                    Some(token) => match crate::launch_attempt::begin_for_session(
-                        token,
-                        spec.adopt_session_id.as_deref(),
-                    ) {
-                        Ok(attempt) => Some(attempt),
-                        Err(error) => {
-                            if let Some(ack) = duplicate_spawn_receipt(token).await {
-                                send_request_ack(&out, request_id, Ok(ack)).await;
-                            } else {
-                                send_request_ack(
-                                    &out,
-                                    request_id,
-                                    Err(anyhow::anyhow!(used_launch_token_message(token, &error))),
-                                )
-                                .await;
-                            }
-                            return;
-                        }
-                    },
-                    None => None,
-                };
-                let result = start_local_spawn(&launch_state, *spec, attempt, Some(gate)).await;
-                // an unsettled launch is no rejection: answer pending so the coordinator reconciles
-                // by token instead of retrying elsewhere.
-                let result = match result {
-                    Err(error)
-                        if error.is::<crate::commands::spawn::SessionPreparationPending>() =>
-                    {
-                        Ok(RequestAck {
-                            session_id: None,
-                            payload: Some(
-                                serde_json::json!({ "pending": true, "preparing": true }),
-                            ),
-                        })
-                    }
-                    Err(error) if error.is::<launch_executor::Unconfirmed>() => Ok(RequestAck {
-                        session_id: None,
-                        payload: Some(serde_json::json!({ "pending": true })),
-                    }),
-                    other => other.map(|session_id| RequestAck {
-                        session_id: Some(session_id),
-                        payload: None,
-                    }),
-                };
-                let result = result.and_then(|ack| match launch_token.as_deref() {
-                    Some(token) => execution_lookup_ack(token, ack),
-                    None => Ok(ack),
-                });
+                let result = run_peer_spawn(&launch_state, *spec).await;
                 send_request_ack(&out, request_id, result).await;
             });
             FrameAction::Continue
@@ -1465,6 +1395,52 @@ async fn send_context_propose_ack(
     }
 }
 
+// reserve before quiet admission so a lookup during the wait sees a pending launch.
+pub(super) async fn run_peer_spawn(
+    state: &AppState,
+    spec: federation::SpawnSpec,
+) -> Result<RequestAck> {
+    let gate = hold_launch_gate(state)?;
+    let launch_token = spec.launch_token.clone();
+    let attempt = if let Some(token) = launch_token.as_deref() {
+        crate::launch_attempt::bind_payload(
+            token,
+            &(&spec.cwd, &spec.command, &spec.env, &spec.permissions),
+            spec.stdin_b64.as_deref(),
+        )?;
+        match crate::launch_attempt::begin_for_session(token, spec.adopt_session_id.as_deref()) {
+            Ok(attempt) => Some(attempt),
+            Err(error) => {
+                return duplicate_spawn_receipt(token)
+                    .await
+                    .ok_or_else(|| anyhow::anyhow!(used_launch_token_message(token, &error)));
+            }
+        }
+    } else {
+        None
+    };
+    let ack = match start_local_spawn(state, spec, attempt, Some(gate)).await {
+        Err(error) if error.is::<crate::commands::spawn::SessionPreparationPending>() => {
+            RequestAck {
+                session_id: None,
+                payload: Some(serde_json::json!({ "pending": true, "preparing": true })),
+            }
+        }
+        Err(error) if error.is::<launch_executor::Unconfirmed>() => RequestAck {
+            session_id: None,
+            payload: Some(serde_json::json!({ "pending": true })),
+        },
+        other => RequestAck {
+            session_id: Some(other?),
+            payload: None,
+        },
+    };
+    match launch_token.as_deref() {
+        Some(token) => execution_lookup_ack(token, ack),
+        None => Ok(ack),
+    }
+}
+
 /// the session announces itself via `SessionStart` so it mirrors up like a locally-started one. the
 /// independent executor owns preparation and delivery across daemon restarts; a peer's ack waits
 /// for the actual launch outcome.
@@ -2485,7 +2461,7 @@ pub(super) fn apply_local_machine_action(
         }
         federation::MachineAction::RestartDaemon => {
             crate::commands::daemon::validate_restartable()?;
-            let helper_pid = spawn_delayed_daemon_restart()?;
+            let helper_pid = spawn_delayed_daemon_restart(None)?;
             Ok(MachineActionOutcome {
                 payload: serde_json::json!({
                     "restart_scheduled": true,
@@ -3058,7 +3034,7 @@ pub(super) fn machine_config_catalog_id(machine_id: &str, project_id: Option<&st
     format!("{machine_id}:{}", project_id.unwrap_or("global"))
 }
 
-fn spawn_delayed_daemon_restart() -> Result<u32> {
+pub(super) fn spawn_delayed_daemon_restart(bind: Option<std::net::IpAddr>) -> Result<u32> {
     let exe = crate::tcc::cli_executable().context("resolve current Team Machine binary")?;
     let mut command = Command::new(exe);
     command
@@ -3066,6 +3042,9 @@ fn spawn_delayed_daemon_restart() -> Result<u32> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(bind) = bind {
+        command.arg("--bind").arg(bind.to_string());
+    }
     // launchd terminates descendants in the daemon's process group; this helper must survive long
     // enough to ask launchd for the replacement daemon.
     unsafe {

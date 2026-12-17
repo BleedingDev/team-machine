@@ -1,6 +1,7 @@
 import { X as XIcon } from '~/interface/icons/lucide'
 import { style, useSafeAreaInsets } from 'one'
 import * as UI from 'one/ui'
+import type { ReactNode } from 'react'
 import { Sheet } from '~/interface/Sheet'
 import { column, fill, row, singleLine, smallButton, textSize } from '~/interface/layout'
 import type { DialogAction, DialogProps } from '~/interface/tm/dialogTypes'
@@ -65,6 +66,15 @@ export function Dialog({ open, onOpenChange, title, subtitle, icon, children, pr
       </div>
     </Sheet>
   )
+}
+
+// a dialog surface that draws its own content (Dialog.tsx) is the plain sheet on a phone
+export function DialogSurface({ open, onOpenChange, children }: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  children: ReactNode
+}) {
+  return <Sheet open={open} onOpenChange={onOpenChange}>{children}</Sheet>
 }
 
 function SheetButton({ action, primary }: { action: DialogAction; primary?: boolean }) {

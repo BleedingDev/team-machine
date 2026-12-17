@@ -10,6 +10,7 @@ import {
   deleteNativeUiStateRowsSync,
   readNativeUiStateSnapshotSync,
 } from '~/features/tm/localPersistence'
+import { cancelScrollUpdate, deferWhileScrolling } from '~/features/tm/zero/scrollUpdates'
 import { flushOnExit } from './persistLifecycle'
 
 // one piece of UI state: read it anywhere, set it from anywhere, and `use` it in
@@ -43,14 +44,18 @@ function notifyKey(key: string) {
   keyListenersMap.get(key)?.forEach((listener) => listener())
 }
 
-function queueWrite(key: string) {
-  dirtyKeys.add(key)
-  if (writing || writeTimer !== undefined) return
+function scheduleWrite() {
+  if (writing || writeTimer !== undefined || deferWhileScrolling(scheduleWrite)) return
   writeTimer = setTimeout(() => {
     writeTimer = undefined
-    if (writing || dirtyKeys.size === 0) return
-    void flushUiState().catch(() => {})
+    if (!deferWhileScrolling(scheduleWrite)) void flushUiState().catch(() => {})
   }, WRITE_DEBOUNCE_MS)
+}
+
+function cancelScheduledWrite() {
+  cancelScrollUpdate(scheduleWrite)
+  clearTimeout(writeTimer)
+  writeTimer = undefined
 }
 
 async function runFlush() {
@@ -86,10 +91,7 @@ async function runFlush() {
 }
 
 export function flushUiState(): Promise<void> {
-  if (writeTimer !== undefined) {
-    clearTimeout(writeTimer)
-    writeTimer = undefined
-  }
+  cancelScheduledWrite()
   if (writing) return writing
   if (dirtyKeys.size === 0) return Promise.resolve()
   writing = runFlush()
@@ -97,10 +99,7 @@ export function flushUiState(): Promise<void> {
 }
 
 export async function deleteUiStateFile(): Promise<void> {
-  if (writeTimer !== undefined) {
-    clearTimeout(writeTimer)
-    writeTimer = undefined
-  }
+  cancelScheduledWrite()
   dirtyKeys.clear()
   if (writing) {
     await writing.catch(() => {})
@@ -179,10 +178,9 @@ export function uiState<Value>(
       if (!Object.is(next, prev)) {
         values.set(key, next)
         notifyKey(key)
-        queueWrite(key)
-      } else if (!hydrated) {
-        queueWrite(key)
-      }
+      } else if (hydrated) return
+      dirtyKeys.add(key)
+      scheduleWrite()
     },
     // call it from a named `useX` hook: the react compiler treats a bare
     // `state.use()` in a component as a plain value and memoizes it away.

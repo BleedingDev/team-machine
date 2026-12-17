@@ -218,7 +218,7 @@ pub fn entrypoint(build_identity: Option<&str>) {
 
     install_broken_pipe_handler();
     restore_blocking_output();
-    for (name, value) in serve::path_with_existing_direct_git().into_iter().flatten() {
+    for (name, value) in serve::path_with_direct_git(false).into_iter().flatten() {
         // safety: no other thread has started yet.
         unsafe { std::env::set_var(name, value) };
     }
@@ -307,6 +307,19 @@ pub(crate) fn is_broken_pipe(error: &anyhow::Error) -> bool {
                 .and_then(serde_json::Error::io_error_kind)
                 == Some(std::io::ErrorKind::BrokenPipe)
     })
+}
+
+fn cli_send_id(machine: &str, source: Option<&str>) -> String {
+    let prefix = if source.is_some_and(delivery::is_automated_mail_sender) {
+        events::INJECTION_MESSAGE_ID_PREFIX
+    } else {
+        "local:"
+    };
+    format!(
+        "{prefix}cli:{machine}:{}:{}",
+        session::now_ms(),
+        federation::random_hex(6),
+    )
 }
 
 fn send_to_children(request: &cli::SendRequest, subtree: bool) -> Result<i32> {
@@ -584,14 +597,9 @@ fn run() -> Result<i32> {
                     None => format!("cli@{}", local_machine.label),
                 });
             }
-            if request.client_message_id.is_none() {
-                request.client_message_id = Some(format!(
-                    "local:cli:{}:{}:{}",
-                    local_machine.id(),
-                    session::now_ms(),
-                    federation::random_hex(6),
-                ));
-            }
+            request.client_message_id.get_or_insert_with(|| {
+                cli_send_id(local_machine.id(), request.source_session.as_deref())
+            });
             if let Some(subtree) = request.children_recursive {
                 return send_to_children(&request, subtree);
             }
@@ -846,6 +854,9 @@ fn run() -> Result<i32> {
         cli::Invocation::Setup { yes } => commands::setup::run(yes),
         cli::Invocation::SetupShell(request) => commands::setup_shell::run(request),
         cli::Invocation::SetupGit(request) => commands::setup_git::run(request),
+        cli::Invocation::SetupWorkspace { path, remove } => {
+            commands::setup::workspace(path, remove).map(|()| 0)
+        }
         cli::Invocation::Machine(request) => commands::machine::run(request),
         cli::Invocation::Hooks(command) => hooks::run(command),
         cli::Invocation::ScheduledCommands(request) => commands::scheduled_commands::run(request),

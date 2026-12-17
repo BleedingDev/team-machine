@@ -3,7 +3,6 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useTeamMachineConnectionValue } from '~/features/tm/store'
 import { useFloatingPip } from './FloatingPip'
 import {
-  autoPipSeenWatermarkKey,
   enqueueAutoPipShares,
   freshAutoPipAsks,
   nextAutoPipShares,
@@ -46,8 +45,6 @@ export const ShareAutoPipBridge = memo(function ShareAutoPipBridge() {
   const composerEngagement = useSharedMobileComposerEngagement()
   const captured = useScreenCaptured()
   const seenRef = useRef<AutoPipSeenState>(null)
-  const persistEnabledRef = useRef(false)
-  const lastPersistedKeyRef = useRef('')
   const presentedAsksRef = useRef<string[]>([])
   const lastSuppressedKeyRef = useRef<string | null>(null)
   const [seenHydration, setSeenHydration] = useState<SeenHydration>('pending')
@@ -73,23 +70,12 @@ export const ShareAutoPipBridge = memo(function ShareAutoPipBridge() {
       if (result.status === 'loaded') {
         seenRef.current = result.seen
         presentedAsksRef.current = result.presentedAskIds
-        lastPersistedKeyRef.current = persistKey(result.seen, result.presentedAskIds)
       }
-      persistEnabledRef.current = true
       setSeenHydration('ready')
     })
     return () => {
       cancelled = true
     }
-  }, [])
-
-  const persistSeen = useCallback(() => {
-    const seen = seenRef.current
-    if (!persistEnabledRef.current || !seen) return
-    const key = persistKey(seen, presentedAsksRef.current)
-    if (key === lastPersistedKeyRef.current) return
-    lastPersistedKeyRef.current = key
-    void saveAutoPipSeen(seen, presentedAsksRef.current)
   }, [])
 
   // deal the queue behind the presented card in one update, with waiting
@@ -120,9 +106,9 @@ export const ShareAutoPipBridge = memo(function ShareAutoPipBridge() {
     const askIds = queued.flatMap(({ askId }) => askId ? [askId] : [])
     if (askIds.length > 0) {
       presentedAsksRef.current = rememberPresentedAsks(presentedAsksRef.current, askIds)
-      persistSeen()
+      if (seenRef.current) void saveAutoPipSeen(seenRef.current, presentedAsksRef.current)
     }
-  }, [engagementRef, pipRef, persistSeen])
+  }, [engagementRef, pipRef])
 
   const drainAutoShares = useCallback(
     (delayMs: number) => {
@@ -173,8 +159,11 @@ export const ShareAutoPipBridge = memo(function ShareAutoPipBridge() {
     })
     pendingRef.current = enqueueAutoPipShares(pendingRef.current, incoming)
     const commitSeen = () => {
+      const previous = seenRef.current
       seenRef.current = next.seen
-      persistSeen()
+      if (next.seen && next.seen.newestCreatedAtMsBySession !== previous?.newestCreatedAtMsBySession) {
+        void saveAutoPipSeen(next.seen, presentedAsksRef.current)
+      }
     }
     if (pendingRef.current.length === 0) {
       // nothing to open. The seen watermark still advances for older rows that
@@ -214,14 +203,8 @@ export const ShareAutoPipBridge = memo(function ShareAutoPipBridge() {
     drainAutoShares,
     entries,
     loaded,
-    persistSeen,
-    pip,
     seenHydration,
   ])
 
   return null
 })
-
-function persistKey(seen: AutoPipSeenState, presentedAskIds: readonly string[]): string {
-  return `${autoPipSeenWatermarkKey(seen)}|${presentedAskIds.join(',')}`
-}

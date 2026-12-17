@@ -1,3 +1,4 @@
+import '~/features/tm/launchGuard'
 import { One } from 'one'
 import * as UI from 'one/ui'
 import { useEffect } from 'react'

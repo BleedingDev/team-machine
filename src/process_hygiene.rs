@@ -62,9 +62,7 @@ pub struct ProcRow {
     /// kernel start time, read for our own uid only: the identity every
     /// signal revalidates.
     pub start_ms: Option<u64>,
-    /// `ps lstart` as naive seconds: a stable identity for other users'
-    /// processes, whose kernel info an unprivileged daemon cannot read. only
-    /// ever compared with itself, never used to signal.
+    /// UTC `ps lstart` in epoch milliseconds for CPU sampling only, never for signals.
     pub started: Option<u64>,
     /// the process macOS holds responsible (an XPC service's host app).
     pub responsible: Option<u32>,
@@ -119,8 +117,7 @@ pub struct PsRow {
     pub comm: String,
 }
 
-/// `Sat Sep 26 12:37:20 2026` as seconds, ignoring the timezone: stable
-/// for one process across ticks, which is all it is used for.
+/// use the same clock as CPU interval boundaries when kernel start times are unavailable.
 pub fn parse_lstart(fields: &[&str]) -> Option<u64> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -128,14 +125,16 @@ pub fn parse_lstart(fields: &[&str]) -> Option<u64> {
     let [_, month, day, clock, year] = fields else {
         return None;
     };
-    let month = MONTHS.iter().position(|name| name == month)? as u64;
-    let day: u64 = day.parse().ok()?;
-    let year: u64 = year.parse().ok()?;
-    let mut seconds = 0u64;
-    for part in clock.split(':') {
-        seconds = seconds * 60 + part.parse::<u64>().ok()?;
-    }
-    Some((((year * 12 + month) * 31 + day) * 86_400) + seconds)
+    let month = MONTHS.iter().position(|name| name == month)? as u32 + 1;
+    let date = chrono::NaiveDate::from_ymd_opt(year.parse().ok()?, month, day.parse().ok()?)?;
+    let (hour, rest) = clock.split_once(':')?;
+    let (minute, second) = rest.split_once(':')?;
+    let start = date.and_hms_opt(
+        hour.parse().ok()?,
+        minute.parse().ok()?,
+        second.parse().ok()?,
+    )?;
+    start.and_utc().timestamp_millis().try_into().ok()
 }
 
 /// `pid ppid uid time lstart comm` rows; lstart is five words, comm may
@@ -180,13 +179,27 @@ pub(crate) fn responsible_pid(_pid: u32) -> Option<u32> {
 }
 
 pub(crate) fn scan_ps() -> anyhow::Result<Vec<PsRow>> {
-    let output = std::process::Command::new("/bin/ps")
+    use std::io::{Read, Seek};
+    use std::process::{Command, Stdio};
+
+    // quiet admission holds the gate here. a concurrent spawn can inherit a pipe writer
+    // on macOS and keep output() waiting for EOF long after ps exits.
+    let mut capture = tempfile::tempfile()?;
+    let status = Command::new("/bin/ps")
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0")
         .args(["-Ao", "pid=,ppid=,pgid=,uid=,stat=,time=,lstart=,comm="])
-        .output()?;
-    if !output.status.success() {
-        anyhow::bail!("ps exited {}", output.status);
+        .stdin(Stdio::null())
+        .stdout(capture.try_clone()?)
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() {
+        anyhow::bail!("ps exited {status}");
     }
-    Ok(parse_ps(&String::from_utf8_lossy(&output.stdout)))
+    capture.rewind()?;
+    let mut bytes = Vec::new();
+    capture.read_to_end(&mut bytes)?;
+    Ok(parse_ps(&String::from_utf8_lossy(&bytes)))
 }
 
 pub fn scan() -> anyhow::Result<Vec<ProcRow>> {
@@ -378,9 +391,11 @@ pub struct ReapTarget {
     pub reason: ReapReason,
 }
 
+const TREE_DEPTH: usize = 64;
+
 fn in_session_tree(pid: u32, parents: &HashMap<u32, u32>, tree: &SessionTree) -> bool {
     let mut current = pid;
-    for _ in 0..64 {
+    for _ in 0..TREE_DEPTH {
         if current <= 1 {
             return false;
         }
@@ -588,11 +603,7 @@ impl CpuTracker {
             let delta = match self.samples.get(&key) {
                 Some(previous) => row.cpu_cs.saturating_sub(*previous),
                 // born since the last tick: everything it used is new.
-                None if previous_tick
-                    .is_some_and(|tick| row.start_ms.is_some_and(|start| start >= tick)) =>
-                {
-                    row.cpu_cs
-                }
+                None if previous_tick.is_some_and(|tick| key.1 >= tick) => row.cpu_cs,
                 None => 0,
             };
             samples.insert(key, row.cpu_cs);
@@ -923,32 +934,38 @@ pub(crate) fn sample_descendant_cpu(
         .collect())
 }
 
-/// A window's job for [`descendants_worked_between`]: the holder's
-/// descendants and every member of the command's process group, which a job
-/// that reparented itself still belongs to.
-pub(crate) fn window_job_cpu(
+/// index the census once. a reparented job still counts through its process group.
+pub(crate) fn window_cpu_sampler(
     rows: &[PsRow],
-    holder_pid: u32,
-    pgid: Option<u32>,
-) -> HashMap<(u32, u64), u64> {
-    let parents: HashMap<u32, u32> = rows.iter().map(|row| (row.pid, row.ppid)).collect();
+) -> impl Fn(u32, Option<u32>) -> HashMap<(u32, u64), u64> + '_ {
+    let mut children = HashMap::<u32, Vec<u32>>::new();
+    for row in rows {
+        children.entry(row.ppid).or_default().push(row.pid);
+    }
     let own_uid = unsafe { libc::getuid() };
-    let tree = SessionTree {
-        wrapper: None,
-        leader: holder_pid,
-    };
-    rows.iter()
-        .filter(|row| {
-            pgid.is_some_and(|group| row.pgid == group) || in_session_tree(row.pid, &parents, &tree)
-        })
-        .filter_map(|row| {
-            let start = (row.uid == own_uid)
-                .then(|| crate::session_resources::process_start_ms(row.pid))
-                .flatten()
-                .or(row.started)?;
-            Some(((row.pid, start), row.cpu_cs))
-        })
-        .collect()
+    move |holder_pid, pgid| {
+        let mut members = HashSet::new();
+        let mut stack = vec![(holder_pid, 1)];
+        while let Some((pid, depth)) = stack.pop() {
+            if pid > 1
+                && members.insert(pid)
+                && depth < TREE_DEPTH
+                && let Some(next) = children.get(&pid)
+            {
+                stack.extend(next.iter().map(|&child| (child, depth + 1)));
+            }
+        }
+        rows.iter()
+            .filter(|row| Some(row.pgid) == pgid || members.contains(&row.pid))
+            .filter_map(|row| {
+                let start = (row.uid == own_uid)
+                    .then(|| crate::session_resources::process_start_ms(row.pid))
+                    .flatten()
+                    .or(row.started)?;
+                Some(((row.pid, start), row.cpu_cs))
+            })
+            .collect()
+    }
 }
 
 /// CPU used by descendants across the wrapper's idle window. A process born
@@ -2098,10 +2115,7 @@ mod tests {
             );
             assert_eq!(rows[0].cpu_cs, 10);
             assert_eq!(parse_lstart(&["Sat", "Sep", "26", "12", "x"]), None);
-            assert!(
-                parse_lstart(&["Sat", "Sep", "26", "12:37:21", "2026"]) > rows[0].started,
-                "a later start must read later"
-            );
+            assert_eq!(rows[0].started, Some(1_790_426_240_000));
         }
     }
 

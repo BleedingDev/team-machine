@@ -15,13 +15,8 @@ import {
   shellJobLabel,
   shellOutputPreview,
 } from './overviewGridNativeModel'
-import {
-  CHILD_ROW_HEIGHT,
-  GROUP_SEPARATOR_HEIGHT,
-  NESTED_ROW_HEIGHT,
-  ROW_HEIGHT,
-  ROW_WITH_TASK_HEIGHT,
-} from './overviewGridNativeConstants'
+import { GROUP_SEPARATOR_HEIGHT } from './overviewGridNativeConstants'
+import { overviewRowSizes } from './overviewRowMetrics'
 
 function card(id: string, parentId?: string): OverviewCard {
   return {
@@ -289,26 +284,21 @@ if (
   const withTask = card('with-task')
   withTask.tasks = [{ id: 't-1', title: 'Add empty-composer swipe back', status: 'in_progress' } as never]
   const sized = groupedOverviewItems([plain, withTask])
+  const sizes = overviewRowSizes('dense')
   const sizeOf = (id: string) =>
     overviewListItemSize(sized.find(
       (i) => (i.type === 'card' || i.type === 'child') && i.card.sessionId === id
-    )!)
-  if (sizeOf('plain') !== ROW_HEIGHT) {
-    throw new Error(`plain row must size to ROW_HEIGHT, got ${sizeOf('plain')}`)
-  }
-  if (sizeOf('with-task') !== ROW_WITH_TASK_HEIGHT) {
-    throw new Error(`task row must size to ROW_WITH_TASK_HEIGHT, got ${sizeOf('with-task')}`)
-  }
-  if (ROW_WITH_TASK_HEIGHT !== ROW_HEIGHT) {
-    throw new Error('task and plain rows share the same unified row height')
+    )!, sizes)
+  if (sizeOf('plain') !== sizes.card || sizeOf('with-task') !== sizes.card) {
+    throw new Error(`task and plain rows share one row height, got ${sizeOf('plain')} and ${sizeOf('with-task')}`)
   }
   const groupItem = sized.find((item) => item.type === 'group')!
-  if (overviewListItemSize(groupItem) !== GROUP_SEPARATOR_HEIGHT) {
+  if (overviewListItemSize(groupItem, sizes) !== GROUP_SEPARATOR_HEIGHT) {
     throw new Error('group separator keeps its own height')
   }
   const childItems = groupedOverviewItems([card('p'), card('c', 'p')])
   const childItem = childItems.find((item) => item.type === 'child')!
-  if (overviewListItemSize(childItem) !== NESTED_ROW_HEIGHT) {
+  if (overviewListItemSize(childItem, sizes) !== sizes.nested) {
     throw new Error('nested child row keeps its one-line height')
   }
 }

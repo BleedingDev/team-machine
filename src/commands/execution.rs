@@ -222,12 +222,6 @@ fn window_contention(
                     summary.heavy_waiting
                 ));
             }
-            if summary
-                .heavy_slots
-                .is_some_and(|slots| summary.heavy_held >= slots)
-            {
-                parts.push(format!("all {} heavy slots held", summary.heavy_held));
-            }
         }
         crate::windows::WindowKind::Heavy => {}
     }
@@ -460,6 +454,10 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
     if request.cores.is_some() && exec_window.is_none() {
         bail!("--cores needs an admitted window; declare window=heavy or window=narrow");
     }
+    let memory_mib = request.params.get("memory_mib");
+    if memory_mib.is_some() && exec_window != Some(WindowKind::Heavy) {
+        bail!("peer execution parameter memory_mib requires a heavy or narrow window");
+    }
     let mut exec_command = vec!["/bin/sh".to_string(), "-c".to_string(), script];
     // piped caller input is captured now and rides the spawn as `stdin_b64`; a terminal caller keeps the interactive pty.
     let terminal_caller = std::io::stdin().is_terminal();
@@ -548,6 +546,9 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
         if let Some(profile) = exec_profile {
             admitted.extend(["--param".into(), format!("profile={profile}")]);
         }
+        if let Some(memory_mib) = memory_mib {
+            admitted.extend(["--param".into(), format!("memory_mib={memory_mib}")]);
+        }
         if (window == WindowKind::Quiet || wait)
             && let Some(admission_timeout) =
                 peer_window_admission_timeout(window, timeout, max_ms, request.timeout.as_deref())
@@ -586,10 +587,19 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
         ]);
     }
 
+    // a bounded heavy command gets its own runtime after admission.
+    let peer_timeout = match (exec_window, timeout, max_ms) {
+        (Some(WindowKind::Heavy), Some(admission), Some(max_ms))
+            if request.local_command_timeout.is_none() =>
+        {
+            Some(admission + std::time::Duration::from_millis(max_ms))
+        }
+        _ => timeout,
+    };
     // the peer enforces the deadline too, since a caller killed first left a hung command for days: the alarm survives exec and ends the shell's process group; the grace keeps a late acknowledgement's output readable.
     if let Some(script) = exec_command.get_mut(2) {
-        let deadline =
-            timeout.unwrap_or(crate::commands::spawn::DEFAULT_EXEC_TIMEOUT) + PEER_DEADLINE_GRACE;
+        let deadline = peer_timeout.unwrap_or(crate::commands::spawn::DEFAULT_EXEC_TIMEOUT)
+            + PEER_DEADLINE_GRACE;
         *script = crate::commands::spawn::shell_words(&[
             "exec".to_string(),
             "perl".to_string(),
@@ -657,7 +667,7 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
         idle: false,
         tier_via_named_agent: false,
         wait: true,
-        wait_timeout: timeout.map(|limit| limit.saturating_sub(started.elapsed())),
+        wait_timeout: peer_timeout.map(|limit| limit.saturating_sub(started.elapsed())),
         launch_account: None,
         privilege_origin: None,
         launch_token: None,
@@ -877,13 +887,19 @@ pub fn run(request: ExecRequest) -> Result<i32> {
     // a job kind is a dispatched job even when it pins a machine: the dispatcher decides what the pin means.
     let automatic = request.kind.is_some() || request.machine.is_none() || request.local;
     if !automatic {
-        if request
-            .params
-            .keys()
-            .any(|key| !["wait", "window", "max_ms", "profile", "prepare"].contains(&key.as_str()))
-        {
+        if request.params.keys().any(|key| {
+            ![
+                "wait",
+                "window",
+                "max_ms",
+                "profile",
+                "prepare",
+                "memory_mib",
+            ]
+            .contains(&key.as_str())
+        }) {
             bail!(
-                "only wait, window, max_ms, profile and prepare are accepted for a direct peer job; use --kind for project parameters"
+                "only wait, window, max_ms, profile, prepare and memory_mib are accepted for a direct peer job; use --kind for project parameters"
             );
         }
         let machine = request.machine.clone().expect("peer route has a machine");

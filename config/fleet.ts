@@ -67,18 +67,18 @@ export default defineFleet({
   },
 
   permissions: {
-    admin: { description: 'Operate sessions and the apps on this computer', grants: [...grants('network', ['fleet.observe', 'inbox.read', 'workspace.read', 'task.read', 'session.content.read']), ...grants('machine', ['account.read', 'automation.write', 'inbox.write', 'task.write', 'session.summary.read', 'session.send', 'session.control', 'session.interrupt', 'session.spawn', 'session.stop'])] },
+    admin: { description: 'Operate sessions and the apps on this computer', grants: [...grants('network', ['fleet.observe', 'inbox.read', 'workspace.read', 'task.read', 'session.content.read']), ...grants('machine', ['account.read', 'automation.write', 'machine.remote_access', 'inbox.write', 'task.write', 'session.summary.read', 'session.send', 'session.control', 'session.interrupt', 'session.spawn', 'session.stop'])] },
     manager: { description: 'Lead a lane, staff worker sessions, and manage tasks', delegable_to_repository: true, grants: grants('network', [...operator, 'workspace.write']) },
     worker: { description: 'Run an agent without operator permissions', grants: [] },
   },
 
-  // each size lists models in preference order; a member may pin an effort (sol-high)
+  // each size lists models in preference order; a member may pin an effort (astra-high)
   sizes: {
     xs: ['claude-haiku-low', 'codex-luna-low', 'agy-hydrogen-low'],
     sm: ['claude-haiku-medium', 'codex-luna-medium', 'agy-hydrogen-medium'],
-    md: ['claude-sonnet-high', 'codex-terra-high', 'agy-hydrogen-high'],
-    lg: ['claude-opus-high', 'codex-sol-high', 'agy-neon-high'],
-    xl: ['claude-fable-xhigh', 'codex-astra-xhigh', 'agy-neon-xhigh'],
+    md: ['claude-sonnet-high', 'codex-astra-medium', 'agy-hydrogen-high'],
+    lg: ['claude-opus-high', 'codex-astra-high', 'agy-neon-high'],
+    xl: ['claude-fable-xhigh'],
   },
 
   settings: {

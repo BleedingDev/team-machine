@@ -1,12 +1,34 @@
 //! timing admission samples the host without requiring a daemon placement cache.
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn isolated_tm(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tm"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("TM_") || key == "LINUX_BUILD_SCOPE" {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("HOME", home)
+        .env("TM_HOME", home.join("state"))
+        .current_dir(home)
+        .stdin(Stdio::null());
+    command
+}
 
 #[test]
-fn quiet_waits_for_foreign_cpu_without_a_placement_cache() {
+fn quiet_waits_for_foreign_cpu_and_releases_contended_admission() {
     let home = tempfile::tempdir().unwrap();
     let state = home.path().join("state");
-    fs::create_dir(&state).unwrap();
+    fs::create_dir_all(state.join("config")).unwrap();
+    fs::write(
+        state.join("settings.json"),
+        r#"{"machines":{"defaults":{"quiet_patience_secs":1}}}"#,
+    )
+    .unwrap();
     let sentinel = home.path().join("must-not-start");
     // this sibling has no grant in the disposable state. even --min-idle 0
     // must not turn an empty registry into evidence that its host is quiet.
@@ -17,17 +39,7 @@ fn quiet_waits_for_foreign_cpu_without_a_placement_cache() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tm"));
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("TM_") || key == "LINUX_BUILD_SCOPE" {
-            command.env_remove(key);
-        }
-    }
-    let output = command
-        .env("HOME", home.path())
-        .env("TM_HOME", &state)
-        .current_dir(home.path())
-        .stdin(Stdio::null())
+    let quiet = isolated_tm(home.path())
         .args([
             "run",
             "--window",
@@ -35,29 +47,76 @@ fn quiet_waits_for_foreign_cpu_without_a_placement_cache() {
             "--param",
             "min_idle=0",
             "--wait-timeout",
-            "4s",
+            "8s",
             "--max",
             "2s",
             "--",
             "/usr/bin/touch",
         ])
         .arg(&sentinel)
-        .output();
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let registry = state.join("windows/state.json");
+    let until = Instant::now() + Duration::from_secs(5);
+    let queued = loop {
+        if fs::read(&registry)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|windows| windows["pending"][0]["kind"] == "quiet")
+        {
+            break true;
+        }
+        if Instant::now() >= until {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // the first build can take the noise-yield turn. the second waits behind quiet.
+    let builds: Vec<_> = (0..2)
+        .map(|_| {
+            isolated_tm(home.path())
+                .args([
+                    "run",
+                    "--window",
+                    "heavy",
+                    "--here",
+                    "--cores",
+                    "1",
+                    "--wait-timeout",
+                    "8s",
+                    "--",
+                    "/usr/bin/true",
+                ])
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let output = quiet.wait_with_output();
     let _ = foreign.kill();
     foreign.wait().unwrap();
+    for build in builds {
+        let result = build.wait_with_output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
     let output = output.unwrap();
+    assert!(queued, "{output:?}");
     assert_eq!(output.status.code(), Some(75), "{output:?}");
     assert!(
         !sentinel.exists(),
         "foreign work must drain before command start"
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("outside-tree processes using over"),
-        "the host sample must name its blocker: {output:?}"
+        String::from_utf8_lossy(&output.stderr).contains("outside-tree"),
+        "quiet admission requires an outside-tree sample: {output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Removed a pending quiet request"),
+        "a quiet request blocked by noise must give later builds their turn: {output:?}"
     );
     assert!(!state.join("placement_cache.json").exists());
-    let windows: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.join("windows/state.json")).unwrap()).unwrap();
+    let windows: serde_json::Value = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
     assert_eq!(windows["grants"], serde_json::json!([]));
     assert_eq!(windows["pending"], serde_json::json!([]));
 }
@@ -115,18 +174,9 @@ echo "v25.9.0"
     assert_eq!(String::from_utf8_lossy(&neg.stdout).trim(), "v25.9.0");
 
     // 2. an admitted heavy child uses the same pinned-tool environment as quiet.
-    let mut cmd_child = Command::new(env!("CARGO_BIN_EXE_tm"));
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("TM_") || key == "LINUX_BUILD_SCOPE" {
-            cmd_child.env_remove(key);
-        }
-    }
-    let child_out = cmd_child
-        .env("HOME", home.path())
-        .env("TM_HOME", &state)
+    let child_out = isolated_tm(home.path())
         .env("PATH", &base_path)
         .current_dir(&project)
-        .stdin(Stdio::null())
         .args([
             "run",
             "--window",
@@ -153,18 +203,9 @@ echo "v25.9.0"
     );
 
     // 3. a real live ancestor grant authorizes the inherited exec path.
-    let mut cmd_exec = Command::new(env!("CARGO_BIN_EXE_tm"));
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("TM_") || key == "LINUX_BUILD_SCOPE" {
-            cmd_exec.env_remove(key);
-        }
-    }
-    let exec_out = cmd_exec
-        .env("HOME", home.path())
-        .env("TM_HOME", &state)
+    let exec_out = isolated_tm(home.path())
         .env("PATH", &base_path)
         .current_dir(&project)
-        .stdin(Stdio::null())
         .args([
             "run",
             "--window",

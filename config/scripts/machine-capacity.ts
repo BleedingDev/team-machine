@@ -18,15 +18,10 @@ export default defineScript({
       remote_shell: { type: 'string', enum: ['true', 'false'] },
     },
   },
-  async run(ctx, { args }) {
+  hostCalls: ['shell'],
+  async run(_ctx, { args, sh }) {
     const scope = args.remote_shell === 'true' ? 'remote' : 'local'
-    const child = Bun.spawn(['tm', 'machine', 'list', '--launch-state', scope, '--json'], {
-      cwd: ctx.cwd,
-      stdout: 'pipe',
-      stderr: 'inherit',
-    })
-    const output = await new Response(child.stdout).text()
-    if (await child.exited) throw new Error('could not read machine launch state')
+    const output = await sh(`tm machine list --launch-state ${scope} --json`)
     const machines: LaunchState[] = JSON.parse(output)
     const open = []
     const unplaced = []

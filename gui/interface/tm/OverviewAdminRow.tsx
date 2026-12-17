@@ -22,17 +22,12 @@ import { SessionMarks, sessionModelEffortLabel } from './SessionModelChip'
 import { nowMs } from '~/features/tm/now'
 import {
   CHILD_TITLE_GAP,
-  DISCLOSURE_COLUMN,
-  DISCLOSURE_LEAD,
-  POINTER_CHILD_ROW_HEIGHT,
   POINTER_ROW_INSET,
-  pointerDisclosureLeft,
+  POINTER_ROW_PADDING,
   pointerOutlineGutter,
 } from './overviewRowMetrics'
-import {
-  NESTED_ROW_HEIGHT,
-  WORKFLOW_ROW_HEIGHT,
-} from './overviewGridNativeConstants'
+import { WORKFLOW_ROW_HEIGHT } from './overviewGridNativeConstants'
+import { useDensity } from '~/interface/platform/densityPref'
 import type {
   OverviewAdminRowProps,
   OverviewListWorkflowItem,
@@ -216,8 +211,8 @@ export const OverviewAdminRow = memo(function OverviewAdminRow({
                 opacity: reparentState === 'invalid' ? 0.35 : paused ? 0.5 : undefined,
               }}
             >
-              {disclosure ? (
-                <SessionDisclosure sessionId={card.sessionId} collapsed={childrenCollapsed} onToggle={disclosure} left={retro ? 0 : pointerDisclosureLeft(0)} />
+              {disclosure && retro ? (
+                <SessionDisclosure sessionId={card.sessionId} collapsed={childrenCollapsed} onToggle={disclosure} left={0} />
               ) : null}
               {retro ? (
                 <RetroTimelineCells
@@ -246,6 +241,7 @@ export const OverviewAdminRow = memo(function OverviewAdminRow({
                 }
                 summaryCell={rowSummaryCell}
                 summaryText={rowSummaryText[dim]}
+                disclosure={disclosure ? <SessionDisclosure sessionId={card.sessionId} collapsed={childrenCollapsed} onToggle={disclosure} /> : undefined}
               >
                 {accessory}
               </SessionRowCells>}
@@ -514,13 +510,13 @@ export const OverviewChildRow = memo(function OverviewChildRow({
           {!retro && depth ? (
             <div {...frame.gutter} style={sidebar ? { width: touchOutlineGutter(depth, sidebar.inset) } : undefined} />
           ) : null}
-          {depth && disclosure ? (
+          {retro && depth && disclosure ? (
             <SessionDisclosure
               sessionId={card.sessionId}
               collapsed={childrenCollapsed}
               onToggle={disclosure}
               // a retro nested row's triangle fills the room its smaller avatar leaves
-              left={retro ? 12 : pointerDisclosureLeft(depth)}
+              left={12}
               centered={POINTER_ROWS}
             />
           ) : null}
@@ -558,6 +554,7 @@ export const OverviewChildRow = memo(function OverviewChildRow({
                 title={childTitle}
                 summaryCell={POINTER_ROWS || touchNested ? null : rowSummaryCell}
                 summaryText={rowSummaryText.none}
+                disclosure={depth && disclosure ? <SessionDisclosure sessionId={card.sessionId} collapsed={childrenCollapsed} onToggle={disclosure} /> : undefined}
               />
             </div>
           )}
@@ -654,18 +651,23 @@ function SessionRowCells({
   title,
   summaryCell,
   summaryText,
+  disclosure,
   children,
 }: Pick<OverviewAdminRowProps, 'card' | 'jobs' | 'attention'> & {
   scheme: ShadowScheme
   title: ReactNode
   summaryCell: ReturnType<typeof style> | null
   summaryText: ReturnType<typeof style>
+  // a parent's chevron, right after its title
+  disclosure?: ReactNode
   children?: ReactNode
 }) {
+  const density = useDensity()
   return (
     <>
       <div {...rowTitleCell}>
         {title}
+        {disclosure}
         {/* a Needs attention row says Needs approval on its status line instead */}
         {POINTER_ROWS && !attention && card.session.awaiting_answer && card.session.pending_question?.approval && !card.session.exited_at_ms && (
           <span {...approvalStatus}>Approval</span>
@@ -675,8 +677,8 @@ function SessionRowCells({
       <div {...(summaryCell ? rowChipCell : oneLineChipCell)}>
         {/* a source list centres the open tasks on the row beside its chip */}
         {POINTER_ROWS && card.tasks.length ? <TaskCount tasks={card.tasks} /> : null}
-        {/* a source list shows only the account, model and effort mark, no chip */}
-        {POINTER_ROWS ? <SessionMarks session={card.session} /> : <SessionRowMeta card={card} scheme={scheme} age={CHIP_AGE} />}
+        {/* a source list shows only the account, model and effort mark, no chip; a natural one only the logo */}
+        {POINTER_ROWS ? <SessionMarks session={card.session} logoOnly={density === 'natural'} /> : <SessionRowMeta card={card} scheme={scheme} age={CHIP_AGE} />}
       </div>
       {summaryCell ? (
         <div {...summaryCell}>
@@ -758,7 +760,8 @@ const SessionDisclosure = memo(function SessionDisclosure({
   sessionId: string
   collapsed: boolean
   onToggle: (sessionId: string) => void
-  left: number
+  // a retro row hangs its triangle at this lead; a source list draws it inline after the title
+  left?: number
   // a one-line row centres the glyph on its height rather than on a first line
   centered?: boolean
 }) {
@@ -768,8 +771,8 @@ const SessionDisclosure = memo(function SessionDisclosure({
   }, [onToggle, sessionId])
   return (
     <div
-      {...(centered ? centeredDisclosureTarget : disclosureTarget)}
-      style={{ left }}
+      {...(left === undefined ? inlineDisclosure : centered ? centeredDisclosureTarget : disclosureTarget)}
+      style={left === undefined ? undefined : { left }}
       data-testid={`overview-row-disclosure:${sessionId}`}
       role="button"
       aria-label={collapsed ? 'Show child sessions' : 'Hide child sessions'}
@@ -778,11 +781,15 @@ const SessionDisclosure = memo(function SessionDisclosure({
       onPointerDown={stopPress}
       onPointerUp={stopPress}
     >
-      <div {...(centered ? centeredDisclosureGlyph : disclosureGlyph)}>
-        {collapsed
-          ? <ChevronRight size={DISCLOSURE_GLYPH} strokeWidth={2} color={DISCLOSURE_COLOR} />
-          : <ChevronDown size={DISCLOSURE_GLYPH} strokeWidth={2} color={DISCLOSURE_COLOR} />}
-      </div>
+      {left === undefined ? (
+        <ChevronRight size={INLINE_DISCLOSURE_GLYPH} strokeWidth={2.25} color={DISCLOSURE_COLOR} style={collapsed ? undefined : OPEN_CHEVRON} />
+      ) : (
+        <div {...(centered ? centeredDisclosureGlyph : disclosureGlyph)}>
+          {collapsed
+            ? <ChevronRight size={DISCLOSURE_GLYPH} strokeWidth={2} color={DISCLOSURE_COLOR} />
+            : <ChevronDown size={DISCLOSURE_GLYPH} strokeWidth={2} color={DISCLOSURE_COLOR} />}
+        </div>
+      )}
     </div>
   )
 })
@@ -877,15 +884,24 @@ const selectCheckShown = style(selectCheck, { left: 0, opacity: 1, pointerEvents
 const selectCheckHit = style(column, { flexGrow: 1, alignItems: 'center', justifyContent: 'center', '--one-hit-slop': 6 })
 const childRow = style(column, { width: '100%', userSelect: 'none' })
 // a 44 point target from just above the row, its glyph level with the title line
+const RETRO_DISCLOSURE_COLUMN = 10
 const disclosureTarget = style(column, pointerOnly, {
-  position: 'absolute', top: -3, height: 44, width: DISCLOSURE_COLUMN,
+  position: 'absolute', top: -3, height: 44, width: RETRO_DISCLOSURE_COLUMN,
   alignItems: 'center', userSelect: 'none',
 })
 // native macOS disclosure chevron orientation (right=closed, down=open) with crisp secondary contrast
-const DISCLOSURE_GLYPH = IS_MACOS ? 10 : 12
+const DISCLOSURE_GLYPH = 10
+// a parent's chevron sits after its title, turning down when the children show
+const INLINE_DISCLOSURE_GLYPH = 12
+const OPEN_CHEVRON = { transform: 'rotate(90deg)' }
+const inlineDisclosure = style(column, {
+  width: 20, height: 20, marginLeft: -4, flexShrink: 0, alignItems: 'center', justifyContent: 'center',
+  borderRadius: 5, userSelect: 'none', '--one-hit-slop': 6,
+  backgroundColor: { default: 'transparent', hover: 'var(--color4)' },
+})
 const DISCLOSURE_COLOR = IS_MACOS ? systemColor.secondaryLabel : 'color10'
 const disclosureGlyph = style(column, {
-  width: DISCLOSURE_COLUMN, height: 16, marginTop: 6, alignItems: 'center', justifyContent: 'center',
+  width: RETRO_DISCLOSURE_COLUMN, height: 16, marginTop: 6, alignItems: 'center', justifyContent: 'center',
 })
 const centeredDisclosureTarget = style(disclosureTarget, { top: 0, bottom: 0, height: 'auto', justifyContent: 'center' })
 const centeredDisclosureGlyph = style(disclosureGlyph, { marginTop: 0 })
@@ -947,11 +963,11 @@ const rowCells = style({
 const rowFrame = style(rowCells, {
   position: 'relative',
   outlineWidth: { focus: 0 },
-  minHeight: { default: 38, touch: 44 },
+  minHeight: 'var(--density-row)',
   ...rowTextLift,
   paddingBottom: { ...rowTextLift.paddingBottom, touch: 2 },
-  paddingLeft: { default: DISCLOSURE_LEAD + DISCLOSURE_COLUMN, touch: 'var(--c-space-3)' },
-  paddingRight: { default: 8, touch: 'var(--c-space-3)' },
+  paddingLeft: { default: POINTER_ROW_PADDING, touch: 'var(--c-space-3)' },
+  paddingRight: { default: POINTER_ROW_PADDING, touch: 'var(--c-space-3)' },
   marginLeft: { default: POINTER_ROW_INSET, touch: 0 },
   marginRight: { default: POINTER_ROW_INSET, touch: 0 },
   borderRadius: { default: 8, touch: 0 },
@@ -984,14 +1000,17 @@ const ROW_DIM = {
 const TOUCH_TITLE_OPACITY: Record<RowDim, number | undefined> = { none: undefined, idle: 0.76, closed: 0.5, closedSelected: 0.5 }
 function titleFonts(size: { fontSize: unknown; lineHeight: unknown }) {
   const fonts = {} as Record<RowDim, ReturnType<typeof style>>
-  for (const dim of Object.keys(ROW_DIM) as RowDim[]) fonts[dim] = overviewTitleStyle({ ...size, ...ROW_DIM[dim] } as never)
+  // a source list title hugs its text so a parent's chevron follows it
+  for (const dim of Object.keys(ROW_DIM) as RowDim[]) fonts[dim] = overviewTitleStyle({ ...size, ...ROW_DIM[dim], flexGrow: { default: 0, touch: 1 }, flexBasis: { default: 'auto', touch: 0 } } as never)
   return fonts
 }
-// calm compact hierarchy: 13 point source list titles; on touch 15 point top-level
-// titles and 14 point nested agents
-const rowTitleFont = titleFonts({ fontSize: { default: 13, touch: 15 }, lineHeight: { default: '16px', touch: '19px' } })
+// titles take the density's size; on touch a nested agent stays a 14 point line
+const rowTitleFont = titleFonts({ fontSize: 'var(--density-title-size)', lineHeight: 'var(--density-title-line)' })
 const childTitleFont = rowTitleFont
-const nestedTitleFont = titleFonts({ fontSize: { default: 13, touch: 14 }, lineHeight: { default: '16px', touch: '18px' } })
+const nestedTitleFont = titleFonts({
+  fontSize: { default: 'var(--density-title-size)', touch: 14 },
+  lineHeight: { default: 'var(--density-title-line)', touch: '18px' },
+})
 const rowSummaryText = {
   none: style(row, fill, { alignItems: 'center', gap: 'var(--c-space-1-5)', minWidth: 0 }),
 } as Record<RowDim, ReturnType<typeof style>>
@@ -1010,9 +1029,9 @@ function childFrameStyle(depth: number) {
 function childFrameStyles(depth: number) {
   const still = style(row, {
     position: 'relative', gap: CHILD_TITLE_GAP, outlineWidth: { focus: 0 }, alignItems: 'center',
-    height: { default: POINTER_CHILD_ROW_HEIGHT, touch: depth ? NESTED_ROW_HEIGHT : CHILD_ROW_HEIGHT_TOUCH },
-    paddingLeft: { default: depth ? 0 : 8, touch: depth ? 0 : 'var(--c-space-3)' },
-    paddingRight: { default: 8, touch: 'var(--c-space-3)' },
+    height: depth ? 'var(--density-nested-row)' : 'var(--density-child-row)',
+    paddingLeft: { default: depth ? 0 : POINTER_ROW_PADDING, touch: depth ? 0 : 'var(--c-space-3)' },
+    paddingRight: { default: POINTER_ROW_PADDING, touch: 'var(--c-space-3)' },
     marginLeft: { default: POINTER_ROW_INSET, touch: 0 },
     marginRight: { default: POINTER_ROW_INSET, touch: 0 },
     borderRadius: { default: 8, touch: 0 },
@@ -1026,7 +1045,6 @@ function childFrameStyles(depth: number) {
     }),
   }
 }
-const CHILD_ROW_HEIGHT_TOUCH = 40
 const childLines = style(column, fill, rowTextLift, { justifyContent: 'center' })
 const childTitleLine = style(row, { alignItems: 'center', gap: 'var(--c-space-2)' })
 const childStatusLine = style(row, { height: STATUS_LINE_HEIGHT, alignItems: 'center' })

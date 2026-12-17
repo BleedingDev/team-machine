@@ -22,7 +22,7 @@ export function setPerformanceRecording(enabled: boolean) {
   void flushUiState().catch(() => {})
 }
 
-export function installRollingProfiler(emit: PerfEmit, setLagSampling: (enabled: boolean) => void) {
+export function installRollingProfiler(emit: PerfEmit, setLagSampling: (enabled: boolean, foreground: boolean) => void) {
   if (!performanceRecordingAvailable) return
   const rollingOptions = { telemetry: true, sampleJs: true }
   let stopRecording: (() => void) | undefined
@@ -84,16 +84,18 @@ export function installRollingProfiler(emit: PerfEmit, setLagSampling: (enabled:
     return stop
   }
 
-  reconcileRecording = () => {
-    const active = recording.get() && (internalTelemetry || One.AppState.current() === 'active')
-    setLagSampling(active)
-    if (active) {
+  function reconcile(state = One.AppState.current()) {
+    const enabled = recording.get()
+    const foreground = state === 'active'
+    setLagSampling(enabled, foreground)
+    if (enabled && (internalTelemetry || foreground)) {
       stopRecording ??= startRecording()
     } else {
       stopRecording?.()
       stopRecording = undefined
     }
   }
-  if (!internalTelemetry) One.AppState.subscribe(reconcileRecording)
-  reconcileRecording()
+  reconcileRecording = reconcile
+  One.AppState.subscribe(reconcile)
+  reconcile()
 }

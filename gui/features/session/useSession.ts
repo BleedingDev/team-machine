@@ -4,7 +4,7 @@ export { useZeroSessions } from './useSessionCollection'
 
 import { preload, useQuery, useSingularQueryWithEquality } from '../tm/zeroClient'
 import { zeroClientAvailable } from '../tm/zeroClientGate'
-import { MESSAGE_PAGE } from '../tm/storeConfig'
+import { feedHistoryConfig, feedHistoryLoad } from '~/interface/tm/mobile/feedHistoryPref'
 import { useFixtureRows } from '../tm/conformanceScenarioContext'
 import { sessionById } from '../tm/data/session/queries'
 import { messagesBySession } from '../tm/data/message/queries'
@@ -125,16 +125,32 @@ export function useSessionMessages(sessionId: string | undefined, limit?: number
   return useMemo(() => ({ rows: stableRows, result }), [stableRows, result])
 }
 
-// warms the window a newly selected chat opens with (useSelectedMessageWindow
-// asks for one page and its headroom), so a row's press-in has the rows local by the
-// time the release selects it. a released preload stays recent and synced, so
-// the chat's own query picks it up without another fetch.
+// the window a newly opened chat asks for first (useSelectedMessageWindow: one feed
+// history page and its headroom), so a released preload is the chat's own query
+// and it picks the rows up without another fetch.
+function openingMessages(sessionId: string) {
+  const limit = messageWindowQueryLimit(feedHistoryConfig(feedHistoryLoad()).page)
+  return preload(messagesBySession, { session_id: sessionId, limit }, { ttl: 45_000 })
+}
+
+// warms a row's chat from press-in, so its rows are local by the release.
 // before the Zero client exists (a cold start, a reconnect, a fixture build)
 // there is nothing to warm and limesync throws, which broke the row's press
 // into a long press. the chat's own query loads once the client is up.
 export function preloadSessionMessages(sessionId: string): (() => void) | undefined {
   if (!zeroClientAvailable()) return
-  return preload(messagesBySession, { session_id: sessionId, limit: messageWindowQueryLimit(MESSAGE_PAGE) }, { ttl: 45_000 }).cleanup
+  return openingMessages(sessionId).cleanup
+}
+
+// resolves once a chat's opening messages have their server result, at once when already synced
+export async function sessionMessagesLoaded(sessionId: string) {
+  if (!zeroClientAvailable()) return
+  const { complete, cleanup } = openingMessages(sessionId)
+  try {
+    await complete
+  } finally {
+    cleanup()
+  }
 }
 
 export function useSessionSummaryChunks(sessionId: string | undefined) {

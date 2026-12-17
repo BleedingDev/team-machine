@@ -1,8 +1,10 @@
-import { routerStore, Split, Stack, style, useCommand, useParams, usePathname, useRouter, useSafeAreaInsets, useSplit } from 'one'
+import { routerStore, Split, Stack, style, useParams, usePathname, useRouter, useSafeAreaInsets, useScreen } from 'one'
 import { Skinned } from 'one/skin'
 import { useCurrent, useDerive } from 'one/values'
-import { useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { overlayAbsoluteFill } from '~/interface/platform/overlayAbsoluteFill'
+import { useSideInsets } from '~/interface/platform/SideSafeArea'
+import { OVERVIEW_PANE_GROUND } from '../../mobile/overview/constants'
 import { useAppSkinGround, useAppSkinId } from '~/interface/skins/skinPref'
 import { useRetroNavigationAppearance } from '../../useRetroUIKit'
 import { useShadowScheme } from '../../style'
@@ -12,7 +14,7 @@ import { getStartupDefaultChatId, writeLastMacChatId } from '~/features/tm/macLa
 import { FIXTURE_ONLY } from '~/features/tm/storeConfig'
 import { IS_MACOS, IS_MOBILE, IS_NON_MAC_DESKTOP, IS_WEB } from '~/features/tm/platform'
 import { isTerminalOnly } from '~/features/tm/sessionView'
-import { PaneConversationProvider, useSessionActivity, useSessionConversationLoaded, useTeamMachineCommands, useTeamMachineConnection, useTeamMachineConversationLoadedReader, useTeamMachineMachineLabel, useTeamMachineRosterSession, useTeamMachineSessionsReader, useTeamMachineWorktreeBranch } from '~/features/tm/store'
+import { PaneConversationProvider, useSessionActivity, useSessionConversationLoaded, useTeamMachineCommands, useTeamMachineConnection, useTeamMachineMachineLabel, useTeamMachineRosterSession, useTeamMachineWorktreeBranch } from '~/features/tm/store'
 import { column, fill, tabBarClearance } from '~/interface/layout'
 import { profileSessionTitle, shortWorktreeBranch } from '../../overviewModel'
 import type { MenuAction } from '../../menuActions'
@@ -31,7 +33,7 @@ import { WorkspaceInsets } from '../insets'
 import { SidebarControls } from '../SidebarControls'
 import { resolveDesktopSidebarWidth, useWebSidebarWidth } from '../sidebarState'
 import { WebTabBar } from '../SectionNavigation'
-import { WorkspaceSidebarColumn, sidebarToolbar, useWorkspaceChatHistory, useWorkspaceSectionLink, useWorkspaceShell, useWorkspaceShellState } from '../WorkspaceRoutes'
+import { WorkspaceSidebarColumn, sidebarToolbar, useChatSelection, useWorkspaceChatHistory, useWorkspaceSectionLink, useWorkspaceShell, useWorkspaceShellState } from '../WorkspaceRoutes'
 import { useSettleWorkspaceSection } from '../sections'
 import { ChatComposerDock, ChatPane, workspaceComposerRestingHeight } from './ChatPane'
 import { ChatsSidebar } from './ChatsSidebar'
@@ -44,9 +46,9 @@ import {
   isChatsRootRoute,
   isNewChatRoute,
   requestedChatId,
-  setRequestedChatId,
   useIsTabActive,
 } from '../workspaceSignals'
+import { WorkspaceTabCommand } from '../WorkspaceTabCommand'
 import { WorkspaceChat } from './state'
 
 const detail = style(column, fill, tabBarClearance, { position: 'relative', minHeight: 0, minWidth: 0 })
@@ -83,6 +85,10 @@ export function ChatsLayout() {
   useSettleWorkspaceSection('chats')
   const skinId = useAppSkinId()
   const retroBars = useRetroNavigationAppearance(IS_MOBILE && skinId === 'retro')
+  const sides = useSideInsets()
+  const scheme = useShadowScheme()
+  const skinGround = useAppSkinGround(scheme)
+  const duoChatGround = skinGround ?? (scheme === 'dark' ? OVERVIEW_PANE_GROUND.dark : '#ffffff')
 
   const split = (
     <Split
@@ -91,16 +97,33 @@ export function ChatsLayout() {
       sidebarWidth={resolveDesktopSidebarWidth(storedWidth, IS_NON_MAC_DESKTOP)}
       columnVisibility={sidebar?.collapsed ? 'detailOnly' : 'all'}
       onColumnVisibilityChange={(visibility) => sidebar?.set(visibility === 'detailOnly')}
-      screenOptions={{ headerShown: IS_MACOS, headerBackVisible: false }}
+      screenOptions={{ headerShown: IS_MACOS }}
     >
       <Split.Screen name="index" options={{ title: 'Chats' }} onNativeHandle={retroBars}>
         {sidebarToolbar(shell)}
       </Split.Screen>
       <Split.Screen name="new" options={{ title: 'New Chat' }} />
+      {IS_MOBILE && (
+        <Split.Screen
+          name="duo-chat/[id]"
+          options={{
+            headerShown: true,
+            headerTransparent: true,
+            headerShadowVisible: false,
+            headerBackVisible: true,
+            headerBackButtonDisplayMode: 'minimal',
+            headerTitle: '',
+            scrollEdgeEffects: { top: 'soft', bottom: 'soft' },
+            contentStyle: {
+              paddingLeft: sides.left,
+              paddingRight: sides.right,
+              backgroundColor: duoChatGround,
+            },
+          }}
+        />
+      )}
     </Split>
   )
-  const scheme = useShadowScheme()
-  const skinGround = useAppSkinGround(scheme)
   const skinned = skinGround !== null
   if (IS_MOBILE) return split
   return (
@@ -153,45 +176,30 @@ function OpenRequestedChat({ onReady }: { onReady: (id: string) => void }) {
   return pendingId ? <OpenChatWhenReady sessionId={pendingId} onReady={onReady} /> : null
 }
 
+function ChatsIndexDefaultGuardTab({ wide }: { wide: boolean }) {
+  const active = useIsTabActive('chats')
+  return <ChatsIndexDefaultGuard enabled={active && wide} />
+}
+
 export function ChatsIndex() {
   const router = useRouter()
   const wide = useWorkspaceWide(768)
   const collapsed = !wide
-  // the tab, not the sidebar column: a hidden sidebar still redirects `/`, and kept Mac tabs go quiet
-  const active = useIsTabActive('chats')
+  // kept Mac tabs stay mounted without re-rendering on tab switches
+  const active = IS_MACOS ? true : useIsTabActive('chats')
   const shell = useWorkspaceShellState()
+  const toggleSidebar = useCallback(() => shell?.sidebar.toggle(), [shell])
   const top = useMacTopInset()
   const { setSelectedSessionId } = useTeamMachineCommands()
-  const isConversationLoaded = useTeamMachineConversationLoadedReader()
-  const readSessions = useTeamMachineSessionsReader()
   const navigateSession = useStableCallback((id: string) => {
     const href = chatHref(id)
     if (!collapsed && activeChatRouteId.get()) void router.replace(href, { scroll: false })
     else void router.push(href, { scroll: false })
   })
+  const selectChat = useChatSelection(wide, navigateSession)
   const openSession = useStableCallback((id: string) => {
-    const focusDesktopComposer = !collapsed && (IS_MACOS || IS_WEB)
-    const pendingId = requestedChatId.get()
-    const currentId = activeChatRouteId.get()
-    if (id === pendingId) return
-    if (id === currentId) {
-      if (pendingId) {
-        setRequestedChatId(undefined)
-        setSelectedSessionId(currentId)
-      }
-      if (focusDesktopComposer) requestComposerFocus(id)
-      return
-    }
-    if (focusDesktopComposer) requestComposerFocus(id)
-    const session = readSessions().find((row) => row.id === id)
-    const needsRead = !IS_MACOS && (!IS_WEB || !isConversationLoaded(id))
-    if (needsRead && !collapsed && currentId && session && !isTerminalOnly(session)) {
-      setRequestedChatId(id)
-      setSelectedSessionId(id)
-    } else {
-      setRequestedChatId(undefined)
-      navigateSession(id)
-    }
+    if (wide && (IS_MACOS || IS_WEB) && id !== requestedChatId.get()) requestComposerFocus(id)
+    selectChat(id)
   })
   const openReadySession = useStableCallback((id: string) => {
     if (id === requestedChatId.get()) navigateSession(id)
@@ -204,8 +212,6 @@ export function ChatsIndex() {
   })
   useEffect(() => restoreRead, [restoreRead])
 
-  useCommand('workspace.sidebar', () => shell?.sidebar.toggle(), { enabled: active && wide })
-
   const indexInsets = useMemo(
     () => ({ top, wide, nativeSplit: IS_MACOS && wide, active }),
     [active, top, wide],
@@ -213,7 +219,8 @@ export function ChatsIndex() {
 
   return (
     <WorkspaceInsets.Provider value={indexInsets}>
-      <ChatsIndexDefaultGuard enabled={active && wide} />
+      <WorkspaceTabCommand tab="chats" id="workspace.sidebar" onRun={toggleSidebar} enabled={wide} />
+      <ChatsIndexDefaultGuardTab wide={wide} />
       <OpenRequestedChat onReady={openReadySession} />
       <WorkspaceGround>
         <WorkspaceSidebarColumn tab="chats" chrome={wide}>
@@ -242,7 +249,7 @@ export function SessionLayout({ sharedDetail = false }: { sharedDetail?: boolean
   const { id: paramsId = '' } = useParams<{ id: string }>()
   const pathname = usePathname()
   const id = paramsId || chatIdFromPath(pathname)
-  const { collapsed, columnVisibility, toggleSidebar } = useSplit()
+  const { collapsed, columnVisibility, toggleSidebar } = useScreen().split!
   const top = useMacTopInset()
   const selectSection = useWorkspaceSectionLink()
   const pending = usePendingSessionLaunch(id)
@@ -268,7 +275,6 @@ export function SessionLayout({ sharedDetail = false }: { sharedDetail?: boolean
     branch && shortWorktreeBranch(branch),
   ].filter(Boolean).join(', ') : undefined
   const { newChat: openNewChat } = useWorkspaceShell()
-  const history = useWorkspaceChatHistory()
   // the composer stays over the chat's terminal too: its terminal button switches back
   const showComposer = collapsed || IS_NON_MAC_DESKTOP || !pathname.endsWith('/terminal')
   const [composerHeight, setComposerHeight] = useState(workspaceComposerRestingHeight)
@@ -295,19 +301,9 @@ export function SessionLayout({ sharedDetail = false }: { sharedDetail?: boolean
         <WorkspaceContent clearTabBar>
           <WorkspaceSplitContainer primarySessionId={id} collapsed={collapsed}>
             <div {...detail}>
-              <Stack initialRouteName={index} screenOptions={{ title, headerSubtitle: subtitle, headerBackVisible: collapsed || pathname.endsWith('/terminal') }}>
+              <Stack initialRouteName={index} screenOptions={{ title, headerSubtitle: subtitle, headerBackVisible: collapsed || pathname.endsWith('/terminal'), ...(IS_NON_MAC_DESKTOP ? { headerShown: false } : {}) }}>
                 <Stack.Screen name={index} getId={(IS_MACOS || IS_WEB) && sharedDetail && !collapsed ? chatDetailId : undefined} />
                 <Stack.Screen name={sharedDetail ? '[id]/terminal' : 'terminal'} />
-                {!IS_MACOS && (
-                  <Stack.Toolbar placement="left">
-                    <Stack.Toolbar.Button icon="chevron.left" disabled={!history.canGoBack} onClick={() => history.moveHistory(-1)}>
-                      Previous Chat
-                    </Stack.Toolbar.Button>
-                    <Stack.Toolbar.Button icon="chevron.right" disabled={!history.canGoForward} onClick={() => history.moveHistory(1)}>
-                      Next Chat
-                    </Stack.Toolbar.Button>
-                  </Stack.Toolbar>
-                )}
                 <Stack.Toolbar placement="right">
                   {(collapsed || columnVisibility === 'detailOnly') && (
                     <Stack.Toolbar.Button icon="square.and.pencil" onClick={openNewChat}>New Chat</Stack.Toolbar.Button>
@@ -368,7 +364,7 @@ export function SessionIndex() {
   const { id = '' } = useParams<{ id: string }>()
   const resolvedId = useResolvedPendingSessionId(id)
   const router = useRouter()
-  const { collapsed } = useSplit()
+  const { collapsed } = useScreen().split!
   const { composerHeight } = useContext(WorkspaceChat)
   const pane = (
     <ChatPane

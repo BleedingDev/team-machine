@@ -38,12 +38,16 @@ function sourcePathname(source: string): string {
   } catch {
     // fall through and strip query/hash from the raw string
   }
-  return source.split(/[?#]/, 1)[0] ?? source
+  const end = source.search(/[?#]/)
+  return end < 0 ? source : source.slice(0, end)
 }
 
 function fileExtensionOf(source: string): string {
   const pathname = sourcePathname(source)
-  return pathname.match(/\.([a-z0-9]{1,10})$/i)?.[1]?.toLowerCase() || ''
+  const dot = pathname.lastIndexOf('.')
+  if (dot < 0) return ''
+  const ext = pathname.slice(dot + 1)
+  return /^[a-z0-9]{1,10}$/i.test(ext) ? ext.toLowerCase() : ''
 }
 
 function canonicalExt(ext: string): string {
@@ -52,47 +56,38 @@ function canonicalExt(ext: string): string {
   return ext
 }
 
-export function shareFileExtension(
-  item: Pick<ShareItem, 'path' | 'title' | 'mimeType'>,
-): string {
-  const fromPath = item.path ? fileExtensionOf(item.path) : ''
-  if (fromPath) return canonicalExt(fromPath)
-  const fromMime = MIME_EXTENSIONS[item.mimeType || '']
-  if (fromMime) return fromMime
-  const fromTitle = fileExtensionOf(item.title || '')
-  if (fromTitle && KNOWN_EXTENSIONS.has(fromTitle)) return canonicalExt(fromTitle)
-  // data URIs omit an extension so the host can sniff bytes. extensionless
-  // http images stay extensionless here; rust prepare_op falls back to .png.
-  const path = item.path || ''
-  if (path.startsWith('data:') || /^https?:/i.test(path)) return ''
-  return path ? 'bin' : ''
+type ShareFile = Pick<ShareItem, 'path' | 'title' | 'mimeType'>
+
+function sourceExtension(item: ShareFile): string {
+  return (item.path && canonicalExt(fileExtensionOf(item.path))) || MIME_EXTENSIONS[item.mimeType || ''] || ''
 }
 
-function titleStem(title: string, ext: string, usedTitleExtension: boolean): string {
-  if (!title) return 'image'
-  if (usedTitleExtension) {
-    return title.replace(/\.[a-z0-9]{1,10}$/i, '') || 'image'
-  }
-  // avoid demo.MP4.mp4 when mime/path already chose that type
-  const aliases = ext === 'jpg' ? ['jpg', 'jpeg'] : ext === 'tiff' ? ['tiff', 'tif'] : [ext]
-  for (const alias of aliases) {
-    const suffix = `.${alias}`
-    if (title.toLowerCase().endsWith(suffix)) {
-      return title.slice(0, -suffix.length) || 'image'
-    }
-  }
-  return title
+function fallbackExtension(path: string, fromTitle: string): string {
+  if (KNOWN_EXTENSIONS.has(fromTitle)) return canonicalExt(fromTitle)
+  // data URIs omit an extension so the host can sniff bytes. extensionless
+  // http images stay extensionless here; rust prepare_op falls back to .png.
+  return !path || path.startsWith('data:') || /^https?:/i.test(path) ? '' : 'bin'
+}
+
+export function shareFileExtension(item: ShareFile): string {
+  return sourceExtension(item) || fallbackExtension(item.path || '', fileExtensionOf(item.title || ''))
 }
 
 /** Dropped / displayed filename: the share title plus the real extension. */
-export function shareFileName(item: Pick<ShareItem, 'path' | 'title' | 'mimeType'>): string {
-  const title = (item.title || '').trim()
-  const ext = shareFileExtension(item)
-  const usedTitleExtension =
-    !fileExtensionOf(item.path || '') &&
-    !MIME_EXTENSIONS[item.mimeType || ''] &&
-    KNOWN_EXTENSIONS.has(fileExtensionOf(title))
-  const stem = titleStem(title, ext, usedTitleExtension)
+export function shareFileName(item: ShareFile): string {
+  const raw = item.title || ''
+  const title = raw.trim()
+  const source = sourceExtension(item)
+  const fromTitle = source ? '' : fileExtensionOf(raw)
+  const ext = source || fallbackExtension(item.path || '', fromTitle)
+  const dot = title.lastIndexOf('.')
+  let stem = title
+  if (!source && KNOWN_EXTENSIONS.has(title === raw ? fromTitle : fileExtensionOf(title))) {
+    stem = title.replace(/\.[a-z0-9]{1,10}$/i, '')
+  } else if (dot >= 0 && canonicalExt(title.slice(dot + 1).toLowerCase()) === ext) {
+    stem = title.slice(0, dot)
+  }
+  if (!stem) stem = 'image'
   return ext ? `${stem}.${ext}` : stem
 }
 

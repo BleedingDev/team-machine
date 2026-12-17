@@ -20,7 +20,7 @@ const ARGON_PARALLELISM: u32 = 1;
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn tm_can_auth_touchid() -> libc::c_int;
-    fn tm_auth_touchid(reason: *const libc::c_char) -> libc::c_int;
+    fn tm_auth_touchid(reason: *const libc::c_char, allow_password: bool) -> libc::c_int;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,11 +49,15 @@ pub fn biometrics_available() -> bool {
 
 /// returns Some(ok) when attempted, None when unavailable.
 pub fn try_touchid(reason: &str) -> Option<bool> {
+    authenticate_owner(reason, false)
+}
+
+pub(crate) fn authenticate_owner(reason: &str, allow_password: bool) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;
         let c_reason = CString::new(reason).ok()?;
-        let res = unsafe { tm_auth_touchid(c_reason.as_ptr()) };
+        let res = unsafe { tm_auth_touchid(c_reason.as_ptr(), allow_password) };
         match res {
             0 => Some(true),
             1 => Some(false),
@@ -62,7 +66,7 @@ pub fn try_touchid(reason: &str) -> Option<bool> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = reason;
+        let _ = (reason, allow_password);
         None
     }
 }

@@ -48,12 +48,11 @@ async function runCursorFlush() {
   // yield one microtask so `flushing` is assigned before cleanup even on a sync throw.
   await Promise.resolve()
   try {
-    while (dirtyUpserts.size > 0 || dirtyDeletes.size > 0) {
+    while (dirtyUpserts.size || (hydrated && dirtyDeletes.size)) {
       const batchUpsertKeys = [...dirtyUpserts]
       const batchDeleteKeys = hydrated ? [...dirtyDeletes] : []
       dirtyUpserts.clear()
       if (hydrated) dirtyDeletes.clear()
-      if (batchUpsertKeys.length === 0 && batchDeleteKeys.length === 0) break
 
       const upsertPayload = new Map<string, number>()
       for (const sessionId of batchUpsertKeys) {
@@ -63,11 +62,15 @@ async function runCursorFlush() {
         }
       }
       const deletePayload = batchDeleteKeys.filter((sessionId) => !Object.hasOwn(cursors, sessionId))
-      if (upsertPayload.size === 0 && deletePayload.length === 0) continue
+      const ids = [...upsertPayload.keys(), ...deletePayload]
+      if (!ids.length) continue
 
       try {
         await runLocalTransaction(async (tx) => {
-          const existingRows = await tx.run(localQuery.session_view_cursor)
+          const query = localQuery.session_view_cursor
+          const existingRows = await tx.run(ids.length === 1
+            ? query.where('session_id', ids[0]!)
+            : query.where('session_id', 'IN', ids))
           const existingById = new Map(existingRows.map((row) => [row.session_id, row.viewed_ts_ms]))
           for (const sessionId of deletePayload) {
             if (existingById.has(sessionId)) {
@@ -112,10 +115,10 @@ function hydrate() {
       await openTeamMachineLocalStore()
       const rows = await teamMachineLocalStore.run(localQuery.session_view_cursor)
       const diskMap = new Map<string, number>()
-      let merged = cursors
-      for (const row of rows) {
-        diskMap.set(row.session_id, row.viewed_ts_ms)
-        merged = advanceSessionViewCursor(merged, row.session_id, row.viewed_ts_ms)
+      const merged = { ...cursors }
+      for (const { session_id: id, viewed_ts_ms: ts } of rows) {
+        diskMap.set(id, ts)
+        if (Number.isFinite(ts) && ts > (merged[id] ?? -1)) merged[id] = ts
       }
       const pruned = pruneSessionViewCursors(merged, MAX_CURSORS)
       cursors = pruned
@@ -146,22 +149,21 @@ function hydrate() {
 
 function write(
   unpruned: Record<string, number>,
-  preserveSessionIds: readonly string[] = [],
+  changedIds: readonly string[],
 ) {
-  const next = pruneSessionViewCursors(unpruned, MAX_CURSORS, preserveSessionIds)
-  // A capped store can legitimately reject a cursor outside the preserved
-  // overview window. Never publish an identity-only rewrite: the seeding effect
-  // would observe the same missing cursor and schedule this write forever.
-  if (sameSessionViewCursors(cursors, next)) return
+  const next = pruneSessionViewCursors(unpruned, MAX_CURSORS, changedIds)
+  // pruning can discard the entire seed. publishing it again would restart the seeding effect.
+  const pruned = next !== unpruned
+  if (pruned && sameSessionViewCursors(cursors, next)) return
   const prev = cursors
   cursors = next
-  for (const [sessionId, ts] of Object.entries(next)) {
-    if (prev[sessionId] !== ts) {
+  for (const sessionId of changedIds) {
+    if (next[sessionId] !== undefined && prev[sessionId] !== next[sessionId]) {
       dirtyUpserts.add(sessionId)
       dirtyDeletes.delete(sessionId)
     }
   }
-  if (hydrated) {
+  if (hydrated && pruned) {
     for (const sessionId of Object.keys(prev)) {
       if (!Object.hasOwn(next, sessionId)) {
         dirtyDeletes.add(sessionId)
@@ -170,9 +172,7 @@ function write(
     }
   }
   notify()
-  if (!hydrated && !hydrating) {
-    hydrate()
-  }
+  hydrate()
   flushCursors()
 }
 

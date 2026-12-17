@@ -23,7 +23,6 @@ const grid = style(row, {
   width: '100%',
   alignItems: 'stretch',
   borderRadius: 'var(--c-radius-4)',
-  border: '1px solid var(--color4)',
   backgroundColor: 'var(--color2)',
   overflow: 'hidden',
 })
@@ -32,7 +31,7 @@ const leftColumn = style(column, {
   minWidth: 0,
   padding: 6,
   gap: 2,
-  borderRight: '1px solid var(--color4)',
+  backgroundColor: 'var(--color3)',
 })
 const rightColumn = style(column, {
   flex: '1 1 58%',

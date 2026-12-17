@@ -1,11 +1,11 @@
-import { type Href, One, type ScrollEvent, Stack, style, systemColor, useRouter, useSafeAreaInsets, useSizeClass, useWindowSize, type SFSymbolName, type VirtualListHandle } from 'one'
+import { type Href, One, Stack, style, systemColor, useRouter, useSafeAreaInsets, useSizeClass, useWindowSize, type SFSymbolName, type VirtualListHandle } from 'one'
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
 import { Children, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { onTabReselect } from '../tabReselect'
 import { assignTask, linkTask, setTaskStatus, updateTask } from '~/features/tasks/taskActions'
 import { useBoardTasks, useTask, useTasks, useTasksByStatus } from '~/features/tasks/useTasks'
-import { useZeroScrollActivity } from '~/features/tm/zero/scrollUpdates'
+import { useZeroListScroll } from '~/features/tm/zero/scrollUpdates'
 import { useTaskNotes } from '~/features/tasks/useTaskNotes'
 import { useTeamMachineCommands, useTeamMachineSessionsSelector, type TeamMachineSessions } from '~/features/tm/store'
 import { useTaskCounts } from '../../useTaskCounts'
@@ -442,10 +442,7 @@ const TaskTree = memo(function TaskTree({
     [insets.left, insets.right],
   )
   const listRef = useRef<VirtualListHandle>(null)
-  const trackZeroScroll = useZeroScrollActivity(active)
-  const onListScroll = useCallback((event: ScrollEvent) => {
-    trackZeroScroll(event.phase)
-  }, [trackZeroScroll])
+  const onListScroll = useZeroListScroll(active)
   useEffect(() => {
     if (!title) return
     return onTabReselect('tasks', () => {
@@ -462,7 +459,7 @@ const TaskTree = memo(function TaskTree({
       renderItem={renderItem}
       onSelectItem={selectItem}
       onEndReached={onEndReached}
-      onScroll={active ? onListScroll : undefined}
+      onScroll={onListScroll}
       estimatedRowHeight={64}
       contentInset={listContentInset}
       contentStyle={listContentStyle}

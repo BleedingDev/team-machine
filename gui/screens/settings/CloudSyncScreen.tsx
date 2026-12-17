@@ -1,5 +1,9 @@
 import { One, style, systemColor } from 'one'
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { isLoopbackDaemonUrl } from '~/features/tm/localDaemonToken'
+import { IS_MOBILE } from '~/features/tm/platform'
+import { usePhonePairing } from '~/features/tm/cloud/usePhonePairing'
+import { PhonePairing, pairingHint } from '~/screens/PhonePairing'
 import { shareContent } from '~/interface/platform/shareContent'
 import { Alert } from '~/interface/platform/alert'
 import {
@@ -15,7 +19,7 @@ import { displayTrustedDeviceFingerprint } from '~/features/tm/cloud/trustedDevi
 import { createBrowserBootstrapLinkFromConnectedDevice } from '~/features/tm/browserBootstrapIssuer'
 import { useTeamMachineConnection } from '~/features/tm/store'
 import { ConnectSheet } from '~/interface/tm/mobile/ConnectSheet'
-import { InfoRow, PressRow, Row, Section, settingsCode, settingsMono, settingsNote, settingsProse } from './SettingsScreenRows'
+import { InfoRow, PressRow, Row, Section, settingsCode, settingsNote, settingsProse } from './SettingsScreenRows'
 import { MOBILE_CONNECTION_DOT_SIZE } from '~/interface/tm/mobile/mobileVisualTokens'
 import { SettingsScreenChrome, isMacSettings, settingsGround } from './SettingsScreenChrome'
 import { endpointAuthority } from '~/interface/tm/endpointDisplay'
@@ -42,19 +46,12 @@ const cloudRouteDetail = style(settingsNote, singleLine)
 
 const cloudExplanation = style(column, fill, { gap: 'var(--c-space-2-5)' })
 
-const cloudSetupSteps = style(column, { gap: 'var(--c-space-2)' })
-
-const cloudStepRow = style(row, { gap: 'var(--c-space-2)', alignItems: 'flex-start' })
-
-const cloudStepNumber = style(settingsNote, { fontVariant: 'tabular-nums', width: 18 })
-
-const cloudStepDescription = style(settingsProse, fill)
-
 export function CloudSyncScreen() {
   const conformanceScenario = useConformanceScenario()
   const cloud = useCloudTransportStatus()
   const connectionState = useTeamMachineConnection()
   const connection = connectionState.connection
+  const local = !IS_MOBILE && isLoopbackDaemonUrl(connection.url)
   const [scanOpen, setScanOpen] = useState(false)
   const [browserLinkBusy, setBrowserLinkBusy] = useState(false)
   const [approvalCommandCopied, setApprovalCommandCopied] = useState(false)
@@ -91,7 +88,7 @@ export function CloudSyncScreen() {
     || conformanceState === 'settings-e06-browser-busy-share'
   const blocked = cloud.mode === 'blocked'
   const daemonHost = connection.url ? (endpointAuthority(connection.url) ?? connection.url) : null
-  const approvalCommand = pendingPairing
+  const approvalCommand = !local && pendingPairing
     ? `tm app relay device approve ${pendingPairing.request_id}`
     : null
 
@@ -107,10 +104,12 @@ export function CloudSyncScreen() {
     setBrowserLinkBusy(false)
   }
 
-  const deviceLabel = isMacSettings ? 'Mac' : 'phone'
+  const deviceLabel = IS_MOBILE ? 'phone' : isMacSettings ? 'Mac' : 'computer'
   return (
     <div {...cloudSyncScreen} data-testid="cloud-sync-screen">
       <SettingsScreenChrome detailTitle="Cloud sync">
+
+          {local ? <PairPhoneSection key={connection.url} /> : null}
 
           <Section title="Status">
             <Row>
@@ -158,12 +157,8 @@ export function CloudSyncScreen() {
               <Row>
                 <div {...cloudExplanation}>
                   <span {...settingsProse}>
-                    The Mac created this request ID after the phone asked to register. Run the
-                    complete command below in a normal Terminal on the Mac whose QR you scanned. It
-                    approves this phone for your whole Team Machine network.
-                  </span>
-                  <span {...settingsProse}>
-                    Confirm the Terminal and phone fingerprints match before approving.
+                    On the computer you scanned, open Settings → Connection → Pair a phone.
+                    Check that the fingerprints match, then choose Approve. You can also run this command there.
                   </span>
                   <span {...settingsCode} data-testid="cloud-pairing-approval-command">
                     {approvalCommand}
@@ -193,13 +188,11 @@ export function CloudSyncScreen() {
             <Row>
               <div {...cloudExplanation}>
                 <span {...settingsProse}>
-                  Pairing from one Mac authorizes this phone for your whole Team Machine network.
-                  Cloud sync then keeps the shared session list available without routing it
-                  through that Mac.
+                  A direct connection gives your phone access to one computer. With cloud sync,
+                  an approved phone can see sessions across your Team Machine network.
                 </span>
                 <span {...settingsProse}>
-                  Terminal output, files, and diffs keep coming straight from the Mac that owns
-                  them, encrypted end to end. They never pass through the cloud.
+                  Terminal output, files, and diffs come directly from the computer running the session.
                 </span>
               </div>
             </Row>
@@ -232,7 +225,7 @@ export function CloudSyncScreen() {
                 <InfoRow label="Direct routes" value="open on demand" />
               )}
             </Section>
-          ) : (
+          ) : IS_MOBILE ? (
             <Section title="Turn it on">
               <Row>
                 <div {...cloudExplanation}>
@@ -244,28 +237,9 @@ export function CloudSyncScreen() {
                     The one-time pairing uses Tailscale so the Mac credential stays encrypted all
                     the way to the Mac. You can turn Tailscale off after cloud sync connects.
                   </span>
-                  <div {...cloudSetupSteps}>
-                    <CloudStep
-                      n={1}
-                      text="Connect Tailscale on this phone and on the Mac."
-                    />
-                    <CloudStep
-                      n={2}
-                      text="Open a normal Terminal on that Mac and run"
-                      command="tm cloud pair open"
-                    />
-                    <CloudStep
-                      n={3}
-                      text="On the same Mac, run"
-                      command="tm app connect"
-                    />
-                    <CloudStep
-                      n={4}
-                      text="Scan the QR code here. The phone finishes pairing automatically."
-                    />
-                  </div>
                   <span {...settingsNote}>
-                    The pairing window lasts 15 minutes and closes after this phone connects.
+                    On that Mac, open Settings → Connection → Pair a phone and choose Show QR Code.
+                    Scan it here, then check the fingerprint on both devices.
                   </span>
                 </div>
               </Row>
@@ -275,7 +249,7 @@ export function CloudSyncScreen() {
                 onPress={() => setScanOpen(true)}
               />
             </Section>
-          )}
+          ) : null}
       </SettingsScreenChrome>
 
       <ConnectSheet
@@ -297,21 +271,24 @@ export function CloudSyncScreen() {
   )
 }
 
-function CloudStep({ n, text, command }: { n: number; text: string; command?: string }) {
+function PairPhoneSection() {
+  const pairing = usePhonePairing()
   return (
-    <div {...cloudStepRow}>
-      <span {...cloudStepNumber}>
-        {n}.
-      </span>
-      <span {...cloudStepDescription}>
-        {text}
-        {command ? (
-          <>
-            {' '}
-            <span {...settingsMono}>{command}</span>.
-          </>
-        ) : null}
-      </span>
-    </div>
+    <Section title="Pair a phone">
+      <Row>
+        <div {...cloudExplanation}>
+          <span {...settingsProse}>{pairingHint(pairing)}</span>
+          <PhonePairing pairing={pairing} />
+        </div>
+      </Row>
+      {!pairing.pending ? (
+        <PressRow
+          testID="show-phone-code"
+          label={pairing.busy ? 'Preparing…' : pairing.qr ? 'Hide QR Code' : 'Show QR Code'}
+          disabled={pairing.busy}
+          onPress={pairing.qr ? pairing.hideCode : pairing.showCode}
+        />
+      ) : null}
+    </Section>
   )
 }

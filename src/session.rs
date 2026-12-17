@@ -459,8 +459,7 @@ impl RestartPolicy {
 impl SessionRecord {
     pub(crate) fn set_chat_controls(&mut self, controls: ChatControls) -> Result<()> {
         let path = ChatControls::path(&self.id)?;
-        fs::create_dir_all(path.parent().context("chat controls directory")?)?;
-        replace_session_file(&path, &serde_json::to_vec(&controls)?)?;
+        paths::atomic_write_private(&path, &serde_json::to_vec(&controls)?)?;
         self.chat_controls = controls;
         Ok(())
     }
@@ -1324,6 +1323,7 @@ pub(crate) fn initialize_record(record: &mut SessionRecord) -> Result<()> {
             let retained = history.join(format!("{}.json", crate::federation::sha256_hex(&bytes)));
             let mut staged = tempfile::NamedTempFile::new_in(&history)?;
             staged.write_all(&bytes)?;
+            staged.as_file().sync_all()?;
             match staged.persist_noclobber(&retained) {
                 Ok(_) => {}
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1333,9 +1333,7 @@ pub(crate) fn initialize_record(record: &mut SessionRecord) -> Result<()> {
                 }
                 Err(error) => return Err(error.error).context("retain prior launch record"),
             }
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).context("create live record directory")?;
+            fs::File::open(&history)?.sync_all()?;
         }
         persist_record_at(&path, record)
     })?
@@ -1343,10 +1341,6 @@ pub(crate) fn initialize_record(record: &mut SessionRecord) -> Result<()> {
 
 /// the one way a session record reaches disk, live or archived. an archive enters its directory only by rename and leaves by remove, both stamping the directory mtime, so the directory is a one-stat index that [`read_recent_archived_records`] relies on; an archive write also lands in [`journal_archived_id`], which lets [`load_record`] cache misses.
 pub(crate) fn write_record_at(path: &Path, record: &SessionRecord) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
     if let Ok(existing) = fs::read(path)
         && let Ok(existing) = serde_json::from_slice::<SessionRecord>(&existing)
         && existing.launch_receipt != record.launch_receipt
@@ -1361,8 +1355,7 @@ pub(crate) fn write_record_at(path: &Path, record: &SessionRecord) -> Result<()>
 
 fn persist_record_at(path: &Path, record: &SessionRecord) -> Result<()> {
     let json = serde_json::to_vec_pretty(record).context("failed to serialize session record")?;
-    // atomic replace: the worker and daemon rewrite the record while listings read it, and a plain `fs::write` truncates first, so readers saw 0-byte JSON and dropped the session.
-    replace_session_file(path, &json)?;
+    paths::atomic_write_private(path, &json)?;
     forget_load_record_resolution(&record.id);
     if paths::record_path(&record.id).ok().as_deref() != Some(path) {
         let scope = path
@@ -1383,20 +1376,6 @@ fn persist_record_at(path: &Path, record: &SessionRecord) -> Result<()> {
     } else if matches!(record.state, State::Exited) {
         crate::retention::register_session_log(&record.events_path)?;
     }
-    Ok(())
-}
-
-fn replace_session_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().context("session file has no parent")?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)
-        .with_context(|| format!("failed to stage {}", path.display()))?;
-    staged
-        .write_all(bytes)
-        .with_context(|| format!("failed to write {}", path.display()))?;
-    staged
-        .persist(path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("failed to replace {}", path.display()))?;
     Ok(())
 }
 
@@ -4661,7 +4640,7 @@ fn read_record_file_memo(
 ) -> Result<SessionRecord> {
     type Records = Mutex<HashMap<PathBuf, (FileVersion, SessionRecord)>>;
     static RECORDS: LazyLock<Records> = LazyLock::new(Default::default);
-    const MAX: usize = 8_192;
+    const MAX: usize = 16_384;
     let stamp = if archive_version.is_none() {
         file_version(path).ok().flatten()
     } else {
@@ -4677,8 +4656,15 @@ fn read_record_file_memo(
         return Ok(record.clone());
     }
     let mut file = fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let stamp = metadata_version(&file.metadata()?);
-    let mut bytes = Vec::new();
+    let metadata = file.metadata()?;
+    let stamp = metadata_version(&metadata);
+    let mut bytes = Vec::with_capacity(
+        metadata
+            .len()
+            .try_into()
+            .unwrap_or(0usize)
+            .saturating_add(1),
+    );
     file.read_to_end(&mut bytes)?;
     let record = decode_record_file(path, expected_id, &bytes)?;
     let mut records = RECORDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -4726,9 +4712,9 @@ fn decode_record_file(
     let mut record: SessionRecord =
         serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?;
     normalize_record_identity(&mut record)?;
-    if record.chat_controls.is_default()
-        && let Some(controls) = ChatControls::read(&record.id)?
-    {
+    // the controls file is the one store every build writes in full; a live
+    // record from an older wrapper drops the fields that build does not know.
+    if let Some(controls) = ChatControls::read(&record.id)? {
         record.chat_controls = controls;
     }
     if matches!(record.state, State::Exited) && record.exited_at_ms.is_none() {
@@ -5710,13 +5696,27 @@ pub fn list_stored_live_records(filter: ScopeFilter) -> Result<Vec<SessionRecord
 }
 
 pub(crate) fn count_live_agents() -> Result<u32> {
+    count_matching_agents(|_| true)
+}
+
+pub(crate) fn count_live_local_agents(exclude: Option<&str>) -> Result<u32> {
+    count_matching_agents(|record| {
+        record.execution_target.is_none() && exclude != Some(record.id.as_str())
+    })
+}
+
+fn count_matching_agents(include: impl Fn(&SessionRecord) -> bool) -> Result<u32> {
     let records = read_stored_live_record_entries(
         &ScopeFilter {
             scope: None,
             all_scopes: true,
             include_exited: false,
         },
-        &|record| record.kind == SessionKind::Worker && record.harness != Harness::Shell,
+        &|record| {
+            record.kind == SessionKind::Worker
+                && record.harness != Harness::Shell
+                && include(record)
+        },
         true,
         |_, _| {},
     )?;
@@ -5886,8 +5886,8 @@ pub fn list_recent_exited_records(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let scope_dirs = archive_scope_dirs(&filter)?;
-    read_recent_archived_records(scope_dirs, limit, cutoff_ms, |record| {
+    let session_dirs = archive_session_dirs(&filter)?;
+    read_recent_archived_records(session_dirs, limit, cutoff_ms, |record| {
         record_matches(record, &filter)
     })
 }
@@ -5896,9 +5896,9 @@ pub(crate) fn list_recent_exited_records_complete(
     filter: ScopeFilter,
     cutoff_ms: Option<u64>,
 ) -> Result<Vec<SessionRecord>> {
-    let scope_dirs = archive_scope_dirs(&filter)?;
+    let session_dirs = archive_session_dirs(&filter)?;
     let mut archives = Vec::new();
-    visit_recent_archive_paths(scope_dirs, cutoff_ms, true, |archive| {
+    visit_recent_archive_paths(session_dirs, cutoff_ms, true, |archive| {
         archives.push(archive.clone());
         Ok(true)
     })?;
@@ -5950,23 +5950,23 @@ pub fn list_recent_project_exited_records(
     }
     let project_root = crate::scope::project_root(cwd);
     let fallback_scope = crate::scope::project_name(cwd);
-    let scope_dirs = crate::scope::project_scope_names(cwd)
+    let session_dirs = crate::scope::project_scope_names(cwd)
         .into_iter()
-        .map(|scope| scopes_root.join(scope))
+        .map(|scope| scopes_root.join(scope).join("sessions"))
         .collect();
-    read_recent_archived_records(scope_dirs, limit, cutoff_ms, |record| {
+    read_recent_archived_records(session_dirs, limit, cutoff_ms, |record| {
         record_belongs_to_project(record, &project_root, &fallback_scope) && include_record(record)
     })
 }
 
 fn read_recent_archived_records(
-    scope_dirs: Vec<PathBuf>,
+    session_dirs: SessionDirs,
     limit: usize,
     cutoff_ms: Option<u64>,
     include_record: impl Fn(&SessionRecord) -> bool,
 ) -> Result<Vec<SessionRecord>> {
     let mut out = Vec::new();
-    visit_recent_archived_records(scope_dirs, cutoff_ms, false, |record| {
+    visit_recent_archived_records(session_dirs, cutoff_ms, false, |record| {
         if include_record(&record) {
             out.push(record);
         }
@@ -5985,22 +5985,24 @@ pub fn visit_exited_records(
     cutoff_ms: Option<u64>,
     mut visit: impl FnMut(SessionRecord) -> bool,
 ) -> Result<()> {
-    let scope_dirs = archive_scope_dirs(&filter)?;
-    visit_recent_archived_records(scope_dirs, cutoff_ms, false, |record| {
+    let session_dirs = archive_session_dirs(&filter)?;
+    visit_recent_archived_records(session_dirs, cutoff_ms, false, |record| {
         !record_matches(&record, &filter) || visit(record)
     })
 }
 
-fn archive_scope_dirs(filter: &ScopeFilter) -> Result<Vec<PathBuf>> {
-    static LISTING: Mutex<Option<(PathBuf, SystemTime, Vec<PathBuf>)>> = Mutex::new(None);
+type SessionDirs = Arc<[PathBuf]>;
+
+fn archive_session_dirs(filter: &ScopeFilter) -> Result<SessionDirs> {
+    static LISTING: Mutex<Option<(PathBuf, SystemTime, SessionDirs)>> = Mutex::new(None);
     let scopes_root = paths::scopes_dir()?;
     let root = match fs::metadata(&scopes_root) {
         Ok(root) => root,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::default()),
         Err(error) => return Err(error.into()),
     };
     if let (false, Some(scope)) = (filter.all_scopes, filter.scope) {
-        return Ok(vec![scopes_root.join(scope)]);
+        return Ok(Arc::from([scopes_root.join(scope).join("sessions")]));
     }
     let stamp = root.modified().ok();
     if let Some(stamp) = stamp
@@ -6016,9 +6018,10 @@ fn archive_scope_dirs(filter: &ScopeFilter) -> Result<Vec<PathBuf>> {
     for entry in fs::read_dir(&scopes_root)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            dirs.push(entry.path());
+            dirs.push(entry.path().join("sessions"));
         }
     }
+    let dirs = SessionDirs::from(dirs);
     if let Some(stamp) = stamp {
         *LISTING
             .lock()
@@ -6029,12 +6032,12 @@ fn archive_scope_dirs(filter: &ScopeFilter) -> Result<Vec<PathBuf>> {
 }
 
 fn visit_recent_archived_records(
-    scope_dirs: Vec<PathBuf>,
+    session_dirs: SessionDirs,
     cutoff_ms: Option<u64>,
     complete: bool,
     mut visit: impl FnMut(SessionRecord) -> bool,
 ) -> Result<()> {
-    visit_recent_archive_paths(scope_dirs, cutoff_ms, complete, |archive| {
+    visit_recent_archive_paths(session_dirs, cutoff_ms, complete, |archive| {
         Ok(match read_recent_archive(archive, cutoff_ms, complete)? {
             Some(record) => visit(record),
             None => true,
@@ -6071,21 +6074,13 @@ fn read_recent_archive(
 }
 
 fn visit_recent_archive_paths(
-    scope_dirs: Vec<PathBuf>,
+    session_dirs: SessionDirs,
     cutoff_ms: Option<u64>,
     complete: bool,
     mut visit: impl FnMut(&ArchiveEntry) -> Result<bool>,
 ) -> Result<()> {
     // every archive enters by rename and leaves by remove (see `write_record_at`), both stamping the directory, so a sessions directory's mtime bounds every archive inside it. a directory older than the cutoff is never opened and the rest open newest first only while one could hold the next newest archive; otherwise `tm list` stats every archive ever written (100,000+). unknown mtimes sort first so a metadata failure cannot hide a matching record.
-    let mut dirs: Vec<(u64, Option<SystemTime>, PathBuf)> = Vec::new();
-    let stamps = sessions_dir_stamps(&scope_dirs, complete)?;
-    for (sessions_dir, stamp) in stamps {
-        let directory_ms = stamp.and_then(system_time_ms).unwrap_or(u64::MAX);
-        if cutoff_ms.is_some_and(|cutoff| directory_ms < cutoff) {
-            continue;
-        }
-        dirs.push((directory_ms, stamp, sessions_dir));
-    }
+    let mut dirs = sessions_dir_stamps(&session_dirs, cutoff_ms, complete)?;
     dirs.sort_by_key(|(directory_ms, _, _)| std::cmp::Reverse(*directory_ms));
     let mut dirs = dirs.into_iter().peekable();
     let mut listings: Vec<ArchiveListing> = Vec::new();
@@ -6098,13 +6093,13 @@ fn visit_recent_archive_paths(
                 .is_none_or(|(newest_ms, _, _)| directory_ms >= newest_ms)
         }) {
             let stamp = if complete {
-                fs::metadata(&sessions_dir)
+                fs::metadata(sessions_dir)
                     .and_then(|meta| meta.modified())
                     .ok()
             } else {
                 stamp
             };
-            let listing = archive_listing(&sessions_dir, stamp)?;
+            let listing = archive_listing(sessions_dir, stamp, complete)?;
             if let Some(archive) = listing.first() {
                 cursors.push((archive.modified_ms, listings.len(), 0));
             }
@@ -6175,39 +6170,56 @@ impl ArchiveStamp {
 #[derive(Default)]
 struct DirStamps {
     archive: Option<ArchiveStamp>,
+    epoch: u64,
     stamps: HashMap<PathBuf, Option<Option<SystemTime>>>,
 }
 
+static ARCHIVE_JOURNAL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// each scope's sessions directory and its mtime. an archive landing in one journals its scope and a new scope moves the scopes root, so only the scopes journaled since the last pass are statted again; one stat per scope (7,000+) was most of every session-list request.
 fn sessions_dir_stamps(
-    scope_dirs: &[PathBuf],
+    session_dirs: &[PathBuf],
+    cutoff_ms: Option<u64>,
     complete: bool,
-) -> Result<Vec<(PathBuf, Option<SystemTime>)>> {
+) -> Result<Vec<(u64, Option<SystemTime>, &Path)>> {
     static MEMO: LazyLock<Mutex<DirStamps>> = LazyLock::new(Default::default);
     let journal_path = archive_journal_path()?;
     let scopes_root = paths::scopes_dir()?;
     let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let observed = ArchiveStamp::read(&scopes_root, &journal_path);
-    if let Some((advanced, records)) = memo
+    if let Some((previous, (advanced, records))) = memo
         .archive
         .zip(observed)
-        .and_then(|(previous, next)| previous.advance(next, &journal_path))
+        .and_then(|(previous, next)| Some((previous, previous.advance(next, &journal_path)?)))
     {
-        for scope in records.into_keys() {
-            memo.stamps
-                .remove(&scopes_root.join(scope).join("sessions"));
+        let prev_cursor = (memo.epoch, previous.journal.0, previous.journal.1);
+        let next_cursor = (memo.epoch, advanced.journal.0, advanced.journal.1);
+        for (scope, ids) in records {
+            let sessions_dir = scopes_root.join(scope).join("sessions");
+            memo.stamps.remove(&sessions_dir);
+            if complete {
+                clear_archive_listing_journal_cursor(&sessions_dir);
+            } else {
+                patch_cached_archive_listing(
+                    &sessions_dir,
+                    &ids,
+                    &journal_path,
+                    prev_cursor,
+                    next_cursor,
+                );
+            }
         }
         memo.archive = Some(advanced);
     } else {
         memo.stamps.clear();
         memo.archive = observed;
+        memo.epoch = ARCHIVE_JOURNAL_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release) + 1;
     }
     let mut stamps = Vec::new();
-    for scope_dir in scope_dirs {
-        let sessions_dir = scope_dir.join("sessions");
-        let stamp = match memo.stamps.get(&sessions_dir) {
+    for sessions_dir in session_dirs {
+        let stamp = match memo.stamps.get(sessions_dir) {
             Some(stamp) => *stamp,
-            None => match fs::metadata(&sessions_dir) {
+            None => match fs::metadata(sessions_dir) {
                 Ok(metadata) if metadata.is_dir() => {
                     let stamp = Some(metadata.modified().ok());
                     memo.stamps.insert(sessions_dir.clone(), stamp);
@@ -6223,7 +6235,10 @@ fn sessions_dir_stamps(
             },
         };
         if let Some(stamp) = stamp {
-            stamps.push((sessions_dir, stamp));
+            let directory_ms = stamp.and_then(system_time_ms).unwrap_or(u64::MAX);
+            if cutoff_ms.is_none_or(|cutoff| directory_ms >= cutoff) {
+                stamps.push((directory_ms, stamp, sessions_dir.as_path()));
+            }
         }
     }
     Ok(stamps)
@@ -6282,13 +6297,188 @@ struct ArchiveEntry {
 }
 
 type ArchiveListing = Arc<Vec<ArchiveEntry>>;
-type ArchiveDirCache = Arc<Mutex<Option<(SystemTime, ArchiveListing)>>>;
+type ArchiveJournalCursor = (u64, u64, u64);
 
-fn archive_listing(sessions_dir: &Path, stamp: Option<SystemTime>) -> Result<ArchiveListing> {
-    static LISTINGS: LazyLock<Mutex<HashMap<PathBuf, ArchiveDirCache>>> =
-        LazyLock::new(Default::default);
+struct CachedArchiveListing {
+    stamp: SystemTime,
+    listing: ArchiveListing,
+    by_name: HashMap<OsString, (ArchiveEntry, u64)>,
+    generation: u64,
+    /// `(epoch, ino, offset)` captured before the last real `read_dir` and advanced only
+    /// across contiguous journal deltas; `None` once baseline certainty is lost.
+    journal_cursor: Option<ArchiveJournalCursor>,
+    verified_at: Instant,
+    patched: bool,
+}
+
+type ArchiveDirCache = Arc<Mutex<Option<CachedArchiveListing>>>;
+
+static ARCHIVE_LISTINGS: LazyLock<Mutex<HashMap<PathBuf, ArchiveDirCache>>> =
+    LazyLock::new(Default::default);
+
+fn read_archive_journal_cursor(journal_path: &Path) -> Option<ArchiveJournalCursor> {
+    use std::os::unix::fs::MetadataExt;
+    let epoch = ARCHIVE_JOURNAL_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+    let meta = fs::metadata(journal_path).ok()?;
+    Some((epoch, meta.ino(), meta.len()))
+}
+
+fn clear_archive_listing_journal_cursor(sessions_dir: &Path) {
     let dir = {
-        let mut listings = LISTINGS.lock().expect("archive listing cache poisoned");
+        let listings = ARCHIVE_LISTINGS
+            .lock()
+            .expect("archive listing cache poisoned");
+        listings.get(sessions_dir).cloned()
+    };
+    if let Some(dir) = dir
+        && let Some(entry) = dir
+            .lock()
+            .expect("archive directory cache poisoned")
+            .as_mut()
+    {
+        entry.journal_cursor = None;
+    }
+}
+
+fn merge_sorted_archive_entries(
+    existing: &[ArchiveEntry],
+    mut additions: Vec<ArchiveEntry>,
+    keep: impl Fn(&ArchiveEntry) -> bool,
+) -> Vec<ArchiveEntry> {
+    additions.sort_by(|a, b| (b.modified_ms, &b.path).cmp(&(a.modified_ms, &a.path)));
+    let mut updated = Vec::with_capacity(existing.len() + additions.len());
+    let mut add_iter = additions.into_iter().peekable();
+    for entry in existing {
+        if !keep(entry) {
+            continue;
+        }
+        while let Some(next_add) = add_iter.peek() {
+            if (next_add.modified_ms, next_add.path.as_ref())
+                > (entry.modified_ms, entry.path.as_ref())
+            {
+                updated.push(add_iter.next().expect("peeked addition"));
+            } else {
+                break;
+            }
+        }
+        updated.push(entry.clone());
+    }
+    updated.extend(add_iter);
+    updated
+}
+
+/// applies contiguous journaled archive additions and removals onto a verified non-complete
+/// listing so high-churn scopes avoid repeated full directory reads. refuses to patch when
+/// the cached listing's journal baseline is uncertain or past `ARCHIVE_STAMP_REUSE`; complete
+/// reads never trust patched listings and reconcile via a real `read_dir`.
+fn patch_cached_archive_listing(
+    sessions_dir: &Path,
+    ids: &HashSet<String>,
+    journal_path: &Path,
+    prev_cursor: ArchiveJournalCursor,
+    next_cursor: ArchiveJournalCursor,
+) {
+    use std::os::unix::fs::MetadataExt;
+    if ids.is_empty() {
+        return;
+    }
+    let dir = {
+        let listings = ARCHIVE_LISTINGS
+            .lock()
+            .expect("archive listing cache poisoned");
+        listings.get(sessions_dir).cloned()
+    };
+    let Some(dir) = dir else {
+        return;
+    };
+    let mut cached = dir.lock().expect("archive directory cache poisoned");
+    let Some(entry) = cached.as_mut() else {
+        return;
+    };
+    if entry.journal_cursor != Some(prev_cursor)
+        || entry.verified_at.elapsed() >= ARCHIVE_STAMP_REUSE
+    {
+        entry.journal_cursor = None;
+        return;
+    }
+    let Some(dir_stamp) = fs::metadata(sessions_dir)
+        .ok()
+        .filter(|meta| meta.is_dir())
+        .and_then(|meta| meta.modified().ok())
+    else {
+        entry.journal_cursor = None;
+        return;
+    };
+    let touched_names: HashSet<OsString> = ids
+        .iter()
+        .map(|id| OsString::from(format!("{id}.json")))
+        .collect();
+    let mut additions = Vec::with_capacity(touched_names.len());
+    for name in &touched_names {
+        let path = sessions_dir.join(name);
+        match fs::metadata(&path) {
+            Ok(meta) => {
+                let Some(modified_ms) = meta.modified().ok().and_then(system_time_ms) else {
+                    entry.journal_cursor = None;
+                    return;
+                };
+                additions.push(ArchiveEntry {
+                    path: path.into(),
+                    modified_ms,
+                    ino: meta.ino(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                entry.journal_cursor = None;
+                return;
+            }
+        }
+    }
+    let dir_still_matches = fs::metadata(sessions_dir)
+        .ok()
+        .filter(|meta| meta.is_dir())
+        .and_then(|meta| meta.modified().ok())
+        == Some(dir_stamp);
+    let journal_still_matches = fs::metadata(journal_path)
+        .ok()
+        .is_some_and(|meta| (meta.ino(), meta.len()) == (next_cursor.1, next_cursor.2));
+    if !dir_still_matches || !journal_still_matches {
+        entry.journal_cursor = None;
+        return;
+    }
+    for name in &touched_names {
+        entry.by_name.remove(name);
+    }
+    let generation = entry.generation;
+    for added in &additions {
+        if let Some(name) = added.path.file_name() {
+            entry
+                .by_name
+                .insert(name.to_os_string(), (added.clone(), generation));
+        }
+    }
+    let updated = merge_sorted_archive_entries(&entry.listing, additions, |item| {
+        !item
+            .path
+            .file_name()
+            .is_some_and(|name| touched_names.contains(name))
+    });
+    entry.stamp = dir_stamp;
+    entry.listing = Arc::new(updated);
+    entry.journal_cursor = Some(next_cursor);
+    entry.patched = true;
+}
+
+fn archive_listing(
+    sessions_dir: &Path,
+    stamp: Option<SystemTime>,
+    complete: bool,
+) -> Result<ArchiveListing> {
+    let dir = {
+        let mut listings = ARCHIVE_LISTINGS
+            .lock()
+            .expect("archive listing cache poisoned");
         if let Some(dir) = listings.get(sessions_dir) {
             dir.clone()
         } else {
@@ -6298,26 +6488,41 @@ fn archive_listing(sessions_dir: &Path, stamp: Option<SystemTime>) -> Result<Arc
         }
     };
     let mut cached = dir.lock().expect("archive directory cache poisoned");
+    let current_epoch = ARCHIVE_JOURNAL_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     if let Some(stamp) = stamp
-        && let Some((seen, listing)) = cached.as_ref()
-        && *seen == stamp
+        && let Some(entry) = cached.as_ref()
+        && entry.stamp == stamp
+        && (!entry.patched
+            || (!complete
+                && entry.verified_at.elapsed() < ARCHIVE_STAMP_REUSE
+                && entry
+                    .journal_cursor
+                    .is_some_and(|(epoch, _, _)| epoch == current_epoch)))
     {
-        return Ok(listing.clone());
+        return Ok(entry.listing.clone());
     }
-    let saved;
-    let previous = if let Some((_, listing)) = cached.as_ref() {
-        listing.as_slice()
-    } else {
-        saved = read_saved_archive_listing(sessions_dir);
-        &saved
-    };
-    let previous = previous
-        .iter()
-        .filter_map(|archive| Some((archive.path.file_name()?, archive)))
-        .collect::<HashMap<_, _>>();
+    let journal_before = archive_journal_path()
+        .ok()
+        .and_then(|path| read_archive_journal_cursor(&path));
     use std::os::unix::fs::{DirEntryExt, MetadataExt};
-    let mut listing = Vec::with_capacity(previous.len());
     let mut statted = 0usize;
+    let mut additions = Vec::new();
+    let prev_cached = cached.take();
+    let (mut by_name, prev_listing, next_gen) = if let Some(entry) = prev_cached {
+        let next_gen = entry.generation.wrapping_add(1);
+        (entry.by_name, entry.listing, next_gen)
+    } else {
+        let mut saved = read_saved_archive_listing(sessions_dir);
+        saved.sort_by(|a, b| (b.modified_ms, &b.path).cmp(&(a.modified_ms, &a.path)));
+        let mut map = HashMap::with_capacity(saved.len());
+        for archive in &saved {
+            if let Some(name) = archive.path.file_name() {
+                map.insert(name.to_os_string(), (archive.clone(), 0u64));
+            }
+        }
+        (map, Arc::new(saved), 1u64)
+    };
+    let mut unchanged = 0usize;
     for entry in fs::read_dir(sessions_dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -6325,11 +6530,11 @@ fn archive_listing(sessions_dir: &Path, stamp: Option<SystemTime>) -> Result<Arc
             continue;
         }
         let ino = entry.ino();
-        if let Some(archive) = previous
-            .get(name.as_os_str())
-            .filter(|entry| entry.ino == ino)
+        if let Some((archive, seen_gen)) = by_name.get_mut(&name)
+            && archive.ino == ino
         {
-            listing.push((*archive).clone());
+            *seen_gen = next_gen;
+            unchanged += 1;
             continue;
         }
         let path = sessions_dir.join(name);
@@ -6338,21 +6543,49 @@ fn archive_listing(sessions_dir: &Path, stamp: Option<SystemTime>) -> Result<Arc
             .ok()
             .and_then(|meta| Some((system_time_ms(meta.modified().ok()?)?, meta.ino())))
             .unwrap_or((u64::MAX, ino));
-        listing.push(ArchiveEntry {
+        additions.push(ArchiveEntry {
             path: path.into(),
             modified_ms,
             ino,
         });
     }
-    listing.sort_by(|a, b| (b.modified_ms, &b.path).cmp(&(a.modified_ms, &a.path)));
-    if statted >= SAVED_LISTING_RESTATS
-        && let Err(error) = save_archive_listing(sessions_dir, &listing)
-    {
-        tracing::debug!(dir = %sessions_dir.display(), "archive listing not saved: {error:#}");
+    let removed_any = unchanged != prev_listing.len() || by_name.len() != prev_listing.len();
+    if removed_any {
+        by_name.retain(|_, (_, seen_gen)| *seen_gen == next_gen);
     }
-    let listing = Arc::new(listing);
+    for added in &additions {
+        if let Some(name) = added.path.file_name() {
+            by_name.insert(name.to_os_string(), (added.clone(), next_gen));
+        }
+    }
+    let listing = if !removed_any && additions.is_empty() {
+        prev_listing
+    } else {
+        let merged = merge_sorted_archive_entries(&prev_listing, additions, |item| {
+            !removed_any
+                || item.path.file_name().is_some_and(|name| {
+                    by_name.get(name).is_some_and(|(kept, seen_gen)| {
+                        *seen_gen == next_gen && kept.ino == item.ino
+                    })
+                })
+        });
+        if statted >= SAVED_LISTING_RESTATS
+            && let Err(error) = save_archive_listing(sessions_dir, &merged)
+        {
+            tracing::debug!(dir = %sessions_dir.display(), "archive listing not saved: {error:#}");
+        }
+        Arc::new(merged)
+    };
     if let Some(stamp) = stamp {
-        *cached = Some((stamp, listing.clone()));
+        *cached = Some(CachedArchiveListing {
+            stamp,
+            listing: listing.clone(),
+            by_name,
+            generation: next_gen,
+            journal_cursor: journal_before,
+            verified_at: Instant::now(),
+            patched: false,
+        });
     }
     Ok(listing)
 }
@@ -6577,11 +6810,21 @@ pub fn person_stop_holding(
     if is_record_live(&record) {
         return None;
     }
-    crate::events::read_stop_attribution(&record.events_path)
+    let person_stop = crate::events::read_stop_attribution(&record.events_path)
         .ok()
         .flatten()
-        .is_some_and(|termination| termination.is_person_stop())
-        .then_some(record)
+        .is_some_and(|termination| termination.is_person_stop());
+    // a session that finished its own work and was then closed was cleaned up, not halted: its name stays free for the next launch.
+    let finished_itself = crate::events::read_cause_history(&record.events_path)
+        .ok()
+        .flatten()
+        .is_some_and(|history| {
+            history.recent.iter().any(|entry| {
+                entry.action == crate::events::SessionActionKind::Finish
+                    && matches!(&entry.actor, crate::events::ActionActor::Principal { actor_kind: crate::authorization::ActorKind::AgentSession, id, .. } if *id == record.id)
+            })
+        });
+    (person_stop && !finished_itself).then_some(record)
 }
 
 /// liveness for a federated mirror record, from owner-reported state instead of the control socket. `is_record_live` probes `record.socket_path` on this machine, which a mirror's peer path never satisfies, so every mirror would read dead. the owner reports liveness through its frames (SessionStart and State rows; SessionExit or a coordinator retire stamping `state=Exited` with `exited_at_ms`). only for mirrors: a local socket probe stays authoritative because it catches crashed wrappers with stale state.
@@ -7132,14 +7375,14 @@ mod tests {
                 let mut record = protocol_record();
                 record.launch_token = Some("lt-archive-control".into());
                 let live = paths::record_path(&record.id).unwrap();
+                record.chat_controls.final_updates = Some(true);
                 write_record_at(&live, &record).unwrap();
-                assert_eq!(
-                    find_by_launch_token("lt-archive-control")
-                        .unwrap()
-                        .unwrap()
-                        .id,
-                    record.id
-                );
+                let mut controls = record.chat_controls;
+                controls.attention_settled_ms = Some(42);
+                record.set_chat_controls(controls).unwrap();
+                let found = find_by_launch_token("lt-archive-control").unwrap().unwrap();
+                assert_eq!(found.id, record.id);
+                assert_eq!(found.chat_controls, controls);
 
                 record.state = State::Exited;
                 record.exit_code = Some(7);
@@ -7373,7 +7616,7 @@ mod tests {
     fn session_exit_recovery_preserves_exit_receipts_and_parent_intent() {
         {
             let (_guard, _home) = crate::test_env::EnvGuard::temp_state_home();
-            let stopped = |id: &str, actor: crate::events::ActionActor| {
+            let stopped_after = |id: &str, actor: crate::events::ActionActor, finished: bool| {
                 let mut record = protocol_record();
                 record.id = id.to_string();
                 record.slug = Some("arcade-muse-reviewer".to_string());
@@ -7383,6 +7626,20 @@ mod tests {
                 let events_path = load_record(id).unwrap().events_path;
                 fs::create_dir_all(events_path.parent().unwrap()).unwrap();
                 crate::names::register_explicit_slug("arcade-muse-reviewer", id).unwrap();
+                if finished {
+                    crate::events::record_action(
+                        id,
+                        "default",
+                        &events_path,
+                        crate::events::SessionActionKind::Finish,
+                        crate::events::ActionActor::agent_session(id),
+                        crate::events::ActionCause::direct_origin(
+                            crate::events::ActionCause::ORIGIN_FEDERATED_STOP,
+                        ),
+                        None,
+                    )
+                    .unwrap();
+                }
                 crate::events::record_action(
                     id,
                     "default",
@@ -7396,6 +7653,8 @@ mod tests {
                 )
                 .unwrap();
             };
+            let stopped =
+                |id: &str, actor: crate::events::ActionActor| stopped_after(id, actor, false);
             let app = crate::events::ActionActor::Principal {
                 actor_kind: crate::authorization::ActorKind::Service,
                 id: "daemon-client@mc-demo00000008".to_string(),
@@ -7413,6 +7672,10 @@ mod tests {
             assert!(person_stop_holding(&app, "arcade-muse-reviewer").is_none());
 
             stopped("r90262", agent.clone());
+            assert!(person_stop_holding(&agent, "arcade-muse-reviewer").is_none());
+
+            // closing a session that already finished its own work leaves the name free
+            stopped_after("r90300", app.clone(), true);
             assert!(person_stop_holding(&agent, "arcade-muse-reviewer").is_none());
         }
 
@@ -7911,6 +8174,194 @@ mod tests {
                 record.pending_question.unwrap().request_id.as_deref(),
                 Some("sign-in")
             );
+        });
+    }
+
+    #[test]
+    fn journal_patches_cached_archive_listing_and_preserves_unjournaled_fallback() {
+        with_temp_team_machine_home(|_home| {
+            let scope = "patch-scope";
+            let make = |scope_name: &str, id: &str, exited_ms: u64| {
+                let mut record = protocol_record();
+                record.id = id.to_string();
+                record.scope = scope_name.to_string();
+                record.state = State::Exited;
+                record.exited_at_ms = Some(exited_ms);
+                record
+            };
+            let now = now_ms();
+            let a = make(scope, "s1-a", now);
+            let a_path = paths::archived_record_path(scope, &a.id).unwrap();
+            write_record_at(&a_path, &a).unwrap();
+            journal_archived_id(&a.id, Some(scope)).unwrap();
+
+            let complete_ids = |scope_name: &str| {
+                let mut rows: Vec<String> = list_recent_exited_records_complete(
+                    ScopeFilter {
+                        scope: Some(scope_name),
+                        all_scopes: false,
+                        include_exited: true,
+                    },
+                    Some(now.saturating_sub(60_000)),
+                )
+                .unwrap()
+                .into_iter()
+                .map(|record| record.id)
+                .collect();
+                rows.sort();
+                rows
+            };
+            let fast_ids = |scope_name: &str| {
+                let mut rows: Vec<String> = list_recent_exited_records(
+                    ScopeFilter {
+                        scope: Some(scope_name),
+                        all_scopes: false,
+                        include_exited: true,
+                    },
+                    64,
+                    Some(now.saturating_sub(60_000)),
+                )
+                .unwrap()
+                .into_iter()
+                .map(|record| record.id)
+                .collect();
+                rows.sort();
+                rows
+            };
+            let sessions_dir = a_path.parent().unwrap().to_path_buf();
+            let cache_patched = || {
+                let dir = ARCHIVE_LISTINGS
+                    .lock()
+                    .unwrap()
+                    .get(&sessions_dir)
+                    .cloned()
+                    .expect("cached sessions dir");
+                dir.lock().unwrap().as_ref().expect("cache entry").patched
+            };
+
+            // 1. warm verified baseline with A, then verify contiguous journal patch on non-complete read.
+            assert_eq!(complete_ids(scope), vec!["s1-a".to_string()]);
+            assert!(!cache_patched());
+
+            let j = make(scope, "s2-j", now + 1);
+            let j_path = paths::archived_record_path(scope, &j.id).unwrap();
+            write_record_at(&j_path, &j).unwrap();
+            journal_archived_id(&j.id, Some(scope)).unwrap();
+            assert_eq!(
+                fast_ids(scope),
+                vec!["s1-a".to_string(), "s2-j".to_string()]
+            );
+            assert!(cache_patched());
+
+            // journaled removal patches incrementally too.
+            remove_archived_record(scope, &j.id).unwrap();
+            assert_eq!(fast_ids(scope), vec!["s1-a".to_string()]);
+            assert!(cache_patched());
+
+            // complete read reconciles patched state back to a verified read_dir.
+            assert_eq!(complete_ids(scope), vec!["s1-a".to_string()]);
+            assert!(!cache_patched());
+
+            let write_unjournaled = |path: &Path, record: &SessionRecord| {
+                let json = serde_json::to_vec_pretty(record).unwrap();
+                paths::atomic_write_private(path, &json).unwrap();
+            };
+
+            // 2. unjournaled B + journaled C between reads:
+            //    even if non-complete read patches A+C first, complete read must see [A, B, C],
+            //    and bounded expiry on patched entries must also reconcile B for non-complete reads.
+            let b = make(scope, "s3-b", now + 2);
+            let b_path = paths::archived_record_path(scope, &b.id).unwrap();
+            write_unjournaled(&b_path, &b);
+            let c = make(scope, "s4-c", now + 3);
+            let c_path = paths::archived_record_path(scope, &c.id).unwrap();
+            write_record_at(&c_path, &c).unwrap();
+
+            assert_eq!(
+                fast_ids(scope),
+                vec!["s1-a".to_string(), "s4-c".to_string()]
+            );
+            assert!(cache_patched());
+            // complete read rejects patched listing and discovers unjournaled B immediately.
+            assert_eq!(
+                complete_ids(scope),
+                vec!["s1-a".to_string(), "s3-b".to_string(), "s4-c".to_string()]
+            );
+            assert!(!cache_patched());
+
+            // bounded expiry reconciles patched entry against a real read_dir even on non-complete reads.
+            let b2 = make(scope, "s5-b2", now + 4);
+            let b2_path = paths::archived_record_path(scope, &b2.id).unwrap();
+            write_unjournaled(&b2_path, &b2);
+            let c2 = make(scope, "s6-c2", now + 5);
+            let c2_path = paths::archived_record_path(scope, &c2.id).unwrap();
+            write_record_at(&c2_path, &c2).unwrap();
+            assert_eq!(
+                fast_ids(scope),
+                vec![
+                    "s1-a".to_string(),
+                    "s3-b".to_string(),
+                    "s4-c".to_string(),
+                    "s6-c2".to_string(),
+                ]
+            );
+            {
+                let dir = ARCHIVE_LISTINGS
+                    .lock()
+                    .unwrap()
+                    .get(&sessions_dir)
+                    .cloned()
+                    .unwrap();
+                let mut guard = dir.lock().unwrap();
+                let entry = guard.as_mut().unwrap();
+                entry.verified_at = Instant::now() - ARCHIVE_STAMP_REUSE - Duration::from_secs(1);
+            }
+            assert_eq!(
+                fast_ids(scope),
+                vec![
+                    "s1-a".to_string(),
+                    "s3-b".to_string(),
+                    "s4-c".to_string(),
+                    "s5-b2".to_string(),
+                    "s6-c2".to_string(),
+                ]
+            );
+            assert!(!cache_patched());
+
+            // 3. 100% journaled B across a memo.archive reset while scope is skipped, then journaled C:
+            //    stale baseline must not be patched with C alone.
+            let b3 = make(scope, "s7-b3", now + 6);
+            let b3_path = paths::archived_record_path(scope, &b3.id).unwrap();
+            write_record_at(&b3_path, &b3).unwrap();
+            journal_archived_id(&b3.id, Some(scope)).unwrap();
+
+            // create a brand-new scope directory to move scopes_root mtime and force memo.archive reset,
+            // then query only that other scope so `scope` is skipped across the reset.
+            let other_scope = "other-reset-scope";
+            let other = make(other_scope, "s8-other", now + 7);
+            let other_path = paths::archived_record_path(other_scope, &other.id).unwrap();
+            write_record_at(&other_path, &other).unwrap();
+            journal_archived_id(&other.id, Some(other_scope)).unwrap();
+            assert_eq!(fast_ids(other_scope), vec!["s8-other".to_string()]);
+
+            // now journal C into `scope`; delta only names C, so patching stale baseline would drop B3.
+            let c3 = make(scope, "s9-c3", now + 8);
+            let c3_path = paths::archived_record_path(scope, &c3.id).unwrap();
+            write_record_at(&c3_path, &c3).unwrap();
+            journal_archived_id(&c3.id, Some(scope)).unwrap();
+            assert_eq!(
+                fast_ids(scope),
+                vec![
+                    "s1-a".to_string(),
+                    "s3-b".to_string(),
+                    "s4-c".to_string(),
+                    "s5-b2".to_string(),
+                    "s6-c2".to_string(),
+                    "s7-b3".to_string(),
+                    "s9-c3".to_string(),
+                ]
+            );
+            assert!(!cache_patched());
         });
     }
 }

@@ -1,11 +1,34 @@
 import { defineRule } from 'team-machine'
+export type QuietRunRecord = {
+  started_ms: number
+  ended_ms: number
+}
+
+export type QuietQueueFacts = {
+  held: boolean
+  pending: number
+  oldest_pending_ms?: number
+  last_ended_ms?: number
+  recent_runs?: QuietRunRecord[]
+  heavy_held: number
+  local_active_sessions: number
+  admission_timeout_ms?: number
+}
+
 export type WindowObservation = {
   machine_id: string
   label: string
   load: {
     cores: number
     io_stalled_processes?: number
+    quiet_queue?: QuietQueueFacts
   }
+}
+
+export type QuietScheduleDecision = {
+  decision: 'allow' | 'wait' | 'refuse'
+  reason: string
+  max_lease_ms?: number
 }
 
 export type WindowState = {
@@ -24,12 +47,103 @@ export type WindowRequest = {
 
 export type WindowActivity = {
   grants: ({ kind?: string } | null)[]
-  pending?: ({ kind?: string } | null)[]
+  pending?: ({ kind?: string; quiet_deferred?: boolean; unavailable?: boolean; noise_wait?: boolean } | null)[]
   disk_pressure?: boolean
 }
 
 // the governor resumes paused work once a host is this idle
 const RECOVERY_IDLE_PERCENT = 20
+
+const DEFAULT_QUIET_MAX_LEASE_MS = 300_000
+const QUIET_BATCH_GAP_MS = 90_000
+const QUIET_DEBOUNCE_HEADROOM_MS = 10_000
+
+export function quietBatchCooldownMs(pending: number): number {
+  if (pending >= 6) return 60_000
+  if (pending >= 4) return 180_000
+  if (pending >= 2) return 300_000
+  return 480_000
+}
+
+export function quietDebounceMs(pending: number): number {
+  if (pending >= 3) return 15_000
+  if (pending === 2) return 25_000
+  return 45_000
+}
+
+export function decideQuietSchedule(
+  nowMs: number,
+  queue: QuietQueueFacts | undefined,
+): QuietScheduleDecision {
+  if (!queue) {
+    return { decision: 'allow', reason: 'machine policy admits quiet windows' }
+  }
+  if (queue.local_active_sessions === 0 && queue.heavy_held === 0) {
+    return {
+      decision: 'allow',
+      reason: 'host has no competing local sessions; admitting quiet window immediately',
+      max_lease_ms: DEFAULT_QUIET_MAX_LEASE_MS,
+    }
+  }
+  const pending = Math.max(1, queue.pending)
+  const runs = queue.recent_runs ?? []
+  const lastEnded = queue.last_ended_ms ?? runs.at(-1)?.ended_ms
+  if (lastEnded !== undefined && nowMs >= lastEnded) {
+    // count consecutive runs in the active burst while gaps stay within QUIET_BATCH_GAP_MS
+    let batchRuns = 0
+    let batchStarted = lastEnded
+    let prevStart: number | undefined
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i]!
+      if (prevStart !== undefined && prevStart - run.ended_ms > QUIET_BATCH_GAP_MS) break
+      batchRuns += 1
+      batchStarted = run.started_ms
+      prevStart = run.started_ms
+    }
+    const maxBatchRuns = pending >= 4 ? 3 : 2
+    const maxBatchMs = pending >= 4 ? 600_000 : 420_000
+    const sinceLast = nowMs - lastEnded
+    if (
+      batchRuns > 0
+      && sinceLast <= QUIET_BATCH_GAP_MS
+      && batchRuns < maxBatchRuns
+      && nowMs - batchStarted < maxBatchMs
+    ) {
+      return {
+        decision: 'allow',
+        reason: `continuing quiet batch (${batchRuns + 1}/${maxBatchRuns}; ${pending} queued)`,
+        max_lease_ms: DEFAULT_QUIET_MAX_LEASE_MS,
+      }
+    }
+    const cooldownMs = quietBatchCooldownMs(pending)
+    if (sinceLast < cooldownMs) {
+      const remS = Math.max(1, Math.ceil((cooldownMs - sinceLast) / 1000))
+      return {
+        decision: 'wait',
+        reason: `throttled between quiet batches (${remS}s left; ${pending} queued, ${Math.round(cooldownMs / 1000)}s cadence)`,
+      }
+    }
+  }
+  const rawDebounceMs = quietDebounceMs(pending)
+  const debounceMs = queue.admission_timeout_ms !== undefined
+    ? Math.min(rawDebounceMs, Math.max(0, queue.admission_timeout_ms - QUIET_DEBOUNCE_HEADROOM_MS))
+    : rawDebounceMs
+  if (debounceMs > 0 && queue.oldest_pending_ms !== undefined && nowMs >= queue.oldest_pending_ms) {
+    const waited = nowMs - queue.oldest_pending_ms
+    if (waited < debounceMs) {
+      const remS = Math.max(1, Math.ceil((debounceMs - waited) / 1000))
+      return {
+        decision: 'wait',
+        reason: `debouncing quiet window to batch requests (${remS}s left; ${pending} queued)`,
+      }
+    }
+  }
+  return {
+    decision: 'allow',
+    reason: `admitting dynamic quiet window (${pending} queued)`,
+    max_lease_ms: DEFAULT_QUIET_MAX_LEASE_MS,
+  }
+}
 
 export function diskWaitLimit(cores: number): number {
   return Math.max(3, Math.floor(cores / 8))
@@ -49,7 +163,7 @@ export function decideWindow(state: WindowState, request: WindowRequest) {
       heavy_idle_percent: 0,
     }
     if (request.include_quiet) {
-      entry.quiet = { decision: 'allow', reason: 'machine policy admits quiet windows' }
+      entry.quiet = decideQuietSchedule(state.observed_at_ms, machine.load.quiet_queue)
     }
     if (request.include_governor_recovery) {
       entry.governor_recovery_idle_percent = RECOVERY_IDLE_PERCENT
@@ -70,8 +184,13 @@ export function decideWindowBackground(
   request: { operation: 'quiet_defer' | 'maintenance' },
 ) {
   const maintenance = request.operation === 'maintenance'
+  const activePendingQuiet = !!state.pending?.some(
+    (entry) => entry?.kind === 'quiet' && !entry.quiet_deferred && !entry.unavailable,
+  )
+  const samplingQuiet = (!state.grants.some((entry) => entry?.kind === 'heavy') && activePendingQuiet)
+    || !!state.pending?.some((entry) => entry?.kind === 'quiet' && entry.noise_wait)
   const quiet = state.grants.some((entry) => entry?.kind === 'quiet')
-    || (maintenance && !!state.pending?.some((entry) => entry?.kind === 'quiet'))
+    || (maintenance ? activePendingQuiet : samplingQuiet)
   const pressure = maintenance && state.disk_pressure === true
   if (quiet && !pressure) {
     return { decision: 'wait', reason: 'quiet window active' }

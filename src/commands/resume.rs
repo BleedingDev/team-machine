@@ -2736,6 +2736,28 @@ mod tests {
                     .reason
                     .is_some()
             );
+            std::fs::write(
+                dir.join("config/config.yaml"),
+                r#"{"resume":{"confirm_after_secs":3600,"confirm_after_secs_by_provider":{"claude":null}}}"#,
+            )
+            .unwrap();
+            assert!(
+                crate::commands::respawn::check_resume(&old, None)
+                    .unwrap()
+                    .reason
+                    .is_none()
+            );
+            let mut finished = old.clone();
+            finished.finished_at_ms = Some(session::now_ms() - 60_000);
+            crate::authorization::refuse_finished_relaunch(&finished, false).unwrap();
+            std::fs::write(
+                dir.join("config/config.yaml"),
+                r#"{"resume":{"refuse_finished_relaunch":true}}"#,
+            )
+            .unwrap();
+            assert!(crate::authorization::refuse_finished_relaunch(&finished, false).is_err());
+            crate::authorization::refuse_finished_relaunch(&finished, true).unwrap();
+            std::fs::write(dir.join("config/config.yaml"), r#"{}"#).unwrap();
             let error = validate_resume_account_health(&record, Some("other")).unwrap_err();
             assert!(error.to_string().contains("paused"), "{error:#}");
             set("oss", crate::accounts::AccountStatus::Unknown);

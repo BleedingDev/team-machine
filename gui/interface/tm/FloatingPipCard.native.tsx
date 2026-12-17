@@ -1,14 +1,16 @@
-import { One, type Value, useSystemScheme } from 'one'
-import { Values, useKeyboardValues, useValue } from 'one/values'
+import { One, type Value, useSystemScheme, useKeyboardValues } from 'one'
+import { Values, useValue } from 'one/values'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { recordDiagnosticEvent } from '~/features/tm/diagnostics'
+import { cancelScrollUpdate, deferWhileScrolling } from '~/features/tm/zero/scrollUpdates'
 import '~/theme/one-ui.css'
 import './floating-pip.css'
 import { dismissKeyboard, onMobileKeyboardEvent } from '~/interface/tm/mobile/keyboardControl'
 import { themes } from '~/theme/themes'
 import { ChevronLeft, ChevronUp } from '~/interface/icons/lucide'
-import { HIDDEN_LEFT, HIDDEN_NONE } from './floatingCardGeometry'
+import { HIDDEN_LEFT, HIDDEN_NONE, type Point } from './floatingCardGeometry'
 import type { PipBandTitle } from './PipControlBand'
 import {
   ARCHIVE_SLIDE_X,
@@ -44,9 +46,7 @@ import { pipPoof, pipPullProgress } from './pipMotion'
 import {
   TRASH_HOLD_MS,
   TRASH_INSTANT_LOCK_PEEK,
-  TRASH_PEEK_START_X,
   TRASH_QUICK_THROW_MIN_CRUMPLE,
-  isInTrashHoldZone,
   trashDragCrumple,
   trashPeekAmount,
 } from './pipTrashModel'
@@ -231,31 +231,17 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     setLastArrival(arrival)
     setMinimized(!arrivalExpanded)
   }
-  // keep expanded-only chrome and behind-card content unmounted while settled
-  // docked. always start behind cards un-preloaded so closing/swiping in an
-  // expanded deck never mounts a brand-new neighbor card's body synchronously on
-  // the close frame; preload the immediate behind card (stackDepth === 1) once
-  // the expand/close transition settles (~220ms).
-  const wantsBehindPreload = deckExpanded && !stackActive && stackDepth === 1
-  const [behindPreloaded, setBehindPreloaded] = useState(false)
+  // a preloaded neighbor keeps its body through promotion. wait for the slide
+  // before mounting a new neighbor and for the dock spring before releasing it.
+  const preload = deckExpanded && !stackActive && stackDepth === 1
+  const [keepExpandedTree, setKeepExpandedTree] = useState(!minimized)
+  if (!minimized && !keepExpandedTree) setKeepExpandedTree(true)
   useEffect(() => {
-    if (!wantsBehindPreload) {
-      if (behindPreloaded) setBehindPreloaded(false)
-      return
-    }
-    if (behindPreloaded) return
-    const timer = setTimeout(() => setBehindPreloaded(true), 220)
+    if (!minimized || keepExpandedTree === preload) return
+    const timer = setTimeout(() => setKeepExpandedTree(preload), preload ? 220 : 320)
     return () => clearTimeout(timer)
-  }, [behindPreloaded, wantsBehindPreload])
-  const wantsExpandedTree = !minimized || (wantsBehindPreload && behindPreloaded)
-  const [keepExpandedTree, setKeepExpandedTree] = useState(wantsExpandedTree)
-  if (wantsExpandedTree && !keepExpandedTree) setKeepExpandedTree(true)
-  useEffect(() => {
-    if (wantsExpandedTree || !keepExpandedTree) return
-    const timer = setTimeout(() => setKeepExpandedTree(false), 320)
-    return () => clearTimeout(timer)
-  }, [keepExpandedTree, wantsExpandedTree])
-  const expandedTree = wantsExpandedTree || keepExpandedTree
+  }, [keepExpandedTree, minimized, preload])
+  const expandedTree = !minimized || keepExpandedTree
   const expandedHeader = expandedTree || (deckExpanded && stackDepth <= 1)
   // keep at most two Liquid Glass sheets mounted (front + immediate behind card)
   // so 3+ card clears never stack a third full-screen UIGlassEffect behind the
@@ -277,8 +263,6 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   }, [behindSheetReady, stackDepth])
   const showSheet = stackDepth === 0 || (stackDepth === 1 && behindSheetReady)
   const showBody = stackActive || expandedTree
-  const [presentedOnce, setPresentedOnce] = useState(stackActive)
-  if (stackActive && !presentedOnce) setPresentedOnce(true)
   // the content takes touches only once the card has settled open, so a tap that
   // lands while the card grows under the finger cannot press an answer.
   const [contentArmed, setContentArmed] = useState(false)
@@ -316,7 +300,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     }, 220)
     return () => clearTimeout(timer)
   }, [minimized, stackActive])
-  useEffect(() => () => onExpandedChangeRef.current?.(false), [])
+  useLayoutEffect(() => () => onExpandedChangeRef.current?.(false), [])
 
   // the card's docked(1)<->expanded(0) position.
   const mini = useValue(stackActive && !initiallyMinimized ? 0 : 1)
@@ -557,53 +541,23 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   const pullPivotY = useValue(0)
   // binary UIKit visibility handoff when the real 3D mesh takes over (0 = UIKit card, 1 = 3D mesh)
   const card3DActive = useValue(0)
-  // the card's pixels for the crumple mesh, captured once per pull; a newer count drops one in flight.
   const fillRef = useRef<Element | null>(null)
-  const captureCount = useRef(0)
-  const captureRequested = useRef(false)
-  const dropCapture = () => {
-    if (!captureRequested.current) return
-    captureRequested.current = false
-    captureCount.current++
-  }
+  const capture = useRef<{ meta?: { scale: number; offsetX: number; offsetY: number } } | null>(null)
   const pullDetached = useRef(false)
   const pullArmed = useRef(false)
   const trashArmedRef = useRef(false)
   const trashThrowingRef = useRef(false)
   const trashDragging3DRef = useRef(false)
-  const trashSeedRef = useRef(1)
   const lastCrumpleTargetRef = useRef(0)
   const lastFingerRef = useRef({ x: 0, y: 0, t: 0 })
   const smoothVelRef = useRef({ vx: 0, vy: 0 })
-  const snapshotMetaRef = useRef<{
-    ready: boolean
-    scale: number
-    offsetX: number
-    offsetY: number
-  }>({ ready: false, scale: 1, offsetX: 0, offsetY: 0 })
-  const hideUiKitRafRef = useRef<number | undefined>(undefined)
   const trashHoldTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const headerTuckPts = Math.min(headerH, 40)
   const footerTuckPts = Math.min(footerH, 40)
-  // the pull captures the card at y >= 24 (tuck = 24/28 = 0.857); match that exact tucked frame so the
-  // top glass edge and header align to 0px with zero clipping on the 3D handoff frame.
   const captureTopPts = Math.round(headerTuckPts * 0.85)
   const tuckedCardH = Math.max(40, frameH - captureTopPts - Math.round(footerTuckPts * 0.85))
 
-  const clearHideUiKitRaf = useCallback(() => {
-    if (hideUiKitRafRef.current !== undefined) {
-      cancelAnimationFrame(hideUiKitRafRef.current)
-      hideUiKitRafRef.current = undefined
-    }
-  }, [])
-
-  useEffect(
-    () => () => {
-      if (trashHoldTimerRef.current !== undefined) clearTimeout(trashHoldTimerRef.current)
-      clearHideUiKitRaf()
-    },
-    [clearHideUiKitRaf],
-  )
+  useEffect(() => () => clearTimeout(trashHoldTimerRef.current), [])
   const { visible: keyboardVisible } = useKeyboardValues()
   const keyboardPullDistance = useRef(0)
   const pullMinimizeThreshold = PULL_DETACH_DISTANCE + PULL_MINIMIZE_DISTANCE
@@ -643,9 +597,9 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       pullXVal: number,
       pullYVal: number,
     ) => {
-      if (!pos.trash || !snapshotMetaRef.current.ready) return
+      const meta = capture.current?.meta
+      if (!pos.trash || !meta) return
       const pulled = computePulledTuckedFrame()
-      const meta = snapshotMetaRef.current
       const baseX = pulled.centerX + meta.offsetX
       const baseY = pulled.centerY + meta.offsetY
       const followFinger = armed ? 1 : crumpleTarget * crumpleTarget
@@ -691,85 +645,101 @@ export const FloatingPipCard = memo(function FloatingPipCard({
 
   const lockIntoTrashWad = useStableCallback(() => {
     if (archiveKey.get() === stackKey || trashThrowingRef.current || trashArmedRef.current) return
+    if (!capture.current?.meta) return
     trashArmedRef.current = true
     void One.Haptics.impact('medium')
     const f = lastFingerRef.current
     engage3DCard(1, 1, true, f.x, f.y, pullX.get(), pullY.get())
   })
 
+  const updateTrashDrag = useStableCallback((x: number, y: number) => {
+    if (!pos.trash || !capture.current?.meta) return
+    const finger = lastFingerRef.current
+    const peek = trashPeekAmount(screen, finger, x, y)
+    if (peek >= TRASH_INSTANT_LOCK_PEEK) return lockIntoTrashWad()
+    if (peek > 0) {
+      if (trashHoldTimerRef.current === undefined) {
+        trashHoldTimerRef.current = setTimeout(lockIntoTrashWad, TRASH_HOLD_MS)
+      }
+      engage3DCard(peek, trashDragCrumple(peek), false, finger.x, finger.y, x, y)
+    } else if (trashDragging3DRef.current) {
+      clearTimeout(trashHoldTimerRef.current)
+      trashHoldTimerRef.current = undefined
+      trashDragging3DRef.current = false
+      lastCrumpleTargetRef.current = 0
+      pos.trash.cancelCardDrag(() => {
+        if (!trashDragging3DRef.current && !trashThrowingRef.current) card3DActive.set(0)
+      })
+    }
+  })
+
   const handleCardSnapshot = useStableCallback(
     (image: ImageBitmap, { x: rx, y: ry, width: rw, height: rh }: { x: number; y: number; width: number; height: number }) => {
-      if (!pos.trash || trashThrowingRef.current || archiveKey.get() === stackKey) {
+      if (!capture.current || !pos.trash || trashThrowingRef.current || archiveKey.get() === stackKey) {
         image.close()
         return
       }
       const pulled = computePulledTuckedFrame()
       const seed = Math.floor(Math.random() * 900) + 1
-      trashSeedRef.current = seed
-      snapshotMetaRef.current = {
-        ready: true,
-        scale: pulled.scale,
-        offsetX: rx + rw * 0.5 - pulled.centerX,
-        offsetY: ry + rh * 0.5 - pulled.centerY,
-      }
       pos.trash.setCardSnapshot(
         image,
         { x: rx, y: ry, w: rw, h: rh },
         DECK_SHEET_RADIUS * pulled.scale,
         seed,
       )
-      // if the user already crossed into the trash drag zone while the snapshot was encoding,
-      // engage real 3D deformation immediately on the very next tick!
-      const px = pullX.get()
-      const py = pullY.get()
-      const peek = trashPeekAmount(px, py)
-      if (trashArmedRef.current || peek > 0.005) {
-        const f = lastFingerRef.current
-        const target = trashArmedRef.current ? 1 : trashDragCrumple(px, py)
-        engage3DCard(trashArmedRef.current ? 1 : peek, target, trashArmedRef.current, f.x, f.y, px, py)
+      capture.current.meta = {
+        scale: pulled.scale,
+        offsetX: rx + rw * 0.5 - pulled.centerX,
+        offsetY: ry + rh * 0.5 - pulled.centerY,
       }
+      if (lastFingerRef.current.t) updateTrashDrag(pullX.get(), pullY.get())
     },
   )
 
-  const requestCardCapture = useStableCallback(() => {
-    if (captureRequested.current || !fillRef.current || !pos.trash || card3DActive.get() !== 0) return
-    captureRequested.current = true
+  const requestCardCapture = useStableCallback((warm: boolean) => {
+    if (capture.current || !fillRef.current || !pos.trash || card3DActive.get() !== 0) return
+    const request = {}
+    capture.current = request
     pos.trash.prepare()
-    const count = ++captureCount.current
     void UI.captureElement(fillRef.current, {
       rect: { x: 0, y: captureTopPts, width: ef.w, height: tuckedCardH },
     }).then((shot) => {
-      if (!shot) return
-      if (count === captureCount.current) handleCardSnapshot(shot.image, shot.bounds)
-      else shot.image.close()
+      if (capture.current !== request) return shot?.image.close()
+      if (shot) return handleCardSnapshot(shot.image, shot.bounds)
+      // a missed pre-capture leaves the pull free to capture once, never on every move.
+      if (warm) capture.current = null
     })
   })
 
-  // pre-capture the card snapshot, GPU texture, and 3D crumple mesh off the gesture
-  // path right after expand settles so pulling into the trash never stalls mid-drag.
+  // copying the card's layer tree can cost several scroll frames.
   useEffect(() => {
     if (!stackActive || minimized || !contentArmed || !pos.trash) {
-      dropCapture()
-      snapshotMetaRef.current.ready = false
+      capture.current = null
       return
     }
-    const timer = setTimeout(() => {
+    const warm = () => {
       if (!trashDragging3DRef.current && !trashThrowingRef.current && pullY.get() === 0) {
-        requestCardCapture()
+        requestCardCapture(true)
       }
+    }
+    const timer = setTimeout(() => {
+      if (!deferWhileScrolling(warm)) warm()
     }, 420)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      cancelScrollUpdate(warm)
+      capture.current = null
+    }
   }, [contentArmed, minimized, pos.trash, pullY, requestCardCapture, stackActive])
 
-  const handlePull = useStableCallback((x: number, y: number, pivotX: number, pivotY: number) => {
+  const handlePull = useStableCallback((x: number, y: number, pivotX: number, pivotY: number, finger: Point) => {
     if (archiveKey.get() === stackKey || trashThrowingRef.current) return
     if (keyboardPullDistance.current > 0 || (pullY.get() === 0 && keyboardVisible.get())) {
       keyboardPullDistance.current = y
       return
     }
     const now = performance.now()
-    const fingerX = ef.x + pivotX + x
-    const fingerY = frameTop + pivotY + y
+    const { x: fingerX, y: fingerY } = finger
     const prevF = lastFingerRef.current
     const dtSec = prevF.t > 0 ? Math.max(0.004, Math.min(0.05, (now - prevF.t) / 1000)) : 0.016
     const instVx = prevF.t > 0 ? (fingerX - prevF.x) / dtSec : 0
@@ -786,10 +756,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       return
     }
 
-    // fallback if the user starts dragging before the post-expand pre-capture finishes.
-    if (!captureRequested.current && y >= 12 && x <= -4) {
-      requestCardCapture()
-    }
+    if (!capture.current && y >= 12 && x <= -4) requestCardCapture(false)
     Values.batch(() => {
       pullPivotX.set(pivotX)
       pullPivotY.set(pivotY)
@@ -809,51 +776,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       pullArmed.current = false
     }
 
-    if (pos.trash) {
-      if (x < TRASH_PEEK_START_X + 8 && y >= PULL_DETACH_DISTANCE) {
-        pos.trash.prepare()
-      }
-      const peek = trashPeekAmount(x, y)
-      const dragCrumple = trashDragCrumple(x, y)
-      if (peek > 0.005) {
-        if (peek >= TRASH_INSTANT_LOCK_PEEK && snapshotMetaRef.current.ready) {
-          if (trashHoldTimerRef.current !== undefined) {
-            clearTimeout(trashHoldTimerRef.current)
-            trashHoldTimerRef.current = undefined
-          }
-          lockIntoTrashWad()
-          return
-        }
-        const inZone = isInTrashHoldZone(x, y, trashArmedRef.current)
-        if (inZone) {
-          if (!trashArmedRef.current && trashHoldTimerRef.current === undefined) {
-            trashHoldTimerRef.current = setTimeout(() => {
-              trashHoldTimerRef.current = undefined
-              lockIntoTrashWad()
-            }, TRASH_HOLD_MS)
-          }
-        } else if (trashHoldTimerRef.current !== undefined) {
-          clearTimeout(trashHoldTimerRef.current)
-          trashHoldTimerRef.current = undefined
-        }
-        engage3DCard(peek, dragCrumple, false, fingerX, fingerY, x, y)
-      } else {
-        if (trashHoldTimerRef.current !== undefined) {
-          clearTimeout(trashHoldTimerRef.current)
-          trashHoldTimerRef.current = undefined
-        }
-        if (trashDragging3DRef.current) {
-          trashDragging3DRef.current = false
-          lastCrumpleTargetRef.current = 0
-          clearHideUiKitRaf()
-          pos.trash.cancelCardDrag(() => {
-            if (!trashDragging3DRef.current && !trashThrowingRef.current) {
-              card3DActive.set(0)
-            }
-          })
-        }
-      }
-    }
+    updateTrashDrag(x, y)
   })
 
   const handlePullRelease = useStableCallback((x: number, y: number, cancelled: boolean) => {
@@ -866,18 +789,28 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     const wasTrashArmed = trashArmedRef.current
     const wasDragging3D = trashDragging3DRef.current
     const releaseCrumple = lastCrumpleTargetRef.current
-    const hadSnapshot = snapshotMetaRef.current.ready
+    if (!capture.current?.meta) capture.current = null
     trashArmedRef.current = false
     trashDragging3DRef.current = false
     lastCrumpleTargetRef.current = 0
     lastFingerRef.current.t = 0
     smoothVelRef.current = { vx: 0, vy: 0 }
-    clearHideUiKitRaf()
 
     const keyboardDistance = keyboardPullDistance.current
     keyboardPullDistance.current = 0
-    const quickThrow =
-      wasDragging3D && hadSnapshot && releaseCrumple >= TRASH_QUICK_THROW_MIN_CRUMPLE
+    if (pullY.get() >= PULL_DETACH_DISTANCE || keyboardDistance > 0) {
+      recordDiagnosticEvent('share.pip_pull', {
+        dx: Math.round(pullX.get()),
+        dy: Math.round(keyboardDistance || pullY.get()),
+        keyboard: keyboardDistance > 0,
+        cancelled,
+        snapshot: !!capture.current,
+        dragging3D: wasDragging3D,
+        armed: wasTrashArmed,
+        presented: card3DActive.get() > 0,
+      })
+    }
+    const quickThrow = wasDragging3D && releaseCrumple >= TRASH_QUICK_THROW_MIN_CRUMPLE
     if (
       keyboardDistance === 0 &&
       !cancelled &&
@@ -886,8 +819,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       archiveKey.get() !== stackKey &&
       pos.trash
     ) {
-      dropCapture()
-      snapshotMetaRef.current.ready = false
+      capture.current = null
       trashThrowingRef.current = true
       const alreadyPresented = card3DActive.get() > 0
       const hideUiKitForThrow = () => {
@@ -963,7 +895,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       }),
     [bodyBottom, handlePull, handlePullRelease, isTrashLocked, minimized, overscrollMinimize, stackActive]
   )
-  const pageRef = useGesture(Gestures.race(pullPan, rowPan))
+  const pageRef = useGesture(Gestures.exclusive(pullPan, rowPan))
   const setFill = useCallback(
     (element: Element | null) => {
       fillRef.current = element
@@ -1415,7 +1347,8 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       compact={compactHeader}
     />
   ) : null
-  const returningPeek = presentedOnce && expandedTree && deckExpanded && stackCount > 1 ? (
+  // only the front card can start a throw. keep its preview through the glass handoff.
+  const returningPeek = expandedTree && deckExpanded && stackCount > 1 && (stackActive || droppedKey.get() === stackKey) ? (
     <div className="tm-pip-host" style={{ zIndex: baseZ - 3 }} aria-hidden>
       <div className="tm-pip-viewport" style={viewportStyle}>
         <div className="tm-pip-card" style={cardStyle} motion={motion.returningPeek}>

@@ -522,6 +522,7 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
         signature,
         event_seq_mode,
         peer_resume,
+        share_digests,
     ) = match hello {
         Ok(FedClientMsg::Hello {
             machine,
@@ -532,6 +533,7 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
             signature,
             event_seq_mode,
             resume_from,
+            share_digests,
         }) => (
             machine,
             token,
@@ -541,6 +543,7 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
             signature,
             event_seq_mode,
             resume_from,
+            share_digests,
         ),
         Ok(_) => {
             let _ = send_fed(
@@ -705,7 +708,7 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
             "federation peer connected with unhealthy PTY retention"
         );
     }
-    if register_peer_connection(&state, Arc::clone(&peer))
+    if register_peer_connection(&state, Arc::clone(&peer), share_digests)
         .await
         .is_some()
     {
@@ -981,6 +984,7 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
 pub(super) async fn register_peer_connection(
     state: &AppState,
     peer: Arc<PeerFanout>,
+    share_digests: ShareDigests,
 ) -> Option<Arc<PeerFanout>> {
     let machine_id = peer.machine_id.clone();
     let mut peers = state.peers.write().await;
@@ -993,7 +997,13 @@ pub(super) async fn register_peer_connection(
             }
         }
     }
-    let supports_share_snapshot = peer.supports_share_snapshot();
+    if peer.supports_share_snapshot() {
+        state
+            .share_snapshot_pending
+            .lock()
+            .await
+            .insert(machine_id.clone(), share_digests);
+    }
     let previous = peers.insert(machine_id.clone(), peer);
     state
         .share_generation
@@ -1001,9 +1011,6 @@ pub(super) async fn register_peer_connection(
     drop(peers);
     state.peer_registered.notify_waiters();
     clear_retained_peer_shares_disconnected(state, &machine_id).await;
-    if supports_share_snapshot {
-        state.share_snapshot_pending.lock().await.insert(machine_id);
-    }
     previous
 }
 
@@ -2358,27 +2365,32 @@ pub(super) async fn handle_fed_client_frame(
                 return true;
             }
             let next = accepted_peer_shares(shares);
-            // stamp machine_id so shares remain readable after their session exits
-            let upserts: Vec<(ShareItem, Option<String>)> = next
-                .values()
-                .cloned()
-                .map(|item| (item, Some(peer.machine_id.clone())))
-                .collect();
             retain_connected_peer_shares(state, &peer.machine_id, &next, crate::session::now_ms())
                 .await;
-            {
+            let upserts: Vec<(ShareItem, Option<String>)> = {
                 let mut shares = peer.shares.write().await;
                 if *shares != next {
+                    // stamp machine_id so shares remain readable after their session exits
+                    let changed = next
+                        .iter()
+                        .filter(|(share_id, item)| shares.get(*share_id) != Some(*item))
+                        .map(|(_, item)| (item.clone(), Some(peer.machine_id.clone())))
+                        .collect();
                     *shares = next;
                     state
                         .share_generation
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    changed
+                } else {
+                    Vec::new()
                 }
+            };
+            if !upserts.is_empty() {
+                let sync_writer = Arc::clone(&state.sync_writer);
+                tokio::spawn(async move {
+                    sync_writer.write_share_items_upsert(&upserts).await;
+                });
             }
-            let sync_writer = Arc::clone(&state.sync_writer);
-            tokio::spawn(async move {
-                sync_writer.write_share_items_upsert(&upserts).await;
-            });
         }
         FedClientMsg::TermStream {
             client_id,

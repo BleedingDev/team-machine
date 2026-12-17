@@ -1,4 +1,6 @@
 import { One } from 'one'
+import { recordDiagnosticEvent } from '~/features/tm/diagnostics'
+import { IS_ANDROID } from '~/features/tm/platform'
 
 type SystemSpeechState =
   | { phase: 'requesting-permission' }
@@ -20,6 +22,8 @@ type SystemSpeechEngineOptions = {
 
 const DEFAULT_START_TIMEOUT_MS = 4000
 const FAILED_TO_START = 'System speech recognition did not start. Check microphone permission.'
+// https://developer.apple.com/documentation/speech/sfspeechrecognitionrequest/contextualstrings
+const APPLE_CONTEXTUAL_STRING_LIMIT = 100
 
 export function isSystemSpeechAvailable() {
   try {
@@ -96,7 +100,7 @@ export function createSystemSpeechEngine({
         return
       }
 
-      const context = [...(contextualStrings ?? [])].map((word) => word.trim()).filter(Boolean)
+      const context = contextualStrings?.map((word) => word.trim()).filter(Boolean)
       try {
         startTimer = setTimeout(() => {
           if (recognizing) return
@@ -106,7 +110,9 @@ export function createSystemSpeechEngine({
         }, startTimeoutMs)
         session = One.Speech.start({
           lang: language,
-          contextualStrings: context.length ? context : undefined,
+          contextualStrings: context?.length
+            ? (IS_ANDROID ? context : context.slice(0, APPLE_CONTEXTUAL_STRING_LIMIT))
+            : undefined,
         }, (event) => {
           if (generation !== startGeneration || (!starting && !recognizing && !stopping)) return
           if (event.type === 'start') {
@@ -118,13 +124,16 @@ export function createSystemSpeechEngine({
             return
           }
           if (event.transcript && event.transcript !== transcript) {
+            if (!transcript) recordDiagnosticEvent('voice.system_first_transcript')
             transcript = event.transcript
             callbacks?.onTranscript?.(transcript)
           }
           if (event.type === 'end') {
+            recordDiagnosticEvent('voice.system_end', { hasTranscript: !!transcript.trim() })
             complete()
           } else if (event.type === 'error') {
             const text = transcript.trim()
+            recordDiagnosticEvent('voice.system_error', { code: event.error, hasTranscript: !!text })
             emit({ phase: 'error', message: event.message || (reachedRecording
               ? 'System speech recognition failed.'
               : FAILED_TO_START) })

@@ -25,6 +25,7 @@ const pref = uiState<FeedHistoryLoad>(
   (stored): stored is FeedHistoryLoad => stored === 'fast' || stored === 'more' || stored === 'most',
 )
 
+export const feedHistoryLoad = pref.get
 export const setFeedHistoryLoad = pref.set
 export const useFeedHistoryLoad = pref.use
 export function useFeedHistoryConfig(): FeedHistoryConfig {

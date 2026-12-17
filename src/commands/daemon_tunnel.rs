@@ -102,7 +102,7 @@ pub enum TunnelSetup {
 
 pub fn run(request: TunnelRequest) -> Result<i32> {
     match request {
-        TunnelRequest::Start => start(),
+        TunnelRequest::Start => start(true),
         TunnelRequest::Stop => stop(),
         TunnelRequest::Status { json } => status(json),
         TunnelRequest::Setup(cmd) => setup(cmd),
@@ -629,7 +629,7 @@ pub fn ensure_running() -> Result<bool> {
     Ok(true)
 }
 
-fn start() -> Result<i32> {
+pub(crate) fn start(report: bool) -> Result<i32> {
     let config = Config::load().context("load config")?;
     let cfg = config.tunnel.as_ref().ok_or_else(|| {
         anyhow!("tunnel is not configured. Run `tm daemon tunnel setup pin <PIN>` first.")
@@ -640,14 +640,18 @@ fn start() -> Result<i32> {
     validate_cloudflared()?;
 
     if let Some(info) = running_info() {
-        println!("tunnel is already running ({})", info.url);
+        if report {
+            println!("tunnel is already running ({})", info.url);
+        }
         return Ok(0);
     }
     crate::supervisor::clear_failure(&crate::paths::state_dir()?, "tunnel")?;
     remove_tunnel_info();
 
     spawn_detached_runner()?;
-    eprintln!("starting tunnel…");
+    if report {
+        eprintln!("starting tunnel…");
+    }
 
     let deadline = Instant::now() + CLOUDFLARED_STARTUP_TIMEOUT + Duration::from_secs(5);
     let info = loop {
@@ -665,9 +669,12 @@ fn start() -> Result<i32> {
     };
 
     match info {
-        Some(info) => print_start_banner(&info, &pin, cfg),
+        Some(info) if report => print_start_banner(&info, &pin, cfg),
+        Some(_) => {}
         None => {
-            eprintln!("tunnel did not come up in time; check `tm daemon tunnel logs`");
+            if report {
+                eprintln!("tunnel did not come up in time; check `tm daemon tunnel logs`");
+            }
             return Ok(1);
         }
     }
@@ -1803,11 +1810,8 @@ fn handle_connection(
         if !upgraded {
             // no session was established: pass the daemon's answer through and close both sockets as the normal path does; client to daemon is never pumped, so the connection cannot become a pipe.
             loop {
-                let Some(timeout) = remaining_before(deadline) else {
-                    return;
-                };
-                let _ = upstream.set_read_timeout(Some(timeout));
-                let _ = stream.set_write_timeout(Some(timeout));
+                let _ = upstream.set_read_timeout(Some(PROXY_HTTP_DEADLINE));
+                let _ = stream.set_write_timeout(Some(PROXY_HTTP_DEADLINE));
                 match upstream.read(&mut chunk) {
                     Ok(0) | Err(_) => return,
                     Ok(read) => {
@@ -1863,13 +1867,11 @@ fn handle_connection(
         }
     }
     // do not half-close the write side: the daemon's HTTP server treats an early write-FIN as a client cancellation and aborts the response. `Connection: close` makes the daemon close after responding and the copy loop sees that EOF.
+    // use PROXY_HTTP_DEADLINE as an idle per-chunk I/O timeout so large streaming downloads outlive 60s total while stalled streams still abort.
     let mut chunk = [0u8; 8192];
     loop {
-        let Some(timeout) = remaining_before(http_deadline) else {
-            return;
-        };
-        let _ = upstream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
+        let _ = upstream.set_read_timeout(Some(PROXY_HTTP_DEADLINE));
+        let _ = stream.set_write_timeout(Some(PROXY_HTTP_DEADLINE));
         let read = match upstream.read(&mut chunk) {
             Ok(0) => return,
             Ok(read) => read,

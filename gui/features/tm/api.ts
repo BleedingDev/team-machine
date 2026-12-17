@@ -1,7 +1,7 @@
 import type { components } from '../../../packages/client/src/api-types'
 import type { ShareImageDimensions } from './types'
 import type { Attachment } from '../../interface/tm/composerModel'
-import { workspacePath, workspaceReadQuery, type WorkspaceReadOptions } from '../workspace/workspacePath'
+import { workspacePath } from '../workspace/workspacePath'
 import { apiErrorDetail, TeamMachineHttpError } from './apiError'
 import { envValue } from './env'
 import { frozenDemo, frozenResponse, requireLiveTransport } from './frozenDemo'
@@ -800,6 +800,11 @@ export function apiSpawnBody(options: ApiSpawnRequest = {}) {
   }
 }
 
+// /api/spawn keys its durable receipt by launch_token, including through the cloud sidecar.
+export function apiLocalSpawnBody({ requestId = randomID(), ...options }: ApiSpawnRequest & { cwd: string }) {
+  return { ...apiSpawnBody(options), launch_token: `lt-${requestId}` }
+}
+
 export type ApiHandoffFidelity = 'summary' | 'full'
 export type ApiHandoffPromptResponse = {
   prompt: string
@@ -1058,14 +1063,16 @@ export function isUnconfirmedWorktreeLaunch(error: unknown): boolean {
   return error instanceof TypeError || (error instanceof Error && error.message.startsWith('request timed out'))
 }
 
-// the session id of a spawn the daemon accepted but is still starting past its
-// HTTP budget (deadline_exceeded envelope data). absent for every real refusal.
-function pendingSpawnSessionId(error: unknown) {
-  if (!(error instanceof TeamMachineHttpError) || error.status !== 504) return undefined
-  const envelope = error.body as { error?: { code?: unknown; data?: { pending_session_id?: unknown } } } | null
-  if (envelope?.error?.code !== 'deadline_exceeded') return undefined
-  const id = envelope.error.data?.pending_session_id
-  return typeof id === 'string' && id ? id : undefined
+// a token alone is still unconfirmed. only a session id can take over the pending chat.
+function pendingSpawnResponse(error: unknown): ApiSpawnSessionResponse {
+  if (error instanceof TeamMachineHttpError && error.status === 504) {
+    const envelope = error.body as { error?: { code?: unknown; data?: { pending_session_id?: unknown } } } | null
+    const id = envelope?.error?.data?.pending_session_id
+    if (envelope?.error?.code === 'deadline_exceeded' && typeof id === 'string' && id.trim()) {
+      return { session_id: id, pending: true }
+    }
+  }
+  throw error
 }
 
 const MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024
@@ -1186,6 +1193,26 @@ export class TeamMachineClient {
 
   async fleetEndpoints(init: TeamMachineRequestInit = {}) {
     return this.get<ApiFleetEndpoints>('/api/fleet/endpoints', init)
+  }
+
+  async phonePairing(start: boolean, signal: AbortSignal) {
+    return this.post<{ status: 'starting' } | { status: 'ready'; qr_png: string }>(
+      '/api/connect-profile',
+      { start },
+      { signal },
+    )
+  }
+
+  async approveTrustedDevice(requestId: string, fingerprint: string, pin?: string) {
+    return this.post<void>(
+      `/api/cloud/trusted-devices/requests/${encodeURIComponent(requestId)}`,
+      { fingerprint, pin },
+      { timeoutMs: 60_000 },
+    )
+  }
+
+  async startTunnel() {
+    return this.post<void>('/api/tunnel', undefined, { timeoutMs: 45_000 })
   }
 
   async startWorkflow(sessionId: string, body: ApiWorkflowStartBody) {
@@ -1317,18 +1344,8 @@ export class TeamMachineClient {
       ...options,
       requestId: options.requestId ?? randomID(),
     })
-    const send = async (timeoutMs: number) => {
-      try {
-        return await this.post<ApiWorktreeSpawnResponse>(path, body, { timeoutMs })
-      } catch (error) {
-        // a 504 carrying pending_session_id means the daemon accepted this
-        // request and is still starting that session: resolve to it. replaying
-        // the request would only return the same pending answer.
-        const sessionId = pendingSpawnSessionId(error)
-        if (sessionId) return { session_id: sessionId }
-        throw error
-      }
-    }
+    const send = (timeoutMs: number) =>
+      this.post<ApiWorktreeSpawnResponse>(path, body, { timeoutMs }).catch(pendingSpawnResponse)
     try {
       return await send(20_000)
     } catch (error) {
@@ -1341,11 +1358,8 @@ export class TeamMachineClient {
   }
 
   async spawnSession(options: ApiSpawnRequest & { cwd: string }) {
-    return this.post<ApiSpawnSessionResponse>(
-      '/api/spawn',
-      apiSpawnBody({ ...options, requestId: undefined }),
-      { timeoutMs: 60_000 }
-    )
+    return this.post<ApiSpawnSessionResponse>('/api/spawn', apiLocalSpawnBody(options), { timeoutMs: 60_000 })
+      .catch(pendingSpawnResponse)
   }
 
   async spawnMachineCommand(machineId: string, body: Record<string, unknown>) {
@@ -1465,10 +1479,8 @@ export class TeamMachineClient {
   }
 
   // a checkout folder's entries (`tree`) or one file's text (`source`).
-  async workspaceRead(projectId: string, path: string, content: 'tree' | 'source', options?: WorkspaceReadOptions) {
-    const response = await this.requestResponse(
-      `/api/share/view/${workspacePath(path)}?${workspaceReadQuery(projectId, content, options)}`,
-    )
+  async workspaceRead(path: string, query: URLSearchParams) {
+    const response = await this.requestResponse(`/api/share/view/${workspacePath(path)}?${query}`)
     return response.text()
   }
 

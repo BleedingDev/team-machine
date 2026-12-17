@@ -19,6 +19,8 @@ const groupColumn = style(column, {
 
 const disabledSwitchWrap = style(column, { pointerEvents: 'none', opacity: 0.45 })
 const selectWrap = style(column, { flex: 1, minWidth: 0 })
+// segmented controls report their own regular-size height; a stretched row only claims the width
+const stretchControl = { width: '100%' } as const
 const selectControl = { width: '100%', height: 24 } as const
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -50,10 +52,6 @@ export function Segmented({
   accessibilityLabel?: string
 }) {
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value))
-  const approxWidth = Math.max(
-    88,
-    options.reduce((sum, option) => sum + Math.max(40, option.label.length * 7.5 + 20), 8),
-  )
   return (
     <macOS.SegmentedControl
       accessibilityLabel={accessibilityLabel ?? 'Choose option'}
@@ -66,7 +64,7 @@ export function Segmented({
         const option = options[nextIndex]
         if (option && option.value !== value) onChange(option.value)
       }}
-      style={stretch ? { width: '100%', height: 28 } : { width: approxWidth, height: 26 }}
+      style={stretch ? stretchControl : undefined}
     />
   )
 }

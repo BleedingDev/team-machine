@@ -15,8 +15,8 @@ const CACHE_VERSION = 1
 const CACHE_DIRECTORY = 'team-machine-shared-files'
 const CACHE_INDEX = 'index.json'
 const MAX_CACHE_ENTRIES = 128
-const MAX_CACHE_BYTES = 512 * 1024 * 1024
-const MAX_SINGLE_FILE_BYTES = 256 * 1024 * 1024
+const MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024
+const MAX_SINGLE_FILE_BYTES = 4 * 1024 * 1024 * 1024
 
 type CacheIndex = { version: number; entries: CachedShareEntry[] }
 export type CachedShareFile = { uri: string; cached: boolean }
@@ -258,25 +258,24 @@ export async function cacheShareFileFromStream(
     let totalBytesExpected: number | null = null
     // coalesce small stream chunks so video/file downloads don't cross JSI every few KB.
     const WRITE_BATCH_BYTES = 256 * 1024
-    let pending: Uint8Array[] = []
+    const pending: Uint8Array[] = []
     let pendingBytes = 0
-    const flushPending = async () => {
-      if (pendingBytes === 0) return
-      const chunks = pending
-      const total = pendingBytes
-      pending = []
+    let merged: Uint8Array | undefined
+    const flushPending = () => {
+      let bytes = pending[0]!
+      if (pending.length > 1) {
+        // the native handle copies partial views, so reuse a whole buffer of the exact size.
+        if (merged?.byteLength !== pendingBytes) merged = new Uint8Array(pendingBytes)
+        let offset = 0
+        for (const part of pending) {
+          merged.set(part, offset)
+          offset += part.byteLength
+        }
+        bytes = merged
+      }
+      pending.length = 0
       pendingBytes = 0
-      if (chunks.length === 1) {
-        await handle.writeBytes(chunks[0]!)
-        return
-      }
-      const merged = new Uint8Array(total)
-      let offset = 0
-      for (const part of chunks) {
-        merged.set(part, offset)
-        offset += part.byteLength
-      }
-      await handle.writeBytes(merged)
+      return handle.writeBytes(bytes)
     }
     try {
       await stream({
@@ -292,18 +291,22 @@ export async function cacheShareFileFromStream(
             )
           }
           if (chunk.byteLength > 0) {
-            if (pendingBytes === 0 && chunk.byteLength >= WRITE_BATCH_BYTES) {
-              await handle.writeBytes(chunk)
-            } else {
-              pending.push(chunk)
-              pendingBytes += chunk.byteLength
-              if (pendingBytes >= WRITE_BATCH_BYTES) await flushPending()
+            // split at the batch boundary so uneven reads reuse the same whole buffer.
+            const room = WRITE_BATCH_BYTES - pendingBytes
+            if (pendingBytes && chunk.byteLength > room) {
+              pending.push(chunk.subarray(0, room))
+              pendingBytes = WRITE_BATCH_BYTES
+              await flushPending()
+              chunk = chunk.subarray(room)
             }
+            pending.push(chunk)
+            pendingBytes += chunk.byteLength
+            if (pendingBytes >= WRITE_BATCH_BYTES) await flushPending()
           }
           notifyDownloadProgress(item.id, { bytesWritten, totalBytesExpected })
         },
       })
-      await flushPending()
+      if (pendingBytes) await flushPending()
     } finally {
       handle.close()
     }

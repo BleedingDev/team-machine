@@ -605,6 +605,7 @@ function revokePreviewUri(uri: string, tracked: Set<string>) {
 }
 
 function voiceAriaLabel(connected: boolean, recorderAvailable: boolean, phase: VoicePhase) {
+  if (phase === 'loading') return 'Loading speech model. Stop voice recording'
   if (phase === 'recording') return 'Stop voice recording'
   if (phase === 'stopping') return 'Transcribing'
   if (!connected) return 'Voice unavailable'

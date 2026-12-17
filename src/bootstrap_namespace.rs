@@ -34,7 +34,7 @@ pub(crate) fn is_dead() -> bool {
 
 pub(crate) fn recovery_message(session: &str) -> String {
     format!(
-        "This session's macOS login bootstrap namespace was destroyed, usually by console logout. \
+        "[team-machine] This session's macOS login bootstrap namespace was destroyed, usually by console logout. \
          Its child processes can lose directory services, DNS and simulator services even while \
          fresh processes on the machine work. This observation does not establish a machine outage. \
          Preserve your work and use `tm session respawn {session} --resume` through the local daemon \

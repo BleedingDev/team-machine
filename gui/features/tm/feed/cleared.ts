@@ -7,74 +7,64 @@ const KEY = 'team-machine.feedCleared'
 const MAX_CLEARED = 2000
 const WRITE_DEBOUNCE_MS = 250
 
-let clearedMap: Record<string, number> = {}
-let snapshot: Readonly<Record<string, number>> = clearedMap
+let snapshot: Readonly<Record<string, number>> = {}
 const listeners = new Set<() => void>()
 let pendingWriteTimer: ReturnType<typeof setTimeout> | undefined
-let writeDirty = false
 
 function flushWrite() {
-  if (pendingWriteTimer !== undefined) {
-    clearTimeout(pendingWriteTimer)
-    pendingWriteTimer = undefined
-  }
-  if (!writeDirty) return
-  writeDirty = false
-  return writeFeedStorage(KEY, JSON.stringify(clearedMap)).catch(() => {})
-}
-
-function scheduleWrite() {
-  writeDirty = true
-  if (pendingWriteTimer !== undefined) clearTimeout(pendingWriteTimer)
-  pendingWriteTimer = setTimeout(() => {
-    pendingWriteTimer = undefined
-    void flushWrite()
-  }, WRITE_DEBOUNCE_MS)
+  if (pendingWriteTimer === undefined) return
+  clearTimeout(pendingWriteTimer)
+  pendingWriteTimer = undefined
+  return writeFeedStorage(KEY, JSON.stringify(snapshot)).catch(() => {})
 }
 
 flushOnExit(flushWrite)
 
-function notify(write: boolean) {
-  snapshot = { ...clearedMap }
-  // keep cleared state immediately readable via getFeedCleared(), while running
-  // shell/feed badge re-renders as a non-blocking transition and coalescing
-  // storage serialization across rapid PiP closes.
+function publish(next: Record<string, number>, write: boolean) {
+  snapshot = next
   startTransition(() => {
     for (const listener of listeners) listener()
   })
-  if (write) scheduleWrite()
+  if (write) {
+    clearTimeout(pendingWriteTimer)
+    pendingWriteTimer = setTimeout(flushWrite, WRITE_DEBOUNCE_MS)
+  }
 }
 
 readFeedStorage(KEY)
   .then((stored) => {
     if (!stored) return
-    const parsed = JSON.parse(stored) as Record<string, unknown>
-    for (const [key, ts] of Object.entries(parsed)) {
-      if (typeof ts === 'number' && !(key in clearedMap)) clearedMap[key] = ts
+    const next = { ...snapshot }
+    for (const [key, ts] of Object.entries(JSON.parse(stored))) {
+      if (typeof ts === 'number' && !(key in next)) next[key] = ts
     }
-    notify(false)
+    publish(next, false)
   })
   .catch(() => {})
 
 export function setFeedCleared(keys: string | readonly string[], at = Date.now()) {
-  for (const key of typeof keys === 'string' ? [keys] : keys) clearedMap[key] = at
-  const entries = Object.entries(clearedMap)
-  if (entries.length > MAX_CLEARED) {
-    entries.sort((a, b) => a[1] - b[1])
-    clearedMap = Object.fromEntries(entries.slice(entries.length - MAX_CLEARED))
+  const next = { ...snapshot }
+  for (const key of typeof keys === 'string' ? [keys] : keys) next[key] = at
+  const ids = Object.keys(next)
+  const excess = ids.length - MAX_CLEARED
+  if (excess === 1) {
+    const oldest = ids.reduce((a, b) => (next[a] <= next[b] ? a : b))
+    delete next[oldest]
+  } else if (excess > 1) {
+    ids.sort((a, b) => next[a] - next[b])
+    for (let i = 0; i < excess; i++) delete next[ids[i]]
   }
-  notify(true)
+  publish(next, true)
 }
 
 export function unmarkFeedCleared(keys: string | readonly string[]) {
-  let changed = false
+  let next: Record<string, number> | undefined
   for (const key of typeof keys === 'string' ? [keys] : keys) {
-    if (key in clearedMap) {
-      delete clearedMap[key]
-      changed = true
-    }
+    if (!(key in snapshot)) continue
+    next ??= { ...snapshot }
+    delete next[key]
   }
-  if (changed) notify(true)
+  if (next) publish(next, true)
 }
 
 export function getFeedCleared(): Readonly<Record<string, number>> {

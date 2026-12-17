@@ -24,27 +24,11 @@ test('inline permissions are sent only when the caller supplies them', () => {
   })
 })
 
-test('worktree spawn carries a stable retry identity', () => {
-  expect(apiSpawnBody({ requestId: 'mobile-spawn-1' })).toEqual({
-    command: [],
-    request_id: 'mobile-spawn-1',
-  })
-})
-
-test('worktree spawn carries an explicit session slug', () => {
-  expect(apiSpawnBody({ slug: 'source-handoff' })).toEqual({
-    command: [],
-    slug: 'source-handoff',
-  })
-})
-
-test('worktree spawn carries the parent so children nest instead of landing top-level', () => {
-  expect(apiSpawnBody({ parentId: 's16874' })).toEqual({
-    command: [],
-    parent_id: 's16874',
+test('worktree spawn preserves the request, slug and parent', () => {
+  expect(apiSpawnBody({ requestId: 'mobile-spawn-1', slug: 'child', parentId: 's16874' })).toEqual({
+    command: [], request_id: 'mobile-spawn-1', slug: 'child', parent_id: 's16874',
   })
   expect(apiSpawnBody({ parentId: null })).toEqual({ command: [] })
-  expect(apiSpawnBody({})).toEqual({ command: [] })
 })
 
 test('worktree spawn retries a lost response with the same request id', async () => {
@@ -57,14 +41,31 @@ test('worktree spawn retries a lost response with the same request id', async ()
   }) as typeof fetch
 
   try {
-    const result = await new TeamMachineClient({
-      baseUrl: 'https://working-tunnel.example.com',
-      pin: '123456',
-    }).spawnWorktree('tree-1')
+    const client = new TeamMachineClient({ baseUrl: 'https://working-tunnel.example.com', pin: '123456' })
+    const result = await client.spawnWorktree('tree-1')
     expect(result.session_id).toBe('p-created-on-first-request')
     expect(bodies).toHaveLength(2)
     expect(typeof bodies[0]?.request_id).toBe('string')
     expect(bodies[1]?.request_id).toBe(bodies[0]?.request_id)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('chat retries keep the launch token and accept only an identified session', async () => {
+  const originalFetch = globalThis.fetch
+  const bodies: unknown[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    const data = bodies.length === 1 ? { pending_launch_token: 'lt-chat' } : { pending_session_id: 'p-created' }
+    return Response.json({ error: { code: 'deadline_exceeded', data } }, { status: 504 })
+  }) as typeof fetch
+  try {
+    const client = new TeamMachineClient({ baseUrl: 'https://working-tunnel.example.com', pin: '123456' })
+    const launch = () => client.spawnSession({ cwd: '~', parentId: 'p-parent', requestId: 'chat' })
+    await expect(launch()).rejects.toMatchObject({ status: 504 })
+    expect((await launch()).session_id).toBe('p-created')
+    expect(bodies).toEqual(Array(2).fill({ cwd: '~', command: [], parent_id: 'p-parent', launch_token: 'lt-chat' }))
   } finally {
     globalThis.fetch = originalFetch
   }

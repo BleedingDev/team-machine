@@ -14,6 +14,8 @@ export type GovernorCandidate = {
   cpu_percent: number
   deadline_bound: boolean
   holds_shared_lock: boolean
+  // the heavy window priority the job runs under (`tm run --window heavy --param priority=N`), 0 outside one
+  priority: number
 }
 
 export type PausedJob = {
@@ -23,31 +25,23 @@ export type PausedJob = {
   deadline_bound: boolean
 }
 
-export type GovernorMachine = {
-  machine_id: string
-  label: string
-  online: boolean
-  last_seen_ms: number
-  cpu_idle_percent: number | null
-}
-
 export type GovernorState = {
   observed_at_ms: number
-  machine_id: string
   local_idle_percent: number
   cores: number
   quiet_held: boolean
+  quiet_waiting: boolean
   builder_only: boolean
   paused_count: number
   clocks: GovernorClocks
-  machines: GovernorMachine[]
   jobs: { paused: PausedJob[]; candidates: GovernorCandidate[] } | null
 }
 
+type Action = { root_pid: number; reason: string }
+
 const IDLE_FLOOR = 10
 const RECOVERY_IDLE = IDLE_FLOOR + 10
-const PEER_IDLE_FLOOR = 60
-const PEER_FRESH_MS = 60_000
+const WARN_MS = 60_000
 const SUSTAINED_MS = 180_000
 const HOT_CPU_PERCENT = 1
 
@@ -55,11 +49,11 @@ export function decideGovernor(state: GovernorState) {
   const now = state.observed_at_ms
   const idle = state.local_idle_percent
   const underFloor = state.quiet_held || (!state.builder_only && idle < IDLE_FLOOR)
+  const quietSoon = state.quiet_waiting && !state.quiet_held
   const clocks = { ...state.clocks }
   const base = {
     thresholds: {
       idle_floor_percent: IDLE_FLOOR,
-      peer_idle_floor_percent: PEER_IDLE_FLOOR,
       sustained_window_seconds: SUSTAINED_MS / 1000,
     },
     stop_on_resume_error: !underFloor,
@@ -67,12 +61,12 @@ export function decideGovernor(state: GovernorState) {
     reason: 'No governor action is due',
     clocks,
     inspect_candidates: false,
-    resume: [] as { root_pid: number; reason: string }[],
-    pause: null as { root_pid: number; reason: string } | null,
-    peer: null as GovernorMachine | null,
+    resume: [] as Action[],
+    pause: null as Action | null,
+    warn: [] as Action[],
   }
 
-  if (!underFloor && state.paused_count === 0) {
+  if (!underFloor && !quietSoon && state.paused_count === 0) {
     clocks.sustained_start_ms = null
     clocks.was_under_floor = false
     return { ...base, reason: 'No held jobs or CPU pressure' }
@@ -81,26 +75,52 @@ export function decideGovernor(state: GovernorState) {
   const start = clocks.sustained_start_ms ?? now
   const pauseDue = underFloor && (state.quiet_held || (now - start >= SUSTAINED_MS
     && (clocks.last_action_ms === null || now - clocks.last_action_ms >= SUSTAINED_MS)))
+  const warnDue = !state.quiet_held && (quietSoon || (underFloor && now - start >= WARN_MS))
   if (!state.jobs) {
-    return { ...base, decision: 'observe_jobs' as const, reason: 'Observe governor-owned jobs', inspect_candidates: pauseDue }
+    return { ...base, decision: 'observe_jobs' as const, reason: 'Observe governor-owned jobs', inspect_candidates: pauseDue || warnDue }
+  }
+  const { paused, candidates } = state.jobs
+  // a lone hot job is the load itself: with no quiet window to protect and no
+  // second job competing, pausing it frees nothing for anyone.
+  const loneJob = !state.quiet_held && !quietSoon
+    && candidates.filter((job) => job.cpu_percent >= HOT_CPU_PERCENT && !job.holds_shared_lock).length <= 1
+  // pause order: lower priority first, deadline-bound work last within a priority, then the youngest job.
+  const eligible = (quiet: boolean, protectDeadlines: boolean) => candidates
+    .filter((job) => !(job.deadline_bound && protectDeadlines)
+      && job.cpu_percent >= HOT_CPU_PERCENT && (quiet || !job.holds_shared_lock))
+    .sort((a, b) => a.priority - b.priority || Number(a.deadline_bound) - Number(b.deadline_bound)
+      || a.root_age_secs - b.root_age_secs || b.root_pid - a.root_pid)
+  // warn only the one job that pauses next, so a stretch of pressure moves one job at a time
+  // instead of sending every agent to the same suggested Mac at once.
+  const warnNext = (protectDeadlines: boolean, pausing: number | undefined) => {
+    if (!warnDue || loneJob) return []
+    const next = eligible(quietSoon, protectDeadlines && !quietSoon).filter((job) => job.root_pid !== pausing)
+    const reason = quietSoon
+      ? 'a quiet measurement window is queued on this machine, and heavy work outside it pauses while it runs'
+      : `this machine has been under its ${IDLE_FLOOR}% CPU idle floor for ${Math.floor((now - start) / 1000)}s; `
+        + `the governor pauses one heavy job after ${SUSTAINED_MS / 1000}s and another every ${SUSTAINED_MS / 1000}s after`
+    return next.slice(0, 1).map((job) => ({ root_pid: job.root_pid, reason }))
   }
 
   if (!underFloor) {
     clocks.sustained_start_ms = null
     if (clocks.was_under_floor) clocks.last_cleared_ms = now
     clocks.was_under_floor = false
+    base.warn = warnNext(true, undefined)
     const recoveredSince = clocks.recovery_start_ms ??= now
-    if (idle < RECOVERY_IDLE) return { ...base, reason: 'CPU recovery margin is unavailable' }
-    const sustained = now - recoveredSince >= SUSTAINED_MS
-    let headroom = idle - RECOVERY_IDLE
-    const paused = [...state.jobs.paused].sort((a, b) => a.paused_at_ms - b.paused_at_ms || a.root_pid - b.root_pid)
-    for (const job of paused) {
-      const share = job.cpu_percent !== null && state.cores > 0 ? job.cpu_percent / state.cores : Infinity
-      if (share > headroom && (base.resume.length > 0 || !sustained)) continue
-      base.resume.push({ root_pid: job.root_pid, reason: `recovery: ${idle.toFixed(1)}% idle` })
-      headroom -= share
+    if (idle >= RECOVERY_IDLE) {
+      const sustained = now - recoveredSince >= SUSTAINED_MS
+      let headroom = idle - RECOVERY_IDLE
+      for (const job of [...paused].sort((a, b) => a.paused_at_ms - b.paused_at_ms || a.root_pid - b.root_pid)) {
+        const share = job.cpu_percent !== null && state.cores > 0 ? job.cpu_percent / state.cores : Infinity
+        if (share > headroom && (base.resume.length > 0 || !sustained)) continue
+        base.resume.push({ root_pid: job.root_pid, reason: `recovery: ${idle.toFixed(1)}% idle` })
+        headroom -= share
+      }
     }
-    return base.resume.length ? { ...base, decision: 'apply' as const, reason: 'Resume jobs that fit recovery headroom' } : base
+    if (base.resume.length) return { ...base, decision: 'apply' as const, reason: 'Resume jobs that fit recovery headroom' }
+    if (base.warn.length) return { ...base, decision: 'apply' as const, reason: 'Warn the jobs a queued quiet window will pause' }
+    return { ...base, reason: idle < RECOVERY_IDLE ? 'CPU recovery margin is unavailable' : base.reason }
   }
 
   clocks.sustained_start_ms = start
@@ -108,32 +128,22 @@ export function decideGovernor(state: GovernorState) {
   clocks.was_under_floor = true
   const protectDeadlines = !state.quiet_held && idle >= IDLE_FLOOR / 2
   if (protectDeadlines) {
-    base.resume = state.jobs.paused.filter((job) => job.deadline_bound).map((job) => ({
+    base.resume = paused.filter((job) => job.deadline_bound).map((job) => ({
       root_pid: job.root_pid,
       reason: `deadline-bound job released above the danger line: ${idle.toFixed(1)}% idle`,
     }))
   }
-  if (pauseDue) {
-    const eligible = state.jobs.candidates
-      .filter((job) => !(job.deadline_bound && protectDeadlines)
-        && job.cpu_percent >= HOT_CPU_PERCENT && (state.quiet_held || !job.holds_shared_lock))
-      .sort((a, b) => Number(a.deadline_bound) - Number(b.deadline_bound)
-        || a.root_age_secs - b.root_age_secs || b.root_pid - a.root_pid)
-    const job = eligible[0]
-    if (job) {
-      base.pause = {
-        root_pid: job.root_pid,
-        reason: state.quiet_held
-          ? 'outside the window for a held quiet measurement'
-          : `after ${Math.floor((now - start) / 1000)}s below the idle floor`,
-      }
-      base.peer = state.machines
-        .filter((peer) => peer.machine_id !== state.machine_id && peer.online
-          && now - peer.last_seen_ms <= PEER_FRESH_MS && (peer.cpu_idle_percent ?? 0) >= PEER_IDLE_FLOOR)
-        .sort((a, b) => (b.cpu_idle_percent ?? 0) - (a.cpu_idle_percent ?? 0))[0] ?? null
+  const job = pauseDue && !loneJob ? eligible(state.quiet_held, protectDeadlines)[0] : undefined
+  if (job) {
+    base.pause = {
+      root_pid: job.root_pid,
+      reason: state.quiet_held
+        ? 'outside the window for a held quiet measurement'
+        : `after ${Math.floor((now - start) / 1000)}s below the idle floor`,
     }
   }
-  if (base.resume.length || base.pause) {
+  base.warn = warnNext(protectDeadlines, job?.root_pid)
+  if (base.resume.length || base.pause || base.warn.length) {
     return {
       ...base,
       decision: 'apply' as const,
@@ -145,5 +155,5 @@ export function decideGovernor(state: GovernorState) {
 
 export default defineRule<'governor'>((ctx, request) => {
   const decision = decideGovernor(ctx.state as GovernorState)
-  return request.include_idle_alert_settings ? { ...decision, idle_alert_settings: IDLE_ALERT_SETTINGS } : decision
+  return request.include_idle_alert_settings ? { ...decision, idle_thresholds: IDLE_ALERT_SETTINGS } : decision
 })

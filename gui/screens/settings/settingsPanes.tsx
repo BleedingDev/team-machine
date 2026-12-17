@@ -1,4 +1,4 @@
-import { style } from 'one'
+import { style, useRouter } from 'one'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { IS_MACOS } from '~/features/tm/platform'
 import { column } from '~/interface/layout'
@@ -25,6 +25,24 @@ export function useActiveSettingsPane(): SettingsPaneId {
 }
 
 export const SettingsPaneContext = createContext<SettingsPaneId | null>(null)
+
+// settings shown in the workspace's dialog: it carries the close and keeps the
+// open page, so moving between pages stays inside it
+export type SettingsDialogControl = {
+  page?: string
+  open(page?: string): void
+  close(after?: () => void): void
+}
+export const SettingsInDialog = createContext<SettingsDialogControl | null>(null)
+
+export function useOpenSettingsPage() {
+  const dialog = useContext(SettingsInDialog)
+  const router = useRouter()
+  return (page: string) => {
+    if (dialog) dialog.open(page)
+    else router.push(`/settings/${page}` as never)
+  }
+}
 
 const macPaneStack = style(column, { gap: 18 })
 

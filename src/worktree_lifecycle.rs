@@ -2076,6 +2076,8 @@ fn run_retirement_command(
     let window = retirement_window_until(parallel, deadline_secs)?;
     if let Some(deadline) = deadline_secs {
         command.env("TM_TRASH_STEP_DEADLINE", deadline.to_string());
+        // wait within this step's deadline instead of failing immediately when another drain holds the lock.
+        command.env("TM_TRASH_DRAIN_WAIT", "1");
     }
     if parallel {
         command.env("TM_PRUNE_DELETE_SLOTS", PARALLEL_DELETE_SLOTS.to_string());
@@ -2469,7 +2471,6 @@ fn drain_retired_entries(
                                 &marker.original_path,
                                 &path,
                             ) {
-                                record_salvage_failure(&path, &error);
                                 report.rows.push(ReleaseReport {
                                     path: path.to_string_lossy().into_owned(),
                                     worktree_id: marker.worktree_id,
@@ -2478,6 +2479,9 @@ fn drain_retired_entries(
                                         "trash; receipt missing, kept, source not salvaged to origin: {error:#}"
                                     ),
                                 });
+                                if defer_or_record_salvage_failure(&path, &error) {
+                                    return false;
+                                }
                                 continue;
                             } else {
                                 "receipt missing, source clean or salvaged to origin"
@@ -2636,13 +2640,15 @@ fn drain_retired_entries(
                 &path,
             )
         {
-            record_salvage_failure(&path, &error);
             report.rows.push(ReleaseReport {
                 path: path.to_string_lossy().into_owned(),
                 worktree_id: marker.worktree_id,
                 action: ReleaseAction::Kept,
                 detail: format!("trash; kept, source not salvaged to origin: {error:#}"),
             });
+            if defer_or_record_salvage_failure(&path, &error) {
+                return false;
+            }
             continue;
         }
         if let Err(error) = fs::remove_file(path.join(ARCHIVE_SALVAGE_FAILED_FILE))
@@ -3726,6 +3732,13 @@ pub(crate) fn release_own_attachment_as(
     Ok(managed)
 }
 
+fn attachment_record(service: &GitOperations, path: &Path) -> Result<Option<ManagedWorktree>> {
+    // an archived checkout can leave its path to a new, unmanaged worktree.
+    Ok(service.find_managed_by_path(path)?.filter(|record| {
+        record.lifecycle == ManagedLifecycle::Active || !service.receipt_retired_at(record, path)
+    }))
+}
+
 pub fn attach_session(path: &Path, session_id: &str) -> Result<()> {
     if inside_primary_checkout(path) {
         return Ok(());
@@ -3736,11 +3749,11 @@ pub fn attach_session(path: &Path, session_id: &str) -> Result<()> {
     // the ledger is written atomically, so an unlocked read answers whether
     // this path is managed. a primary checkout never is, and a launch there
     // must not wait on a repository lock another operation holds.
-    if service.find_managed_by_path(path)?.is_none() {
+    if attachment_record(&service, path)?.is_none() {
         return Ok(());
     }
     let _lock = service.lock()?;
-    let Some(mut managed) = service.find_managed_by_path(path)? else {
+    let Some(mut managed) = attachment_record(&service, path)? else {
         return Ok(());
     };
     if managed.lifecycle != ManagedLifecycle::Active {
@@ -3764,7 +3777,7 @@ pub fn attach_launch(path: &Path, session_id: &str, caller: Option<&str>) -> Res
     if let Some(caller) = caller.filter(|id| crate::session_id::is_canonical(id))
         && !inside_primary_checkout(path)
         && let Some(service) = open_for_path(path)?
-        && service.find_managed_by_path(path)?.is_some()
+        && attachment_record(&service, path)?.is_some()
     {
         let local = crate::machine::this_machine_id();
         let owner = if session::load_record(caller).ok().is_some_and(|record| {
@@ -4057,88 +4070,6 @@ impl std::fmt::Display for CustodyChanged {
 
 impl std::error::Error for CustodyChanged {}
 
-/// Trees whose exit release would snapshot ownerless work: dirty or unpublished commits with no other live holder and no open task naming the tree. `tm finish` refuses on these instead of producing another orphan snapshot. Local evidence first (git status, local refs, live session rows, ledger, lock files) so a loaded host or unreachable remote never strands a finisher; only a clean tree that still reads unpublished gets one bounded remote read via the shared publication check, which fails closed. Unknown holder evidence keeps the tree, like the releaser.
-pub(crate) fn finish_custody_blockers(record: &session::SessionRecord) -> Result<Vec<String>> {
-    let trees = successor_custody_inventory(std::slice::from_ref(record), false)?;
-    if trees.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mounts = crate::windows::configured_local_policy()?.storage_mounts;
-    let live = LiveSessions::load()?;
-    let mut blockers = Vec::new();
-    for tree in &trees {
-        // a retirement that moved the root aside left its receipt and nothing on disk to lose; git failing in a missing directory reads as dirty. only a tree proven gone counts; a stalled or unmounted volume keeps it.
-        if tree_directory(&tree.path, &mounts) == TreeDirectory::Gone {
-            continue;
-        }
-        let dirty = finish_worktree_is_dirty(&tree.path);
-        let mut unpublished = locally_unpublished(&tree.path);
-        if unpublished && !dirty && drift::unpublished_local_commits(&tree.path) == Some(0) {
-            unpublished = false;
-        }
-        if !dirty && !unpublished {
-            continue;
-        }
-        if tree.managed.as_ref().is_some_and(|managed| {
-            scheduled_exit_owner(managed).is_some_and(|owner| owner == record.id)
-        }) || finish_tree_kept(&live, tree, &record.id)?
-        {
-            continue;
-        }
-        let mut states = Vec::new();
-        if dirty {
-            states.push("uncommitted changes");
-        }
-        if unpublished {
-            states.push("unpublished commits");
-        }
-        blockers.push(format!("{} ({})", tree.path.display(), states.join(", ")));
-    }
-    blockers.sort();
-    Ok(blockers)
-}
-
-/// Whether anything besides the finisher keeps `tree`: another live session in it, a live or unanswerable holder, a human lock, or an open task naming it. The finisher's own shell or child cannot take custody on exit; the process scan is left to exit release since it would always see the finisher's harness.
-fn finish_tree_kept(live: &LiveSessions, tree: &CustodyTree, caller: &str) -> Result<bool> {
-    if live
-        .owners_of(&tree.path)
-        .iter()
-        .any(|id| !is_caller(id, Some(caller)))
-    {
-        return Ok(true);
-    }
-    if task_keeps_tree(
-        tree.managed.as_ref().and_then(|m| m.task_id.as_deref()),
-        &tree.path,
-    ) {
-        return Ok(true);
-    }
-    if human_lock(&tree.path)? {
-        return Ok(true);
-    }
-    let mut holders = Vec::new();
-    if let Some(managed) = tree.managed.as_ref() {
-        holders.extend(managed.attached_sessions.iter().cloned());
-        holders.extend(managed.creator_session.iter().cloned());
-    }
-    if let Some(holder) = lock_reason(&tree.path)?
-        .as_deref()
-        .and_then(|reason| reason.strip_prefix(LOCK_REASON_PREFIX).map(str::to_owned))
-    {
-        holders.push(holder);
-    }
-    for holder in holders {
-        if is_caller_or_child(&holder, caller) {
-            continue;
-        }
-        match live.holder_state(&holder)? {
-            HolderState::Live | HolderState::WaitingForPeer => return Ok(true),
-            HolderState::Dead => {}
-        }
-    }
-    Ok(false)
-}
-
 pub(crate) struct WorktreeHolders {
     pub(crate) in_use: bool,
     // keep adoption serialized with the adapter's cleanup, not just its census.
@@ -4217,84 +4148,6 @@ pub(crate) fn held_worktree_paths(record: &session::SessionRecord) -> Result<Vec
         }
     }
     Ok(paths)
-}
-
-fn finish_gate_git(path: &Path, args: &[&str]) -> Option<String> {
-    crate::git::git_output(path, args)
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-// every commit in HEAD but not in `base` already has its patch there:
-// `git cherry` marks those `-`, so no `+` line means nothing unlanded.
-// an unknown base or no merge base proves nothing and stays unpublished.
-fn patch_landed(path: &Path, base: &str) -> bool {
-    crate::drift::cherry_landed(path, base, "HEAD")
-}
-
-// the remote default branch behind a local-only read: each remote's
-// advertised default first, then the `origin/main` land writes to.
-fn remote_default_base(path: &Path) -> Option<String> {
-    let git = |args: &[&str]| finish_gate_git(path, args);
-    for remote in git(&["remote"])
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect::<Vec<_>>()
-    {
-        if let Some(head) = git(&["symbolic-ref", &format!("refs/remotes/{remote}/HEAD")])
-            && !head.is_empty()
-        {
-            return Some(head);
-        }
-    }
-    git(&["rev-parse", "--verify", "refs/remotes/origin/main"])
-        .map(|_| "refs/remotes/origin/main".to_string())
-}
-
-/// Local-only publication proof for the finish gate: ahead of the known upstream, or (no upstream) HEAD contained in no remote-tracking ref. Never touches the network: a stale ref errs toward unpublished. No remotes or an unborn HEAD is not unpublished. `tm run land` cherry-picks under a new sha, so a landed worker reads ahead with its old sha contained nowhere: patch-ids (`git cherry` with no `+`) prove that case published in both branches.
-fn locally_unpublished(path: &Path) -> bool {
-    let git = |args: &[&str]| finish_gate_git(path, args);
-    let Ok(head) = crate::git::git_output(path, &["rev-parse", "--verify", "HEAD"]) else {
-        return true;
-    };
-    if !head.status.success() {
-        return false;
-    }
-    let head = String::from_utf8_lossy(&head.stdout);
-    let head = head.trim();
-    let Some(remotes) = git(&["remote"]) else {
-        return true;
-    };
-    if remotes.is_empty() {
-        return false;
-    }
-    // a local upstream (`git checkout -b` off main records one) says nothing
-    // about the remote, so only a remote-tracking upstream proves anything.
-    if let Some(upstream) = git(&["rev-parse", "--symbolic-full-name", "@{upstream}"])
-        && upstream.starts_with("refs/remotes/")
-    {
-        let ahead = git(&["rev-list", "--count", &format!("{upstream}..HEAD")])
-            .and_then(|count| count.parse::<u64>().ok())
-            .is_none_or(|count| count > 0);
-        if !ahead {
-            return false;
-        }
-        return !patch_landed(path, &upstream);
-    }
-    // pushed without a tracking ref still counts as published.
-    if git(&["for-each-ref", "--format=%(objectname)", "refs/remotes"])
-        .is_some_and(|tips| tips.lines().any(|tip| tip == head))
-    {
-        return false;
-    }
-    if git(&["branch", "-r", "--contains", "HEAD"]).is_some_and(|branches| !branches.is_empty()) {
-        return false;
-    }
-    remote_default_base(path).is_none_or(|base| !patch_landed(path, &base))
 }
 
 /// Adopt every custody tree of `targets` for `successor`, so a fresh respawn
@@ -5876,19 +5729,6 @@ fn same_session(holder: &str, caller: Option<&str>) -> bool {
         holder.split('@').next() == caller.split('@').next() && is_caller(holder, Some(caller))
     })
 }
-
-fn is_caller_or_child(holder: &str, caller: &str) -> bool {
-    if is_caller(holder, Some(caller)) {
-        return true;
-    }
-    if holder.contains('@') {
-        return false;
-    }
-    session::load_record(holder)
-        .ok()
-        .is_some_and(|record| record.parent_id.as_deref() == Some(caller))
-}
-
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 struct PendingExitRelease {
     path: String,
@@ -7773,17 +7613,22 @@ impl ProcessPins {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         #[cfg(target_os = "macos")]
-        let program = Path::new("/usr/sbin/lsof");
-        #[cfg(not(target_os = "macos"))]
-        let program = Path::new("lsof");
-        phase("inspecting process files and cwd (5s deadline)");
-        // a loaded host can stall the host-wide scan past the first deadline. a timeout says nothing about holders, so rerun it once with a longer deadline; any other failure still holds the tree.
-        let mut snapshot = match Self::scan_with(program, Duration::from_secs(5)) {
-            Err(error) if error.contains("timed out") => {
-                phase("process inspection timed out; retrying (30s deadline)");
-                Self::scan_with(program, Duration::from_secs(30))?
+        let mut snapshot = {
+            let program = Path::new("/usr/sbin/lsof");
+            phase("inspecting process files and cwd (5s deadline)");
+            // a loaded host can stall the host-wide scan past the first deadline. a timeout says nothing about holders, so rerun it once with a longer deadline; any other failure still holds the tree.
+            match Self::scan_with(program, Duration::from_secs(5)) {
+                Err(error) if error.contains("timed out") => {
+                    phase("process inspection timed out; retrying (30s deadline)");
+                    Self::scan_with(program, Duration::from_secs(30))?
+                }
+                result => result?,
             }
-            result => result?,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut snapshot = {
+            phase("inspecting /proc files, cwd and maps");
+            scan_proc_pins(Instant::now() + Duration::from_secs(30))?
         };
         if !snapshot.pins.iter().any(|pin| pin.command == "git") {
             return Ok(snapshot);
@@ -7802,50 +7647,41 @@ impl ProcessPins {
         Ok(snapshot)
     }
 
+    #[cfg(target_os = "macos")]
     fn scan_with(program: &Path, budget: Duration) -> std::result::Result<ProcessSnapshot, String> {
         Self::scan_with_runner(program, budget, Self::scan_files)
     }
 
+    #[cfg(target_os = "macos")]
     fn scan_with_runner(
         program: &Path,
         budget: Duration,
         runner: impl Fn(&Path, &[&str], Instant) -> std::result::Result<ProcessSnapshot, String> + Sync,
     ) -> std::result::Result<ProcessSnapshot, String> {
-        #[cfg(target_os = "macos")]
-        {
-            // -X bypasses vm traversal and cwd inspection; the other scan
-            // selects only cwd, thread cwd and mappings. run the disjoint
-            // inspections together under the same deadline, rather than one
-            // unrestricted walk through all host process resources.
-            let deadline = Instant::now() + budget;
-            let (files, special) = std::thread::scope(|scope| {
-                let files = scope.spawn(|| runner(program, &["-X"], deadline));
-                let special = runner(program, &["-d", "cwd,twd,txt"], deadline);
-                (files.join(), special)
-            });
-            let mut snapshot =
-                files.map_err(|_| "file holder inspection panicked".to_string())??;
-            let special = special?;
-            snapshot.pins.extend(special.pins);
-            snapshot
-                .inaccessible_mounts
-                .extend(special.inaccessible_mounts);
-            let mut seen = std::collections::HashSet::new();
-            snapshot
-                .pins
-                .retain(|pin| seen.insert((pin.pid.clone(), pin.path.clone())));
-            Ok(snapshot)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            // on linux -X skips tcp/udp inspection but retains cwd and mappings. lsof lists every renamed thread as its own process with every mapping, which made the walk outlast both deadlines on a loaded builder. -K i reports each process once; threads that unshared their cwd or fd table are read from /proc below, in under 1s.
-            let deadline = Instant::now() + budget;
-            let mut snapshot = runner(program, &["-X", "-K", "i"], deadline)?;
-            snapshot.pins.extend(thread_only_pins(deadline)?);
-            Ok(snapshot)
-        }
+        // -X bypasses vm traversal and cwd inspection; the other scan
+        // selects only cwd, thread cwd and mappings. run the disjoint
+        // inspections together under the same deadline, rather than one
+        // unrestricted walk through all host process resources.
+        let deadline = Instant::now() + budget;
+        let (files, special) = std::thread::scope(|scope| {
+            let files = scope.spawn(|| runner(program, &["-X"], deadline));
+            let special = runner(program, &["-d", "cwd,twd,txt"], deadline);
+            (files.join(), special)
+        });
+        let mut snapshot = files.map_err(|_| "file holder inspection panicked".to_string())??;
+        let special = special?;
+        snapshot.pins.extend(special.pins);
+        snapshot
+            .inaccessible_mounts
+            .extend(special.inaccessible_mounts);
+        let mut seen = std::collections::HashSet::new();
+        snapshot
+            .pins
+            .retain(|pin| seen.insert((pin.pid.clone(), pin.path.clone())));
+        Ok(snapshot)
     }
 
+    #[cfg(target_os = "macos")]
     fn scan_files(
         program: &Path,
         selection: &[&str],
@@ -7869,6 +7705,7 @@ impl ProcessPins {
         )
     }
 
+    #[cfg(target_os = "macos")]
     fn inspect_output(
         output: std::io::Result<std::process::Output>,
     ) -> std::result::Result<ProcessSnapshot, String> {
@@ -8097,29 +7934,30 @@ fn without_own_git_readers(
         .collect()
 }
 
-/// paths a non-leader thread holds that its process does not. threads
-/// normally share one cwd and fd table, but unshare(CLONE_FS) and
-/// unshare(CLONE_FILES) give a thread its own, and `lsof -K i` reads only the
-/// leader's. unreadable entries (exited tasks, other users' processes) are
-/// skipped, as lsof reports them without a path.
+/// read cwd, executable, descriptors and file mappings straight from `/proc`:
+/// `lsof` stats every descriptor and fuse/overlay mount on loaded linux builders
+/// and stalls past the pass timeout.
 #[cfg(not(target_os = "macos"))]
-fn thread_only_pins(deadline: Instant) -> std::result::Result<Vec<ProcessPin>, String> {
-    fn links(dir: &Path) -> std::collections::HashMap<String, PathBuf> {
-        let mut found = std::collections::HashMap::new();
-        for name in ["cwd", "root"] {
+fn scan_proc_pins(deadline: Instant) -> std::result::Result<ProcessSnapshot, String> {
+    fn collect_links(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for name in ["cwd", "root", "exe"] {
             if let Ok(target) = fs::read_link(dir.join(name)) {
-                found.insert(name.to_owned(), target);
+                found.push(target);
             }
         }
         for fd in fs::read_dir(dir.join("fd")).into_iter().flatten().flatten() {
             if let Ok(target) = fs::read_link(fd.path()) {
-                found.insert(format!("fd/{}", fd.file_name().to_string_lossy()), target);
+                found.push(target);
             }
         }
         found
     }
     let own = std::process::id().to_string();
-    let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<(String, PathBuf)> = std::collections::HashSet::new();
+    let mut canonical: std::collections::HashMap<PathBuf, PathBuf> =
+        std::collections::HashMap::new();
+    let mut pins = Vec::new();
     let processes =
         fs::read_dir("/proc").map_err(|error| format!("could not read /proc: {error}"))?;
     for process in processes.flatten() {
@@ -8130,37 +7968,53 @@ fn thread_only_pins(deadline: Instant) -> std::result::Result<Vec<ProcessPin>, S
         if Instant::now() > deadline {
             return Err("process inspection timed out".to_string());
         }
-        let Ok(tasks) = fs::read_dir(process.path().join("task")) else {
-            continue;
-        };
-        let held = links(&process.path());
-        let command = fs::read_to_string(process.path().join("comm"))
+        let proc_dir = process.path();
+        let command = fs::read_to_string(proc_dir.join("comm"))
             .unwrap_or_default()
             .trim_end()
             .to_owned();
         if command == "watchman" || command == "mutagen" {
             continue;
         }
-        for task in tasks
+        let mut raw_paths = collect_links(&proc_dir);
+        if let Ok(maps) = fs::read_to_string(proc_dir.join("maps")) {
+            for line in maps.lines() {
+                if let Some(index) = line.find('/') {
+                    let mapped = &line[index..];
+                    let mapped = mapped.strip_suffix(" (deleted)").unwrap_or(mapped);
+                    raw_paths.push(PathBuf::from(mapped));
+                }
+            }
+        }
+        for task in fs::read_dir(proc_dir.join("task"))
+            .into_iter()
+            .flatten()
             .flatten()
             .filter(|task| task.file_name() != pid.as_str())
         {
-            for (name, path) in links(&task.path()) {
-                if held.get(&name) == Some(&path)
-                    || !path.starts_with("/")
-                    || path.starts_with("/dev/")
-                {
-                    continue;
-                }
-                out.push(ProcessPin {
+            raw_paths.extend(collect_links(&task.path()));
+        }
+        for raw in raw_paths {
+            if !raw.starts_with("/") || raw.starts_with("/dev/") {
+                continue;
+            }
+            let path = canonical
+                .entry(raw)
+                .or_insert_with_key(|raw| fs::canonicalize(raw).unwrap_or_else(|_| raw.clone()))
+                .clone();
+            if seen.insert((pid.clone(), path.clone())) {
+                pins.push(ProcessPin {
                     pid: pid.clone(),
                     command: command.clone(),
-                    path: fs::canonicalize(&path).unwrap_or(path),
+                    path,
                 });
             }
         }
     }
-    Ok(out)
+    Ok(ProcessSnapshot {
+        pins,
+        inaccessible_mounts: Vec::new(),
+    })
 }
 
 fn process_parents() -> std::result::Result<std::collections::HashMap<u32, u32>, String> {
@@ -8215,6 +8069,7 @@ fn pins_descend_from(
 /// canonicalized once, so repeated fds do not multiply filesystem work.
 /// every `n` line counts, whatever its `f` type: cwd, twd (per-thread cwd),
 /// txt (mapped executable) and open files all pin the tree.
+#[cfg(any(target_os = "macos", test))]
 fn parse_lsof_paths(text: &str) -> Vec<ProcessPin> {
     let own = std::process::id().to_string();
     let mut pid = "";
@@ -9323,47 +9178,6 @@ fn worktree_is_dirty(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
-pub(crate) fn finish_worktree_is_dirty(path: &Path) -> bool {
-    let output = crate::git::git_output(
-        path,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    );
-    let Ok(output) = output else { return true };
-    if !output.status.success() {
-        return true;
-    }
-    let mut unstaged_modified = Vec::new();
-    for row in output.stdout.split(|byte| *byte == 0) {
-        if row.is_empty() {
-            continue;
-        }
-        if let Some(relative) = row.strip_prefix(b"?? ") {
-            let Ok(name) = std::str::from_utf8(relative) else {
-                return true;
-            };
-            if !crate::activity::is_generated_agy_plugin_file(&path.join(name), relative) {
-                return true;
-            }
-            continue;
-        }
-        if let Some(relative) = row.strip_prefix(b" M ")
-            && let Ok(name) = std::str::from_utf8(relative)
-        {
-            unstaged_modified.push(name);
-            continue;
-        }
-        return true;
-    }
-    if unstaged_modified.is_empty() {
-        return false;
-    }
-    // --no-optional-locks leaves stat/smudge mismatches unrefreshed in the index;
-    // verify actual content against HEAD so unchanged regenerations read clean.
-    let mut args = vec!["diff", "--quiet", "HEAD", "--"];
-    args.extend(unstaged_modified);
-    !crate::git::git_output(path, &args).is_ok_and(|output| output.status.success())
-}
-
 /// Genuinely untracked work only: gitignored build and dependency output
 /// (node_modules, dist, target, ...) is reproducible and does not justify the
 /// archive window below. A tree whose only non-clean
@@ -9772,20 +9586,22 @@ fn is_pushed_salvage_receipt(receipt: &str) -> bool {
 }
 
 /// the failure marker must not recreate an entry another deleter already removed.
-fn record_salvage_failure(entry: &Path, error: &anyhow::Error) {
+fn defer_or_record_salvage_failure(entry: &Path, error: &anyhow::Error) -> bool {
     if error
         .downcast_ref::<std::io::Error>()
         .is_some_and(is_cleanup_deferral)
-        || !entry.is_dir()
     {
-        return;
+        return true;
     }
-    if let Err(write_error) = crate::paths::atomic_write_private(
-        &entry.join(ARCHIVE_SALVAGE_FAILED_FILE),
-        format!("{error:#}").as_bytes(),
-    ) {
+    if entry.is_dir()
+        && let Err(write_error) = crate::paths::atomic_write_private(
+            &entry.join(ARCHIVE_SALVAGE_FAILED_FILE),
+            format!("{error:#}").as_bytes(),
+        )
+    {
         tracing::warn!(entry = %entry.display(), %write_error, "could not record salvage failure");
     }
+    false
 }
 
 /// push the retired tree's uncommitted tracked and untracked source to a
@@ -9991,21 +9807,7 @@ fn is_linked_worktree_root(path: &Path) -> bool {
 }
 
 pub(crate) fn git_common_dir(path: &Path) -> Option<PathBuf> {
-    let output = Command::new("git")
-        .args(["-C"])
-        .arg(path)
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let dir = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if dir.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(dir))
-    }
+    crate::git::common_dir(path).ok()
 }
 
 pub(crate) fn primary_checkout(common_dir: &Path) -> Option<PathBuf> {
@@ -10405,6 +10207,18 @@ mod tests {
             !landed_path.exists(),
             "work pushed to main is published, whatever the local branch is called"
         );
+        git_ok(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                &landed.managed.canonical_path,
+                "HEAD",
+            ],
+        );
+        attach_session(&landed_path, "next-worker").expect("launch in reused path");
+        assert!(lock_reason(&landed_path).unwrap().is_none());
     }
 
     #[test]
@@ -11871,69 +11685,11 @@ mod tests {
             &["switch", "-q", "-c", "tm/work", "--track", "origin/main"],
         );
         commit("work");
-        assert!(locally_unpublished(&work));
         assert!(drift::unpublished_local_commits(&work) != Some(0));
         git_ok(&work, &["push", "-q", "-u", "origin", "tm/work"]);
-        assert!(
-            locally_unpublished(&work),
-            "the narrow refspec stores no tracking ref"
-        );
         assert!(drift::unpublished_local_commits(&work) == Some(0));
         commit("more");
         assert!(drift::unpublished_local_commits(&work) != Some(0));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn finishing_worker_respects_live_parent_worktree_custody() {
-        let _home = crate::machine::TempStateHome::new();
-        let root = tempfile::tempdir().unwrap();
-        let repo = seeded_repo(root.path());
-        let created = crate::commands::worktree::ensure(
-            &repo,
-            "parent-custody",
-            None,
-            Some("HEAD"),
-            false,
-            false,
-        )
-        .unwrap();
-        let path = PathBuf::from(&created.managed.canonical_path);
-        let (parent, _parent_guard, _) = live_session("s-parent-custody", repo.clone());
-        let (mut child, _child_guard, _) = live_session("s-child-custody", path.clone());
-        child.parent_id = Some(parent.id.clone());
-        crate::session::write_record_at(&crate::paths::record_path(&child.id).unwrap(), &child)
-            .unwrap();
-        let (mut helper, _helper_guard, _) = live_session("s-helper-custody", repo.clone());
-        helper.parent_id = Some(child.id.clone());
-        crate::session::write_record_at(&crate::paths::record_path(&helper.id).unwrap(), &helper)
-            .unwrap();
-        let live = LiveSessions::load().unwrap();
-        let mut managed = created.managed;
-        managed.creator_session = Some(parent.id.clone());
-        managed.attached_sessions = vec![parent.id.clone(), child.id.clone()];
-        let mut tree = CustodyTree {
-            repository: repo,
-            path: path.clone(),
-            managed: Some(managed),
-            lock: None,
-        };
-        assert!(finish_tree_kept(&live, &tree, &child.id).unwrap());
-        assert!(matches!(
-            release_hold(
-                &path,
-                tree.managed.as_ref(),
-                &live,
-                &ProcessPins::load(),
-                Some(&child.id)
-            )
-            .unwrap(),
-            Hold::Held(_)
-        ));
-        let managed = tree.managed.as_mut().unwrap();
-        managed.creator_session = Some(child.id.clone());
-        managed.attached_sessions = vec![child.id.clone(), helper.id.clone()];
-        assert!(!finish_tree_kept(&live, &tree, &child.id).unwrap());
     }
 
     #[test]
@@ -12083,65 +11839,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn finish_worktree_treats_unchanged_content_filter_rewrite_as_clean() {
-        let root = tempfile::tempdir().expect("temp root");
-        let repo = root.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@e"])
-                .args(args)
-                .status()
-                .expect("git run");
-            assert!(status.success(), "git {args:?} failed");
-        };
-        git(&["init", "-q"]);
-        git(&["config", "filter.smudgetest.clean", "tr A-Z a-z"]);
-        git(&["config", "filter.smudgetest.smudge", "tr a-z A-Z"]);
-        fs::write(
-            repo.join(".gitattributes"),
-            "generated.ts filter=smudgetest
-",
-        )
-        .unwrap();
-        fs::write(
-            repo.join("generated.ts"),
-            "export const x = 1;
-",
-        )
-        .unwrap();
-        git(&["add", ".gitattributes", "generated.ts"]);
-        git(&["commit", "-q", "-m", "init"]);
-
-        // writing clean-form bytes directly creates a size/stat mismatch vs smudged checkout
-        // that status --porcelain=v1 flags as unstaged M while diff HEAD sees identical content.
-        fs::write(
-            repo.join("generated.ts"),
-            "export const x = 1;
-",
-        )
-        .unwrap();
-        assert!(
-            !finish_worktree_is_dirty(&repo),
-            "unchanged clean content must not block finish"
-        );
-
-        fs::write(
-            repo.join("generated.ts"),
-            "export const x = 2;
-",
-        )
-        .unwrap();
-        assert!(
-            finish_worktree_is_dirty(&repo),
-            "real content change must still block finish"
-        );
-    }
-
     #[test]
     fn orphan_marker_keeps_unproven_entry_and_reconciles_proven_custody() {
         let (_home, root, repo) = pending_repo();
@@ -12270,7 +11967,12 @@ mod tests {
             serde_json::to_vec(&marker).unwrap(),
         )
         .unwrap();
-        fs::write(entry.join(ARCHIVE_SALVAGE_FAILED_FILE), "push refused\n").unwrap();
+        let busy = std::io::Error::from(std::io::ErrorKind::Interrupted);
+        assert!(defer_or_record_salvage_failure(&entry, &busy.into()));
+        assert!(!entry.join(ARCHIVE_SALVAGE_FAILED_FILE).exists());
+        let refused = anyhow::anyhow!("push refused");
+        assert!(!defer_or_record_salvage_failure(&entry, &refused));
+        assert!(entry.join(ARCHIVE_SALVAGE_FAILED_FILE).exists());
 
         let drain = || {
             let mut report = SweepReport::default();

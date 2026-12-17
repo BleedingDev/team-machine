@@ -738,6 +738,7 @@ pub enum TaskRequest {
         parent: Option<String>,
         assignee: Option<String>,
         labels: Vec<String>,
+        search: Option<String>,
         all_projects: bool,
         all: bool,
         global: bool,
@@ -1472,6 +1473,10 @@ pub enum Invocation {
     SetupShell(SetupShellRequest),
     /// Install git hooks + note sync tying commits to their Team Machine session.
     SetupGit(SetupGitRequest),
+    SetupWorkspace {
+        path: Option<PathBuf>,
+        remove: bool,
+    },
     /// Inspect, plan, or apply ended PTY history retention.
     Retention(crate::commands::retention::RetentionRequest),
     /// Inspect or rename this machine's stable identity.
@@ -1853,6 +1858,11 @@ enum SessionCommand {
     Shell { target: String },
     #[command(about = "Read the inbox: what agents have sent you")]
     Inbox(InboxArgs),
+    // the spellings agents reach for first; same commands as `tm show` and `tm list`.
+    #[command(hide = true, alias = "status")]
+    Show(ShowArgs),
+    #[command(hide = true, alias = "ls")]
+    List(ListArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1962,6 +1972,14 @@ struct WaitArgs {
     exec: Option<String>,
     #[arg(
         long,
+        value_names = ["PATH", "PATTERN"],
+        num_args = 2,
+        conflicts_with_all = ["job", "target", "exec", "reply", "task", "board", "pid", "process_exit", "list", "supervise", "cancel", "transfer", "open"],
+        help = "Wake when a complete line in a file matches the regular expression and print that line"
+    )]
+    file_contains: Vec<String>,
+    #[arg(
+        long,
         requires = "exec",
         help = "Rearm this --exec watcher after a reboot with its original deadline. Reply, task, board and delayed-wake watchers always recover on their own; a local PID watch is recorded as exited"
     )]
@@ -2037,7 +2055,7 @@ struct WaitArgs {
     session: Option<String>,
     #[arg(
         long,
-        help = "Run --exec or resolve --pid on this machine instead of the workspace's execution target"
+        help = "Run --exec, --file-contains or --pid on this machine instead of the workspace's execution target"
     )]
     local: bool,
     #[arg(
@@ -2450,7 +2468,7 @@ struct RunArgs {
         long = "wait-timeout",
         value_name = "DURATION",
         help_heading = "Jobs & Windows",
-        help = "Maximum duration to wait when --wait is enabled (e.g. 30s, 5m)"
+        help = "Maximum duration to wait when --wait is enabled (e.g. 30s, 5m). For a heavy or narrow window with --max, this bounds admission and --max bounds the admitted command"
     )]
     wait_timeout: Option<String>,
     #[arg(
@@ -2956,7 +2974,7 @@ struct ExecArgs {
     #[arg(
         long = "timeout",
         value_name = "DURATION",
-        help = "Peer: maximum wait for launch acknowledgement plus command output (e.g. 30s, 5m, default: 45m); relay launch delivery expires separately. Automatic: forwarded to the dispatcher as timeout_ms / bounds local command execution"
+        help = "Peer wait for launch and output (e.g. 30s, 5m, default 45m). An accepted command waiting for a quiet window can still start after timeout. Check tm show <id> before retrying. Relay delivery expires separately. Automatic execution forwards timeout_ms or bounds local runtime."
     )]
     timeout: Option<String>,
 
@@ -3308,6 +3326,10 @@ struct RespawnArgs {
         conflicts_with_all = ["abandon_request", "tier_authority", "confirm_model_change", "resume", "idle", "agent", "runner", "group", "effort", "effort_level", "account", "account_strategy", "account_pool", "permissions", "handoff", "cwd", "machine", "worktree", "execution_target", "slug", "task", "stop_first", "quiet", "reason"],
         help = "Finish this confirmed respawn request on its owning machine: complete custody, commit the successor link and slug, and retire the predecessor. Launches nothing")]
     settle_request: Option<String>,
+    #[arg(long, value_name = "REQUEST_ID", requires = "machine",
+        conflicts_with_all = ["resume", "abandon_request", "settle_request"],
+        help = "Retry an unconfirmed move from the source machine with the original arguments and handoff")]
+    retry_request: Option<String>,
     #[arg(
         long,
         value_name = "TEXT",
@@ -4639,6 +4661,9 @@ struct StatusArgs {
         help = "Require the session to belong to this federated machine"
     )]
     machine: Option<String>,
+    // the record is already JSON; accept the flag agents add out of habit.
+    #[arg(long = "json", hide = true)]
+    _json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -4714,6 +4739,8 @@ struct ShowArgs {
         help = "Require the session to belong to this federated machine"
     )]
     machine: Option<String>,
+    #[arg(long = "json", hide = true)]
+    json: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -5603,6 +5630,9 @@ enum TaskCommand {
             help = "Filter by assignee slug or session id"
         )]
         assignee: Option<String>,
+        /// Tasks assigned to the calling session (`--assignee $TM_SESSION`).
+        #[arg(long, hide = true, conflicts_with = "assignee")]
+        mine: bool,
         #[arg(long, help = "Include done/canceled tasks (hidden by default)")]
         all: bool,
         #[arg(
@@ -5611,6 +5641,12 @@ enum TaskCommand {
             help = "Require every given label"
         )]
         labels: Vec<String>,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "Only tasks whose id, title or body contains every word of TEXT (case-insensitive)"
+        )]
+        search: Option<String>,
         #[arg(
             long,
             conflicts_with = "global",
@@ -5702,9 +5738,16 @@ enum TaskCommand {
         #[arg(long, help = "Emit the updated task as JSON")]
         json: bool,
     },
+    // agents reach for `task note <id> <text>`; it is `task update <id> --note <text>`
+    #[command(hide = true)]
+    Note {
+        id: String,
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+    },
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 struct TaskUpdateArgs {
     #[arg(
         value_name = "ID",
@@ -6024,6 +6067,8 @@ enum DaemonCommand {
     RestartAfterDelay {
         #[arg(long, default_value_t = 250)]
         millis: u64,
+        #[arg(long)]
+        bind: Option<std::net::IpAddr>,
     },
     #[command(hide = true)]
     FinishPeerUpdate {
@@ -6343,6 +6388,18 @@ enum SetupCommand {
     Messenger(crate::commands::messenger::MessengerSetupRequest),
     #[command(about = "Inspect, plan, or apply ended PTY history retention")]
     Retention(RetentionArgs),
+    #[command(
+        about = "Add a project folder as a workspace, so agents can start there from any app"
+    )]
+    Workspace(SetupWorkspaceArgs),
+}
+
+#[derive(Args, Debug)]
+struct SetupWorkspaceArgs {
+    #[arg(value_name = "PATH", help = "Project folder (default: this folder)")]
+    path: Option<PathBuf>,
+    #[arg(long, help = "Remove the workspace instead of adding it")]
+    remove: bool,
 }
 
 #[derive(Args, Debug)]
@@ -6923,6 +6980,8 @@ fn run_shell_launcher(args: &RunArgs) -> Result<Option<Invocation>> {
 
 fn session_invocation(command: SessionCommand) -> Result<Invocation> {
     match command {
+        SessionCommand::Show(args) => command_invocation(Command::Show(args)),
+        SessionCommand::List(args) => command_invocation(Command::List(args)),
         SessionCommand::Resume(args) => {
             let query = match args.query.join(" ").trim() {
                 "" => "last".to_string(),
@@ -7269,6 +7328,7 @@ fn session_respawn_invocation(args: RespawnArgs) -> Result<Invocation> {
                 account_authority: args.account_authority,
                 confirm_model_change: args.confirm_model_change,
                 session: args.session,
+                retry_request: args.retry_request,
                 resume: args.resume,
                 handoff: args.handoff,
                 idle: args.idle,
@@ -7715,13 +7775,17 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                     session,
                 }));
             }
-            if args.local && args.exec.is_none() && args.pid.is_none() {
-                anyhow::bail!("--local only applies to --exec and --pid");
+            let file_watch = !args.file_contains.is_empty();
+            if args.local && args.exec.is_none() && args.pid.is_none() && !file_watch {
+                anyhow::bail!("--local only applies to --exec, --file-contains and --pid");
             }
             let reply = !args.reply.is_empty();
-            let own_command =
-                args.pid.is_none() && args.task.is_none() && args.board.is_none() && !reply;
-            let route_execution_target = if args.exec.is_some() {
+            let own_command = args.pid.is_none()
+                && args.task.is_none()
+                && args.board.is_none()
+                && !reply
+                && !file_watch;
+            let route_execution_target = if args.exec.is_some() || file_watch {
                 Some(args.local)
             } else if args.pid.is_some() && !args.local {
                 Some(false)
@@ -7731,6 +7795,10 @@ fn command_invocation(command: Command) -> Result<Invocation> {
             let mut timeout = args.timeout;
             let exec = if let Some(pid) = args.pid {
                 Some(crate::commands::wait::process_watcher_command(pid)?)
+            } else if let [file, pattern] = args.file_contains.as_slice() {
+                Some(crate::commands::wait::file_contains_watcher_command(
+                    file, pattern,
+                ))
             } else if let Some(task) = &args.task {
                 Some(crate::commands::wait::task_watcher_command(task)?)
             } else if let Some(lane) = &args.board {
@@ -7753,6 +7821,8 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                 let label = args.label.or_else(|| {
                     if reply {
                         Some(format!("Reply from {}", args.reply.join(", ")))
+                    } else if let Some(file) = args.file_contains.first() {
+                        Some(format!("File match {file}"))
                     } else if let Some(task) = args.task {
                         Some(format!("Task {task}"))
                     } else if args.board.is_some() {
@@ -7826,12 +7896,16 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                     as_record: true,
                 }));
             }
-            // a bare `tm show <session>` is the record projection.
-            let command = match (args.command, args.session) {
+            // a bare `tm show <session>` is the record projection; inside a session it defaults to the caller's own.
+            let session = args
+                .session
+                .or_else(|| std::env::var("TM_SESSION").ok().filter(|id| !id.is_empty()));
+            let command = match (args.command, session) {
                 (Some(command), _) => command,
                 (None, Some(session)) => ShowCommand::Record(StatusArgs {
                     session,
                     machine: args.machine,
+                    _json: args.json,
                 }),
                 (None, None) => bail!(
                     "show needs a session: `tm show <session>` for the record, or one of record | context | turns | output | mail | changes | prompts"
@@ -8090,181 +8164,204 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                 }))
             }
         }
-        Command::Task(args) => Ok(Invocation::Task(match args.command {
-            TaskCommand::WatchRecord { id, dir, claimer } => {
-                TaskRequest::WatchRecord { id, dir, claimer }
-            }
-            TaskCommand::Board {
-                lane,
-                json,
-                peek,
-                full,
-            } => TaskRequest::Board {
-                lane,
-                json,
-                peek,
-                full,
-            },
-            TaskCommand::Inbox { lane, session } => TaskRequest::Inbox { lane, session },
-            TaskCommand::WatchBoard {
-                lane,
-                reader,
-                done,
-                digest_ms,
-            } => TaskRequest::WatchBoard {
-                lane,
-                reader,
-                done,
-                digest_ms,
-            },
-            TaskCommand::Slots(args) => TaskRequest::Slots(args),
-            TaskCommand::ArchiveClosed => TaskRequest::ArchiveClosed,
-            TaskCommand::CloudImport { global } => TaskRequest::CloudImport { global },
-            TaskCommand::CloudExport { dir, keep_days } => {
-                TaskRequest::CloudExport { dir, keep_days }
-            }
-            TaskCommand::LocalImport { snapshot, empty: _ } => {
-                TaskRequest::LocalImport { snapshot }
-            }
-            TaskCommand::Publish { id, json } => TaskRequest::Publish { id, json },
-            TaskCommand::Create {
-                title,
-                body,
-                status,
-                assignees,
-                labels,
-                priority,
-                placement,
-                parent,
-                blocked_by,
-                global,
-                json,
-            } => TaskRequest::Create {
-                title,
-                body,
-                status,
-                assignees,
-                labels,
-                priority,
-                placement,
-                parent,
-                blocked_by,
-                global,
-                json,
-            },
-            TaskCommand::List {
-                status,
-                ready,
-                blocker,
-                parent,
-                assignee,
-                labels,
-                all_projects,
-                all,
-                global,
-                limit,
-                json,
-                bodies,
-                field_marks,
-            } => TaskRequest::List {
-                status,
-                ready,
-                blocker,
-                parent,
-                assignee,
-                labels,
-                all_projects,
-                all,
-                global,
-                limit,
-                output: match (json, bodies) {
-                    (false, _) => TaskListOutput::Text,
-                    (true, false) => TaskListOutput::Json,
-                    (true, true) => TaskListOutput::JsonWithBodies,
-                },
-                field_marks,
-            },
-            TaskCommand::Show {
-                id,
-                json,
-                all,
-                full,
-                no_notes,
-            } => TaskRequest::Show {
-                id,
-                json,
-                all,
-                full,
-                no_notes,
-            },
-            TaskCommand::Update(args) => {
-                let TaskUpdateArgs {
-                    ids,
-                    title,
-                    status,
-                    owner_status,
-                    placement,
-                    park,
-                    unpark,
-                    body,
-                    append,
-                    note,
-                    append_file,
-                    priority,
-                    assignees,
-                    unassign,
-                    labels,
-                    remove_labels,
-                    parent,
-                    blocked_by,
-                    remove_blockers,
-                    claim,
-                    release,
-                    session,
-                    json,
-                } = *args;
-                TaskRequest::Update {
-                    ids,
-                    title,
-                    status,
-                    owner_status,
-                    placement,
-                    slot_park: park.or_else(|| unpark.then(String::new)),
-                    body,
-                    append: match append_file {
-                        Some(path) => Some(std::fs::read_to_string(&path).with_context(|| {
-                            format!("read task append file {}", path.display())
-                        })?),
-                        None => append,
-                    },
-                    note,
-                    priority,
-                    assignees,
-                    unassign,
-                    labels,
-                    remove_labels,
-                    parent,
-                    blocked_by,
-                    remove_blockers,
-                    claim,
-                    release,
-                    session,
-                    json,
+        Command::Task(args) => Ok(Invocation::Task(
+            match match args.command {
+                TaskCommand::Note { id, text } => TaskCommand::Update(Box::new(TaskUpdateArgs {
+                    ids: vec![id],
+                    note: Some(text.join(" ")),
+                    ..TaskUpdateArgs::default()
+                })),
+                command => command,
+            } {
+                TaskCommand::WatchRecord { id, dir, claimer } => {
+                    TaskRequest::WatchRecord { id, dir, claimer }
                 }
-            }
-            TaskCommand::Link {
-                id,
-                sessions,
-                commits,
-                json,
-            } => TaskRequest::Link {
-                id,
-                sessions,
-                commits,
-                json,
+                TaskCommand::Board {
+                    lane,
+                    json,
+                    peek,
+                    full,
+                } => TaskRequest::Board {
+                    lane,
+                    json,
+                    peek,
+                    full,
+                },
+                TaskCommand::Inbox { lane, session } => TaskRequest::Inbox { lane, session },
+                TaskCommand::WatchBoard {
+                    lane,
+                    reader,
+                    done,
+                    digest_ms,
+                } => TaskRequest::WatchBoard {
+                    lane,
+                    reader,
+                    done,
+                    digest_ms,
+                },
+                TaskCommand::Slots(args) => TaskRequest::Slots(args),
+                TaskCommand::ArchiveClosed => TaskRequest::ArchiveClosed,
+                TaskCommand::CloudImport { global } => TaskRequest::CloudImport { global },
+                TaskCommand::CloudExport { dir, keep_days } => {
+                    TaskRequest::CloudExport { dir, keep_days }
+                }
+                TaskCommand::LocalImport { snapshot, empty: _ } => {
+                    TaskRequest::LocalImport { snapshot }
+                }
+                TaskCommand::Publish { id, json } => TaskRequest::Publish { id, json },
+                TaskCommand::Create {
+                    title,
+                    body,
+                    status,
+                    assignees,
+                    labels,
+                    priority,
+                    placement,
+                    parent,
+                    blocked_by,
+                    global,
+                    json,
+                } => TaskRequest::Create {
+                    title,
+                    body,
+                    status,
+                    assignees,
+                    labels,
+                    priority,
+                    placement,
+                    parent,
+                    blocked_by,
+                    global,
+                    json,
+                },
+                TaskCommand::List {
+                    status,
+                    ready,
+                    blocker,
+                    parent,
+                    assignee,
+                    mine,
+                    labels,
+                    search,
+                    all_projects,
+                    all,
+                    global,
+                    limit,
+                    json,
+                    bodies,
+                    field_marks,
+                } => TaskRequest::List {
+                    status,
+                    ready,
+                    blocker,
+                    parent,
+                    assignee: match mine {
+                        true => Some(
+                            std::env::var("TM_SESSION")
+                                .context("--mine needs a Team Machine session")?,
+                        ),
+                        false => assignee,
+                    },
+                    labels,
+                    search,
+                    all_projects,
+                    all,
+                    global,
+                    limit,
+                    output: match (json, bodies) {
+                        (false, _) => TaskListOutput::Text,
+                        (true, false) => TaskListOutput::Json,
+                        (true, true) => TaskListOutput::JsonWithBodies,
+                    },
+                    field_marks,
+                },
+                TaskCommand::Show {
+                    id,
+                    json,
+                    all,
+                    full,
+                    no_notes,
+                } => TaskRequest::Show {
+                    id,
+                    json,
+                    all,
+                    full,
+                    no_notes,
+                },
+                TaskCommand::Note { .. } => unreachable!("rewritten to update above"),
+                TaskCommand::Update(args) => {
+                    let TaskUpdateArgs {
+                        ids,
+                        title,
+                        status,
+                        owner_status,
+                        placement,
+                        park,
+                        unpark,
+                        body,
+                        append,
+                        note,
+                        append_file,
+                        priority,
+                        assignees,
+                        unassign,
+                        labels,
+                        remove_labels,
+                        parent,
+                        blocked_by,
+                        remove_blockers,
+                        claim,
+                        release,
+                        session,
+                        json,
+                    } = *args;
+                    TaskRequest::Update {
+                        ids,
+                        title,
+                        status,
+                        owner_status,
+                        placement,
+                        slot_park: park.or_else(|| unpark.then(String::new)),
+                        body,
+                        append: match append_file {
+                            Some(path) => {
+                                Some(std::fs::read_to_string(&path).with_context(|| {
+                                    format!("read task append file {}", path.display())
+                                })?)
+                            }
+                            None => append,
+                        },
+                        note,
+                        priority,
+                        assignees,
+                        unassign,
+                        labels,
+                        remove_labels,
+                        parent,
+                        blocked_by,
+                        remove_blockers,
+                        claim,
+                        release,
+                        session,
+                        json,
+                    }
+                }
+                TaskCommand::Link {
+                    id,
+                    sessions,
+                    commits,
+                    json,
+                } => TaskRequest::Link {
+                    id,
+                    sessions,
+                    commits,
+                    json,
+                },
+                TaskCommand::Unlink { id, commits, json } => {
+                    TaskRequest::Unlink { id, commits, json }
+                }
             },
-            TaskCommand::Unlink { id, commits, json } => TaskRequest::Unlink { id, commits, json },
-        })),
+        )),
         Command::Profile(args) => {
             let default_cwd = || std::env::current_dir();
             Ok(Invocation::Agent(match args.command {
@@ -8719,8 +8816,8 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                     DaemonRequest::PromotionPreflight { json }
                 }
                 DaemonCommand::Wait { idle_timeout } => DaemonRequest::Wait { idle_timeout },
-                DaemonCommand::RestartAfterDelay { millis } => {
-                    DaemonRequest::RestartAfterDelay { millis }
+                DaemonCommand::RestartAfterDelay { millis, bind } => {
+                    DaemonRequest::RestartAfterDelay { millis, bind }
                 }
                 DaemonCommand::FinishPeerUpdate {
                     expected_sha256,
@@ -8832,6 +8929,10 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                 dry_run: args.dry_run,
             })),
             Some(SetupCommand::Messenger(request)) => Ok(Invocation::MessengerSetup(request)),
+            Some(SetupCommand::Workspace(args)) => Ok(Invocation::SetupWorkspace {
+                path: args.path,
+                remove: args.remove,
+            }),
             Some(SetupCommand::Retention(args)) => Ok(Invocation::Retention(match args.command {
                 RetentionCommand::Status { json } => {
                     crate::commands::retention::RetentionRequest::Status { json }

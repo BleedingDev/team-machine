@@ -14,6 +14,7 @@ private enum FluidSpeechError: LocalizedError {
   case notDownloaded
   case permissionDenied
   case noInput
+  case alreadyRecording
   case notRecording
 
   var errorDescription: String? {
@@ -23,6 +24,7 @@ private enum FluidSpeechError: LocalizedError {
     case .notDownloaded: return "Download this speech model in Speech settings first."
     case .permissionDenied: return "Microphone access is off for Team Machine."
     case .noInput: return "No microphone input is available."
+    case .alreadyRecording: return "A recording is already in progress."
     case .notRecording: return "Not recording."
     }
   }
@@ -43,7 +45,7 @@ private func ensureSupported(_ id: String) throws {
 }
 
 // fifo staging buffer filled synchronously from the audio tap so capture never
-// spawns a Swift Task per ~85 ms audio callback
+// spawns a Swift Task per audio callback
 private final class SampleBuffer: @unchecked Sendable {
   private let lock = NSLock()
   private var pending: [Float] = []
@@ -107,22 +109,21 @@ private func joinTranscript(_ committed: String, _ tail: String) -> String {
 
 // owns the loaded manager and the bounded capture buffer
 private actor FluidSpeechEngine {
-  private static let minPartialSamples = 8_000        // 0.5 s at 16 kHz
-  private static let minNewSamplesForPartial = 6_400  // 0.4 s of new audio
+  private static let partialInterval = 24_000         // 1.5 s at 16 kHz
+  private static let pauseSamples = 9_600             // 0.6 s
   private static let commitTriggerSamples = 288_000   // 18 s live tail cap
   private static let commitSearchStart = 192_000      // 12 s
   private static let commitSearchEnd = 256_000        // 16 s
   private static let silenceRmsFloor: Float = 0.0025  // ~ -52 dBFS
 
   private let buffer: SampleBuffer
-  private var manager: AsrManager?
-  private var loadedModel: String?
+  private var loaded: (model: String, manager: AsrManager)?
   // one load serves the warm-up and the first pass that needs it
   private var loading: (model: String, task: Task<AsrManager, Error>)?
   private var samples: [Float] = []
   private var committedText = ""
   private var lastPartialCount = 0
-  private var hasPartialForTail = false
+  private var lastSpeechEnd = 0
   private var generation: UInt64 = 0
   private var transcribing = false
 
@@ -130,13 +131,15 @@ private actor FluidSpeechEngine {
     self.buffer = buffer
   }
 
+  func isLoaded(_ id: String) -> Bool { loaded?.model == id }
+
   func manager(for id: String) async throws -> AsrManager {
-    if let manager, loadedModel == id { return manager }
+    if let loaded, loaded.model == id { return loaded.manager }
     if let loading, loading.model == id { return try await loading.task.value }
     let version = try asrVersion(id)
     guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
     else { throw FluidSpeechError.notDownloaded }
-    let task = Task {
+    let task = Task(priority: .utility) {
       let models = try await AsrModels.loadFromCache(version: version)
       let manager = AsrManager(config: .default)
       try await manager.loadModels(models)
@@ -145,15 +148,16 @@ private actor FluidSpeechEngine {
     loading = (id, task)
     defer { if loading?.task == task { loading = nil } }
     let manager = try await task.value
-    self.manager = manager
-    self.loadedModel = id
+    if loading?.task == task { loaded = (id, manager) }
     return manager
   }
 
   func release() async {
-    await manager?.cleanup()
-    manager = nil
-    loadedModel = nil
+    loading?.task.cancel()
+    loading = nil
+    let previous = loaded
+    loaded = nil
+    await previous?.manager.cleanup()
   }
 
   func reset() {
@@ -162,44 +166,26 @@ private actor FluidSpeechEngine {
     samples.removeAll(keepingCapacity: false)
     committedText = ""
     lastPartialCount = 0
-    hasPartialForTail = false
+    lastSpeechEnd = 0
   }
 
-  // nil when a pass is already running, there is too little new audio, or the
-  // newest interval is pure silence after an already-emitted partial
   func partial(model id: String) async throws -> String? {
     guard !transcribing else { return nil }
+    let previousCount = samples.count
     buffer.drain(into: &samples)
-    guard samples.count > Self.minPartialSamples else { return nil }
-    let newCount = samples.count - lastPartialCount
-    guard newCount >= Self.minNewSamplesForPartial else { return nil }
-    if hasPartialForTail, rms(samples[lastPartialCount..<samples.count]) < Self.silenceRmsFloor {
-      lastPartialCount = samples.count
-      return nil
+    guard samples.count > previousCount else { return nil }
+
+    // a pass that ended mid-word needs one more decode with trailing silence.
+    for start in stride(from: previousCount, to: samples.count, by: 1600) {
+      let end = min(start + 1600, samples.count)
+      if rms(samples[start..<end]) >= Self.silenceRmsFloor { lastSpeechEnd = end }
     }
-
-    let startGen = generation
-    transcribing = true
-    defer { transcribing = false }
-
-    while samples.count >= Self.commitTriggerSamples {
-      let split = findQuietSplit(in: samples, from: Self.commitSearchStart, to: Self.commitSearchEnd)
-      let prefix = Array(samples[0..<split])
-      let chunkText = try await run(model: id, audio: prefix)
-      guard generation == startGen else { return nil }
-      committedText = joinTranscript(committedText, chunkText)
-      samples.removeFirst(split)
-      lastPartialCount = max(0, lastPartialCount - split)
-      hasPartialForTail = false
-      buffer.drain(into: &samples)
-    }
-
-    let tailSnapshot = samples
-    let tailText = tailSnapshot.count > 1600 ? try await run(model: id, audio: tailSnapshot) : ""
-    guard generation == startGen else { return nil }
-    lastPartialCount = tailSnapshot.count
-    hasPartialForTail = true
-    return joinTranscript(committedText, tailText)
+    let paused = samples.count - lastSpeechEnd >= Self.pauseSamples
+    let needsTail = lastSpeechEnd > 0 && lastPartialCount < lastSpeechEnd + Self.pauseSamples
+    guard samples.count >= Self.commitTriggerSamples ||
+      (needsTail && (paused || samples.count - lastPartialCount >= Self.partialInterval))
+    else { return nil }
+    return try await transcribe(model: id)
   }
 
   func final(model id: String) async throws -> String {
@@ -208,28 +194,31 @@ private actor FluidSpeechEngine {
       try await Task.sleep(nanoseconds: 50_000_000)
       guard generation == startGen else { return "" }
     }
+    buffer.drain(into: &samples)
+    let text = try await transcribe(model: id)
+    guard generation == startGen else { return "" }
+    reset()
+    return text
+  }
+
+  private func transcribe(model id: String) async throws -> String {
+    let startGen = generation
     transcribing = true
     defer { transcribing = false }
-
-    buffer.drain(into: &samples)
     while samples.count >= Self.commitTriggerSamples {
       let split = findQuietSplit(in: samples, from: Self.commitSearchStart, to: Self.commitSearchEnd)
-      let prefix = Array(samples[0..<split])
-      let chunkText = try await run(model: id, audio: prefix)
+      let chunkText = try await run(model: id, audio: Array(samples[..<split]))
       guard generation == startGen else { return "" }
       committedText = joinTranscript(committedText, chunkText)
       samples.removeFirst(split)
+      lastSpeechEnd = max(0, lastSpeechEnd - split)
+      lastPartialCount = 0
     }
-
     let tail = samples
-    let tailText = tail.count > 1600 ? try await run(model: id, audio: tail) : ""
+    let text = tail.count > 1600 ? try await run(model: id, audio: tail) : ""
     guard generation == startGen else { return "" }
-    let full = joinTranscript(committedText, tailText)
-    samples.removeAll(keepingCapacity: false)
-    committedText = ""
-    lastPartialCount = 0
-    hasPartialForTail = false
-    return full
+    lastPartialCount = tail.count
+    return joinTranscript(committedText, text)
   }
 
   func file(model id: String, url: URL) async throws -> String {
@@ -245,16 +234,88 @@ private actor FluidSpeechEngine {
   }
 }
 
-private final class AudioCaptureState: @unchecked Sendable {
-  var sessionActive = false
+private final class AudioCapture: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "tm.fluid-speech.audio")
+  private var engine: AVAudioEngine?
+
+  func start(_ samples: SampleBuffer) async throws {
+    try await withCheckedThrowingContinuation { continuation in
+      queue.async {
+        continuation.resume(with: Result { try self.begin(samples) })
+      }
+    }
+  }
+
+  private func begin(_ sampleBuffer: SampleBuffer) throws {
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
+    try session.setActive(true)
+    defer {
+      if engine == nil { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+    }
+
+    // bind a fresh input bus to the route chosen at activation.
+    let audioEngine = AVAudioEngine()
+    let input = audioEngine.inputNode
+    let hardware = input.inputFormat(forBus: 0)
+    let inputFormat = input.outputFormat(forBus: 0)
+    guard hardware.sampleRate > 0, hardware.channelCount > 0,
+      inputFormat.sampleRate == hardware.sampleRate, inputFormat.channelCount == hardware.channelCount,
+      let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
+      let converter = AVAudioConverter(from: inputFormat, to: target)
+    else { throw FluidSpeechError.noInput }
+
+    let tap: AVAudioNodeTapBlock = { buffer, _ in
+      guard buffer.format == inputFormat else { return }
+      let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / inputFormat.sampleRate) + 16
+      guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+      var consumed = false
+      var error: NSError?
+      converter.convert(to: out, error: &error) { _, status in
+        if consumed {
+          status.pointee = .noDataNow
+          return nil
+        }
+        consumed = true
+        status.pointee = .haveData
+        return buffer
+      }
+      guard error == nil, let channel = out.floatChannelData?[0] else { return }
+      sampleBuffer.append(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+    }
+    // taps accept 100–400 ms, including on lower-rate bluetooth routes.
+    let frames = AVAudioFrameCount(inputFormat.sampleRate / 10)
+    if #available(iOS 27, *) {
+      // the throwing AVAudioNodeTapBlock overload avoids copying each buffer for the converter.
+      try input.__installTap(onBus: 0, bufferSize: frames, format: nil, error: (), block: tap)
+    } else {
+      input.installTap(onBus: 0, bufferSize: frames, format: nil, block: tap)
+    }
+    do {
+      try audioEngine.start()
+      engine = audioEngine
+    } catch {
+      input.removeTap(onBus: 0)
+      throw error
+    }
+  }
+
+  func stop() {
+    queue.async {
+      guard let engine = self.engine else { return }
+      engine.stop()
+      engine.inputNode.removeTap(onBus: 0)
+      self.engine = nil
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+  }
 }
 
 @MainActor final class FluidSpeech: PeachModule {
   private let sampleBuffer = SampleBuffer()
   private let engine: FluidSpeechEngine
-  private let audioEngine = AVAudioEngine()
-  private let audioQueue = DispatchQueue(label: "tm.fluid-speech.audio")
-  private let audioState = AudioCaptureState()
+  private let capture = AudioCapture()
+  private var starting = false
   private var recordingModel: String?
   private var partialTask: Task<Void, Never>?
   private var releaseTask: Task<Void, Never>?
@@ -302,27 +363,37 @@ private final class AudioCaptureState: @unchecked Sendable {
     }.value
   }
 
-  func startRecording(_ id: String) async throws {
+  func loadModel(_ id: String) async throws {
     try ensureSupported(id)
+    if let recordingModel, recordingModel != id { return }
     releaseTask?.cancel()
+    defer { scheduleRelease() }
+    _ = try await engine.manager(for: id)
+  }
+
+  func startRecording(_ id: String) async throws -> Bool {
+    try ensureSupported(id)
+    guard !starting, recordingModel == nil else { throw FluidSpeechError.alreadyRecording }
+    starting = true
+    defer { starting = false }
     guard await AVAudioApplication.requestRecordPermission() else { throw FluidSpeechError.permissionDenied }
     guard isModelReady(id) else { throw FluidSpeechError.notDownloaded }
     await engine.reset()
-    try await beginCapture()
+    try await capture.start(sampleBuffer)
+    releaseTask?.cancel()
     recordingModel = id
     lastPartial = ""
-    // the microphone records while the model loads; its first pass reads everything captured.
-    Task { [engine] in _ = try? await engine.manager(for: id) }
     partialTask = Task { [weak self] in
       while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        try? await Task.sleep(nanoseconds: 200_000_000)
         guard let self, !Task.isCancelled, let model = self.recordingModel else { return }
-        if let text = try? await self.engine.partial(model: model), text != self.lastPartial {
+        if let text = try? await self.engine.partial(model: model), !Task.isCancelled, text != self.lastPartial {
           self.lastPartial = text
           self.partialTranscript?(text)
         }
       }
     }
+    return await engine.isLoaded(id)
   }
 
   func stopRecording() async throws -> String {
@@ -340,76 +411,21 @@ private final class AudioCaptureState: @unchecked Sendable {
 
   func transcribeFile(_ id: String, _ path: String) async throws -> String {
     try ensureSupported(id)
+    releaseTask?.cancel()
     defer { scheduleRelease() }
     return try await engine.file(model: id, url: URL(fileURLWithPath: path))
-  }
-
-  private func beginCapture() async throws {
-    let audioEngine = self.audioEngine
-    let sampleBuffer = self.sampleBuffer
-    let audioState = self.audioState
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      audioQueue.async {
-        do {
-          let session = AVAudioSession.sharedInstance()
-          try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
-          try session.setActive(true)
-          audioState.sessionActive = true
-          let input = audioEngine.inputNode
-          let inputFormat = input.outputFormat(forBus: 0)
-          guard inputFormat.sampleRate > 0,
-            let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-            let converter = AVAudioConverter(from: inputFormat, to: target)
-          else { throw FluidSpeechError.noInput }
-          input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / inputFormat.sampleRate) + 16
-            guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-            var consumed = false
-            var error: NSError?
-            converter.convert(to: out, error: &error) { _, status in
-              if consumed {
-                status.pointee = .noDataNow
-                return nil
-              }
-              consumed = true
-              status.pointee = .haveData
-              return buffer
-            }
-            guard error == nil, let channel = out.floatChannelData?[0] else { return }
-            sampleBuffer.append(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-          }
-          audioEngine.prepare()
-          try audioEngine.start()
-          continuation.resume()
-        } catch {
-          if audioState.sessionActive {
-            audioState.sessionActive = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-          }
-          continuation.resume(throwing: error)
-        }
-      }
-    }
   }
 
   private func endCapture() {
     partialTask?.cancel()
     partialTask = nil
     recordingModel = nil
-    let audioEngine = self.audioEngine
-    let audioState = self.audioState
-    audioQueue.async {
-      if audioEngine.isRunning { audioEngine.stop() }
-      audioEngine.inputNode.removeTap(onBus: 0)
-      if audioState.sessionActive {
-        audioState.sessionActive = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-      }
-    }
+    capture.stop()
   }
 
   // the loaded encoder holds hundreds of MB; free it a minute after last use
   private func scheduleRelease() {
+    guard recordingModel == nil else { return }
     releaseTask?.cancel()
     releaseTask = Task { [engine] in
       try? await Task.sleep(nanoseconds: 60_000_000_000)

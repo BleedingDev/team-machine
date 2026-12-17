@@ -5930,6 +5930,11 @@ export interface components {
             quiet_lease_ms?: number | null;
             /**
              * Format: int64
+             * @description expiry of a temporary loan for quiet measurements on this host.
+             */
+            quiet_loan_until_ms?: number | null;
+            /**
+             * Format: int64
              * @description maximum heavy lease currently available while the quiet queue is idle.
              */
             quiet_lend_max_ms?: number | null;

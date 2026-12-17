@@ -1,14 +1,10 @@
 import {
-  CHILD_ROW_HEIGHT,
-  NESTED_ROW_HEIGHT,
   SLOT_ROW_HEIGHT,
   WORKFLOW_ROW_HEIGHT,
   GROUP_GAP,
   GROUP_SEPARATOR_HEIGHT,
-  ROW_HEIGHT,
-  ROW_WITH_TASK_HEIGHT,
 } from './overviewGridNativeConstants'
-import { RETRO_ROW_HEIGHT } from './overviewRowMetrics'
+import type { OverviewRowSizes } from './overviewRowMetrics'
 import type {
   OverviewListCardItem,
   OverviewListGroupItem,
@@ -704,13 +700,12 @@ export function overviewListItemKey(item: OverviewListItem): string {
   return item.type === 'card' && item.attention ? `attention:${item.card.sessionId}` : item.card.sessionId
 }
 
-export function overviewListItemSize(item: OverviewListItem, retro = false): number {
+export function overviewListItemSize(item: OverviewListItem, sizes: OverviewRowSizes): number {
   if (item.type === 'spacer') return item.height
   if (item.type === 'group') return GROUP_SEPARATOR_HEIGHT
-  if (retro && (item.type === 'card' || item.type === 'child')) return RETRO_ROW_HEIGHT
   // a nested agent (not straight under a folder) is one line
-  if (item.type === 'child') return item.depth > 0 ? NESTED_ROW_HEIGHT : CHILD_ROW_HEIGHT
+  if (item.type === 'child') return item.depth > 0 ? sizes.nested : sizes.child
   if (item.type === 'slot') return SLOT_ROW_HEIGHT
   if (item.type === 'workflow') return WORKFLOW_ROW_HEIGHT
-  return item.card.tasks.length ? ROW_WITH_TASK_HEIGHT : ROW_HEIGHT
+  return sizes.card
 }

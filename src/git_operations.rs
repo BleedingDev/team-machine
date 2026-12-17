@@ -81,10 +81,6 @@ fn setup_input(path: &Path) -> Result<SetupInput> {
     let mut hash = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     for name in paths {
         let relative = Path::new(std::ffi::OsStr::from_bytes(name));
-        let parent = relative.parent().unwrap_or(Path::new(""));
-        if !parent.as_os_str().is_empty() && !path.join(parent).join("node_modules").is_dir() {
-            continue;
-        }
         hash.update(&(name.len() as u64).to_be_bytes());
         hash.update(name);
         let file = path.join(relative);

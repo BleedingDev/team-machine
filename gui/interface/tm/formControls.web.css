@@ -70,22 +70,18 @@
   height: 32px;
   padding: 0 9px 0 10px;
   border-radius: 8px;
-  background: light-dark(#ffffff, rgba(255, 255, 255, 0.05));
-  border: 0.5px solid light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.14));
+  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+  border: 0;
   color: var(--color12);
   font: 13px var(--f-family);
   text-align: left;
 }
 
-.tm-select:hover:not(:disabled) {
-  background: light-dark(rgba(0, 0, 0, 0.03), rgba(255, 255, 255, 0.08));
-}
-
+.tm-select:hover:not(:disabled),
 .tm-select:focus-visible,
 .tm-select[aria-expanded='true'] {
   outline: none;
-  border-color: var(--accent8);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent8) 28%, transparent);
+  background: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.12));
 }
 
 .tm-select:disabled {
@@ -146,12 +142,13 @@
   opacity: 0.4;
 }
 
+/* no rings: keyboard focus shows as a fill */
 .tm-segment:focus-visible,
 .tm-check:focus-visible,
 .tm-disclosure:focus-visible,
 .tm-form-action:focus-visible {
-  outline: 2px solid var(--accent8);
-  outline-offset: 1px;
+  outline: none;
+  background: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.12));
 }
 
 /* the box sits on the label's first line */

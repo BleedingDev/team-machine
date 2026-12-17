@@ -4,7 +4,7 @@ Ready-to-paste metadata, review answers, and pre-submission checklist for **Team
 
 ## 1. Cut a fresh App Store build
 
-Select a build cut from `main` at runtime 105 or later: iPhone-only (`tablet: false`), with the native onboarding flow, Demo Mode, cleaned `Info.plist` usage descriptions and `PrivacyInfo.xcprivacy`. Take the build number from App Store Connect (the next one after the latest uploaded build), never from `app.config.ts`.
+Select a universal iPhone and iPad build from `main` with the native onboarding flow, Demo Mode, cleaned `Info.plist` usage descriptions and `PrivacyInfo.xcprivacy`. Take the build number from App Store Connect (the next one after the latest uploaded build), never from `app.config.ts`.
 
 - Workflow: **GitHub Actions -> One v3 TestFlight** (`.github/workflows/one-v3-testflight.yml`) with `upload: true`. It needs the `ONE_V3_SOURCE_TOKEN` secret.
 - Local (a builder Mac with the App Store Connect key in `~/.appstoreconnect/private_keys` and `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_FILE` set):
@@ -38,7 +38,7 @@ Select a build cut from `main` at runtime 105 or later: iPhone-only (`tablet: fa
 ### Description
 
 ```text
-Team Machine puts your fleet of AI coding agents in your pocket. Connect to the open-source Team Machine daemon running on your Mac and supervise Claude Code, Codex, Gemini, and other CLI agents across multiple machines and accounts from one native iOS app.
+Team Machine puts your fleet of AI coding agents in your pocket. Connect to the open-source Team Machine daemon running on your computer and supervise Claude Code, Codex, Gemini, and other CLI agents across multiple machines and accounts from one native iOS app.
 
 MULTI-MACHINE & MULTI-ACCOUNT ORCHESTRATION
 See every active coding session across your laptops, desktops, and remote Linux builders in one live overview. Track status, branch, model, account, and active time at a glance, then jump into any session to send instructions or answer questions.
@@ -56,7 +56,7 @@ BUILT FOR SPEED AND PRIVACY
 - Native iOS interface with interactive terminal, live diffs, and voice dictation.
 - Direct connections over local Wi-Fi, Tailscale, Cloudflare Tunnel, or optional end-to-end encrypted Cloud Sync.
 - Credentials stay in your iOS Keychain; no third-party analytics or tracking.
-- Try interactive Demo Mode right inside the app before pairing a Mac.
+- Try interactive Demo Mode right inside the app before pairing a computer.
 
 COMPANION DAEMON
 Team Machine pairs with the free, open-source `tm` daemon on macOS and Linux (install guide at teammachine.sh). No subscription or cloud account is required.
@@ -81,15 +81,15 @@ coding agent,claude code,codex,gemini,developer,terminal,git diff,ai coding,ssh,
 ```text
 Team Machine is a native iOS companion client for the open-source Team Machine daemon (`tm`) that developers run on their own Mac or Linux machines to monitor CLI coding agents (Claude Code, Codex, Gemini).
 
-HOW TO TEST WITHOUT A MAC (DEMO MODE):
+HOW TO TEST IN DEMO MODE
 1. Launch the app. The onboarding flow appears automatically on an unpaired device.
-2. Swipe through the three onboarding slides (or tap "Skip" in the top right).
-3. On the "Connect your Mac" slide, tap "Explore Demo".
+2. Tap "Continue" on the welcome screen.
+3. On the "Connect your computer" slide, tap "Explore Demo".
 4. The app relaunches into Demo Mode: the full app with sample machines, sessions, worker slots, shares, tasks and commits. Open any chat, the Feed, Dashboard, Tasks and Code tabs, or Settings from the menu. Tap "Exit" in the Demo Workspace banner to return to onboarding.
 
 NETWORKING & PERMISSIONS:
 - Local Network & ATS (NSAllowsArbitraryLoads): Users connect directly over HTTP to their own self-hosted daemon on private local networks (192.168.x.x / .local) or private Tailscale tailnets (100.x.x.x) where public CA certificates are not issued.
-- Camera: Used only when the user taps "Scan QR Code" to pair with their Mac daemon.
+- Camera: Used only when the user taps "Scan QR Code" to pair with their computer.
 - Face ID: Used only to unlock saved local Mac credentials before opening an optional remote screen view.
 - Microphone & Speech Recognition: Used only when the user explicitly triggers voice dictation into a session composer.
 - Photo Library: Used only when the user attaches an image to a session message or saves shared media.
@@ -109,10 +109,9 @@ Sources are the launch-film stills, kept ready-named with the Ribel Noise TTF on
 - `mac-split-display.png`, `mac-dashboard-display.png`, `mac-stream-display.png`: `mac/` `air-chat-frame-34`, `dashboard-live-12`, `clean-stream-34` (display captures; the script crops the window).
 - `mac-chats-window.png`: `mac/pro64-dark.png` with the mouse pointer painted out.
 
-For fresh iPhone captures, use an iPhone 17 Pro Max simulator running a compiled Dev build with `ONE_PUBLIC_TM_DEMO=1` (no Demo Workspace banner) and `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100`. App Store Connect scales the 6.9-inch set to smaller iPhones; v1.0 is iPhone-only, so no iPad set is needed.
+Capture the 6.9-inch iPhone set on an iPhone 17 Pro Max simulator and [at least one 13-inch iPad screenshot](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications) on an iPad Pro simulator. Use a compiled Dev build with `ONE_PUBLIC_TM_DEMO=1` (no Demo Workspace banner) and `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100`.
 
 ## 6. Pricing & Release Decisions (Owner Only)
 
 - Confirm pricing tier in App Store Connect (paid upfront vs free).
 - Confirm Age Rating questionnaire (all None / 4+ developer tool).
-- v1.0 ships iPhone-only (`tablet: false`, approved 2026-12-01).

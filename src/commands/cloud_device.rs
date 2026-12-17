@@ -1,10 +1,8 @@
-//! `tm app relay device approve
-//! deny <request-id>`, the human half of phone pairing.
-//! a phone POST only creates a pending request. approval happens in a local terminal after the owner compares the printed fingerprint with the phone's: someone who relays the connect QR is not at this keyboard. a captured terminal needs biometric confirmation to grant trust.
+//! owner approval checks the fingerprint shown on the phone. a captured terminal also requires Touch ID.
 
 use std::io::{IsTerminal, Write};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 
 use crate::cloud_devices::{self, ActiveDeviceV1, PendingDeviceV1};
 
@@ -13,6 +11,33 @@ pub fn approve(request_id: &str) -> Result<i32> {
     let active = cloud_devices::approve(&pending.request_id, crate::session::now_ms())?;
     report_approved(&active);
     Ok(0)
+}
+
+pub(crate) fn approve_from_app(
+    request_id: &str,
+    fingerprint: &str,
+    pin: Option<&str>,
+) -> Result<()> {
+    let cloud_devices::DeviceRecord::Pending(pending) =
+        cloud_devices::status(request_id, crate::session::now_ms())?
+    else {
+        bail!("this pairing request has already been approved");
+    };
+    ensure!(
+        pending.key_fingerprint == fingerprint,
+        "the phone fingerprint changed"
+    );
+    let verified = if cfg!(target_os = "macos") {
+        crate::human_auth::authenticate_owner(&approval_reason(fingerprint), true) == Some(true)
+    } else if let Some(pin) = pin {
+        crate::human_auth::load_pin()?
+            .is_some_and(|record| crate::human_auth::verify_pin(pin, &record))
+    } else {
+        false
+    };
+    ensure!(verified, "owner verification was not completed");
+    cloud_devices::approve(&pending.request_id, crate::session::now_ms())?;
+    Ok(())
 }
 
 /// denying grants nothing, so it needs no fingerprint check and an agent may clear its own pending request.
@@ -83,11 +108,16 @@ fn begin(request_id: &str) -> Result<PendingDeviceV1> {
     println!("Compare that fingerprint with the one shown on the phone. They must match exactly.");
 
     confirm("Approve this device? type `yes` to continue: ")?;
-    verify_wrapped_pairing(&format!(
-        "Approve Team Machine device {}",
-        display_fingerprint(&pending.key_fingerprint),
-    ))?;
+    verify_wrapped_pairing(&approval_reason(&pending.key_fingerprint))?;
     Ok(pending)
+}
+
+// macOS shows this as "<process> is trying to <reason>"
+fn approval_reason(fingerprint: &str) -> String {
+    format!(
+        "let the phone {} use Team Machine on this Mac",
+        display_fingerprint(fingerprint)
+    )
 }
 
 fn report_approved(active: &ActiveDeviceV1) {
@@ -146,7 +176,7 @@ fn confirm(prompt: &str) -> Result<()> {
 }
 
 pub fn pair_open() -> Result<i32> {
-    verify_wrapped_pairing("Open Team Machine pairing for the designated phone")?;
+    verify_wrapped_pairing("open Team Machine pairing for your phone")?;
     let window = cloud_devices::open_pairing_window(crate::session::now_ms())?;
     let minutes = window
         .expires_at_ms

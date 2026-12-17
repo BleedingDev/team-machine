@@ -1,6 +1,5 @@
-import { memo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { statusTextToken } from './sessionStatus'
-import { MachineStatusIcons } from './MachineStatusIcons'
 import { canShowSessionModelChip, SessionMarks, sessionModelEffortLabel } from './SessionModelChip'
 import { SessionMetaHint } from './SessionMetaHint'
 import { MetaSeparator } from './MetaSeparator'
@@ -13,7 +12,9 @@ import {
   type OverviewCard as OverviewCardModel,
   type SessionMetaCard,
 } from './overviewModel'
-import { useNowTick } from './useNowTick'
+import { useClockTick } from './useNowTick'
+import { useStableCallback } from './useStableCallback'
+import { nowMs } from '~/features/tm/now'
 import { IS_MACOS, IS_WEB } from '~/features/tm/platform'
 import { modelDisplayLabel } from '~/features/tm/spawnModel'
 import { sessionServiceTier } from '~/features/tm/sessionSpeed'
@@ -155,6 +156,25 @@ function durationFontSize(length: number) {
   return length <= 3 ? 7 : Math.max(5.5, 21 / length)
 }
 
+function useSessionAges(startedAtMs?: number | null, statusSinceMs?: number | null) {
+  const [tick, setTick] = useState(0)
+  const ages = useMemo(() => {
+    const now = nowMs()
+    return {
+      activeAge: formatStatusDuration(statusSinceMs ?? 0, now),
+      totalAge: formatStatusDuration(startedAtMs ?? 0, now),
+    }
+  }, [startedAtMs, statusSinceMs, tick])
+  const update = useStableCallback((now: number) => {
+    if (
+      formatStatusDuration(statusSinceMs ?? 0, now) !== ages.activeAge ||
+      formatStatusDuration(startedAtMs ?? 0, now) !== ages.totalAge
+    ) setTick(now)
+  })
+  useClockTick(update)
+  return ages
+}
+
 const SessionDurationStack = memo(function SessionDurationStack({
   startedAtMs,
   statusSinceMs,
@@ -166,9 +186,7 @@ const SessionDurationStack = memo(function SessionDurationStack({
   color: string
   hidden: boolean
 }) {
-  const now = useNowTick()
-  const activeAge = statusSinceMs ? formatStatusDuration(statusSinceMs, now) : ''
-  const totalAge = startedAtMs ? formatStatusDuration(startedAtMs, now) : ''
+  const { activeAge, totalAge } = useSessionAges(startedAtMs, statusSinceMs)
   const top = activeAge || totalAge
   const bottom = activeAge ? totalAge : ''
   const fontSize = durationFontSize(Math.max(top.length, bottom.length))
@@ -209,11 +227,9 @@ const CompactSidebarRowMeta = memo(function CompactSidebarRowMeta({
   working: boolean
   isWaiting: boolean
 }) {
-  const now = useNowTick()
-  const sessionAge = formatStatusDuration(card.startedAtMs, now)
-  const activityAge = formatStatusDuration(card.statusSinceMs, now)
+  const { activeAge, totalAge } = useSessionAges(card.startedAtMs, card.statusSinceMs)
   const model = showModelChip && card.session.model ? modelDisplayLabel(card.session.model) : undefined
-  const age = activityAge || sessionAge
+  const age = activeAge || totalAge
   return (
     <div
       {...compactMeta}
@@ -248,7 +264,7 @@ export const SessionRowMeta = memo(function SessionRowMeta({
   showModel = true,
   showSpeed = true,
   showAccount = true,
-  showMachineStatus = false,
+  hideDuration = false,
   offline = false,
   age = true,
   shrink,
@@ -269,7 +285,8 @@ export const SessionRowMeta = memo(function SessionRowMeta({
   showModel?: boolean
   showSpeed?: boolean
   showAccount?: boolean
-  showMachineStatus?: boolean
+  // a chat header keeps its working spinner but not the duration it already shows elsewhere
+  hideDuration?: boolean
   offline?: boolean
   shrink?: number
   scheme?: ShadowScheme
@@ -333,7 +350,7 @@ export const SessionRowMeta = memo(function SessionRowMeta({
         startedAtMs={card.startedAtMs}
         statusSinceMs={card.statusSinceMs}
         color={ageColor}
-        hidden={showMachineStatus}
+        hidden={hideDuration}
       />
       <WorkingSpinner height={PILL_INNER_HEIGHT - 5} width={3} active={working} offline={offline} />
     </div>
@@ -357,7 +374,6 @@ export const SessionRowMeta = memo(function SessionRowMeta({
           <SessionMetaHint hint={card.session.execution_target ? `${machine.label}, ${card.session.execution_target}` : machine.label}>
             <MetaMachineBadge machine={machine} label={card.machineShortLabel || (machine.label || machine.machine_id || '??').slice(0, 3)} scheme={scheme} />
           </SessionMetaHint>
-          <MachineStatusIcons machine={machine} speed={speed} remote={!!card.session.execution_target} />
         </>
       ) : null}
 

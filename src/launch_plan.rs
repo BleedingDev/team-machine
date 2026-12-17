@@ -231,10 +231,10 @@ pub(crate) fn compile_from_config_with_context(
         && agent_runner_defaults
             .is_none_or(|definition| !definition.runner_options().contains_key("effort"));
     let mut options = configured.value.defaults.clone();
-    options.extend(spec_options);
     if let Some(definition) = agent_runner_defaults {
         options.extend(definition.runner_options());
     }
+    options.extend(spec_options);
     let inherited_effort = overrides.inherited_effort.filter(|(runner, _)| {
         *runner == configured.id
             && overrides
@@ -743,10 +743,10 @@ pub(crate) fn runner_supports_shell_hook(
 ) -> Result<bool> {
     let (runner, spec_options) = configured_runner(snapshot, spec)?;
     let mut options = runner.value.defaults.clone();
-    options.extend(spec_options);
     if let Some(agent) = agent.and_then(|agent| snapshot.resolve_agent(agent)) {
         options.extend(agent.value.definition.runner_options());
     }
+    options.extend(spec_options);
     if let Some(value) = caller.get("harness") {
         insert_validated_option(&runner.value.options, spec, &mut options, "harness", value)?;
     }
@@ -3323,7 +3323,11 @@ mod tests {
                 group_permission(&snapshot, Some("xxs")),
                 Some("global:worker-small")
             );
-            assert_eq!(group_permission(&snapshot, Some("lg")), None);
+            assert_eq!(
+                group_permission(&snapshot, Some("lg")),
+                Some("global:manager")
+            );
+            assert_eq!(group_permission(&snapshot, Some("md")), None);
             assert_eq!(group_permission(&snapshot, None), None);
 
             assert_eq!(
@@ -3337,6 +3341,10 @@ mod tests {
 
             assert_eq!(
                 resolve_launch_permissions(&snapshot, Some("lg"), None),
+                Some("global:manager")
+            );
+            assert_eq!(
+                resolve_launch_permissions(&snapshot, Some("md"), None),
                 Some("global:custom")
             );
             assert_eq!(
@@ -4090,26 +4098,21 @@ mod tests {
 
         {
             with_temp_team_machine_home(|_| {
-                let agent = reviewer_agent("runner: codex\n", "options:\n  effort: high\n");
+                let agent = reviewer_agent(
+                    "runner: codex\n",
+                    "options:\n  model: sol\n  effort: high\n",
+                );
                 let snapshot = snapshot(&[
                     ("runners/codex.yaml", configurable_codex_runner()),
                     ("permissions/test.yaml", test_permission()),
                     ("profiles/reviewer/profile.md", &agent),
                 ]);
                 let selected = snapshot.resolve_agent("reviewer").expect("agent");
-                let request_options = BTreeMap::from([(
-                    "model".to_string(),
-                    OptionValue::String("luna".to_string()),
-                )]);
                 let plan = compile_from_config_with_context(
                     &snapshot,
                     LaunchCompileRequest {
                         agent: Some(selected),
-                        overrides: LaunchOverrides {
-                            options: Some(&request_options),
-                            ..LaunchOverrides::default()
-                        },
-                        ..compile_request(Some("codex"), &LaunchAccountRequest::default())
+                        ..compile_request(Some("codex-luna"), &LaunchAccountRequest::default())
                     },
                 )
                 .expect("configured launch");
@@ -4213,8 +4216,10 @@ mod tests {
         }
 
         {
-            let claude = "schema: 1\nadapter: claude\ncommand: [claude]\nmode: control\ncapture_provider_raw: true\noptions:\n  model:\n    type: enum\n    label: Model\n    values:\n      - value: opus\n        label: Opus\n      - value: claude-sonnet-5-5\n        label: Sonnet 5.5\n      - value: haiku\n        label: Haiku\n  effort:\n    type: enum\n    label: Effort\n    values:\n      - value: low\n        label: Low\n      - value: medium\n        label: Medium\n      - value: high\n        label: High\ndefaults:\n  model: opus\n  effort: high\npresentation:\n  label: claude\n";
-            let snapshot = snapshot(&[("runners/claude.yaml", claude)]);
+            let snapshot = snapshot(&[(
+                "runners/claude.yaml",
+                "schema: 1\ndefaults: {model: claude-opus-5-5}\n",
+            )]);
             let compile = |runner: &str, model: Option<&str>| {
                 let mut opts = BTreeMap::new();
                 if let Some(model) = model {

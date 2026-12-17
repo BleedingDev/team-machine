@@ -1,13 +1,16 @@
-//! shared terminal QR rendering. used by `tm app connect` (client pairing)
+//! shared QR rendering. used by `tm app connect` (client pairing)
 //! and `tm machine network invite` (federation pairing), with one implementation.
 
 use anyhow::{Context, Result};
+use qrcode::{EcLevel, QrCode};
+
+fn encode(text: &str) -> Result<QrCode> {
+    QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M).context("encode QR")
+}
 
 /// render `text` as a compact terminal QR code (half-blocks square 2:1 cells; `EcLevel::M` keeps scan margin).
 pub fn render_qr(text: &str) -> Result<String> {
-    use qrcode::{EcLevel, QrCode};
-    let code =
-        QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M).context("encode QR")?;
+    let code = encode(text)?;
     let width = code.width();
     let modules = code.to_colors();
     let dark = |x: i32, y: i32| -> bool {
@@ -37,4 +40,15 @@ pub fn render_qr(text: &str) -> Result<String> {
         y += 2;
     }
     Ok(out)
+}
+
+pub(crate) fn render_qr_png(text: &str) -> Result<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let image = encode(text)?
+        .render::<image::Luma<u8>>()
+        .module_dimensions(6, 6)
+        .build();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(STANDARD.encode(bytes.into_inner()))
 }

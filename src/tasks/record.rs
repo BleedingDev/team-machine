@@ -370,6 +370,13 @@ where
 }
 
 impl TaskRecord {
+    pub(crate) fn cmp_newest_first(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .updated_at
+            .cmp(&self.updated_at)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+
     // marks preserve edge membership through writers that predate dependencies.
     pub fn blockers(&self) -> Vec<String> {
         self.field_marks

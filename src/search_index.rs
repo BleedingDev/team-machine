@@ -2162,15 +2162,20 @@ mod tests {
                 .to_string()
             };
             let quoted_relay = "[team-machine] agent mail from ab-peer\nplease investigate this message\n[team-machine] end agent mail";
+            let shell = crate::cli_send_id("mc-a", Some("cli@builder"));
+            let verified = crate::cli_send_id("mc-a", None);
+            let daemon_send = |id: &str| {
+                send(id, "service").replace("\"id\":\"x\"", "\"id\":\"daemon-client@mc-a\"")
+            };
             let lines = [
                 send("agent-msg", "agent_session"),
                 send("human-msg", "human_device"),
-                send("tm:injection:service-msg", "service"),
+                daemon_send(&shell),
                 send("human-quote", "human_device"),
                 send("human-relay-quote", "local_cli"),
                 turn("brief from the launching agent", Some("agent-msg")),
                 turn("typed on the phone", Some("human-msg")),
-                turn("automated load notice", Some("tm:injection:service-msg")),
+                turn("automated load notice", Some(&shell)),
                 turn(
                     "# AGENTS.md instructions for /tmp/repo",
                     Some("human-quote"),
@@ -2180,10 +2185,10 @@ mod tests {
                 turn("typed at the terminal", None),
                 turn("# AGENTS.md instructions for /tmp/repo", None),
                 turn("<turn_aborted>", None),
-                send("local:app:1", "service")
-                    .replace("\"id\":\"x\"", "\"id\":\"daemon-client@mc-a\""),
-                send("wait-wake:w-1:2", "service")
-                    .replace("\"id\":\"x\"", "\"id\":\"daemon-client@mc-a\""),
+                daemon_send("local:app:1"),
+                daemon_send("wait-wake:w-1:2"),
+                daemon_send(&verified),
+                turn("verified CLI send", Some(&verified)),
                 turn("typed in the app", Some("local:app:1")),
                 turn("wait job w-1 finished", Some("wait-wake:w-1:2")),
             ];
@@ -2209,6 +2214,7 @@ mod tests {
                     ("typed at the terminal".to_string(), true),
                     ("# AGENTS.md instructions for /tmp/repo".to_string(), false),
                     ("<turn_aborted>".to_string(), false),
+                    ("verified CLI send".to_string(), true),
                     ("typed in the app".to_string(), true),
                     ("wait job w-1 finished".to_string(), false),
                 ]

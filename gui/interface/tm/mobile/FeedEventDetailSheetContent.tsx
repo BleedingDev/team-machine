@@ -1,8 +1,8 @@
 import { One, style, useIsFocused } from 'one'
 import * as UI from 'one/ui'
-import { memo, useEffect } from 'react'
-import { Sheet } from '~/interface/Sheet'
-import { column, row, singleLine, smallButton, textSize } from '~/interface/layout'
+import { lazy, memo, Suspense, useEffect } from 'react'
+import { column, row, textSize } from '~/interface/layout'
+import { Dialog, DialogSurface } from '~/ui/Dialog'
 import { useTeamMachineCommands } from '~/features/tm/store'
 import { useShadowScheme } from '../style'
 import { openSessionMention } from '../openSessionMention'
@@ -17,10 +17,10 @@ import {
 } from './feedEventDetail'
 import { useSessionFile } from './useSessionChangedFiles'
 
-const header = style(row, { alignItems: 'center', justifyContent: 'space-between', gap: 12 })
-const fileHeader = style(header, { paddingInline: 16 })
-const headerActions = style(row, { alignItems: 'center', gap: 8, flexShrink: 0 })
-const title = style(textSize[6], singleLine, { fontWeight: '700', minWidth: 0, overflow: 'clip', flexShrink: 1 })
+const TaskDialogDetail = lazy(() =>
+  import('~/screens/tabs/TasksTab').then((m) => ({ default: m.TaskDialogDetail })),
+)
+
 const section = style(column, { gap: 6, minWidth: 0 })
 const sectionLabel = style(textSize[2], {
   fontWeight: '600',
@@ -50,6 +50,8 @@ const markdownCard = style(column, {
   minWidth: 0,
 })
 const filePane = style(column, { height: 'min(55vh, 430px)', minWidth: 0 })
+// what a tapped feed row holds, in the shared dialog: a task in its large size,
+// anything else in a card with Copy
 export const FeedEventDetailSheet = memo(function FeedEventDetailSheet() {
   const detail = useFeedEventDetail()
   const focused = useIsFocused()
@@ -63,31 +65,44 @@ export const FeedEventDetailSheet = memo(function FeedEventDetailSheet() {
     if (focused && sessionId && filePath) refreshSessionGitActivity(sessionId)
   }, [focused, sessionId, filePath, refreshSessionGitActivity])
 
-  const heading = feedEventDetailTitle(detail)
+  const open = focused && !!detail
+  const onOpenChange = (next: boolean) => { if (!next) closeFeedEventDetail() }
+  if (detail?.kind === 'task' && detail.taskId) {
+    return (
+      <DialogSurface open={open} onOpenChange={onOpenChange} size="large" label={detail.title}>
+        <Suspense fallback={null}>
+          <TaskDialogDetail
+            key={detail.taskId}
+            taskId={detail.taskId}
+            onOpenSession={(id) => {
+              closeFeedEventDetail()
+              openSessionMention(id)
+            }}
+          />
+        </Suspense>
+      </DialogSurface>
+    )
+  }
+
   const isMessage = detail?.kind === 'message'
   const isError = detail?.status === 'error' || detail?.status === 'failed'
-  const copyPayload = detail ? feedEventDetailCopyText(detail, file, source) : ''
-
   return (
-    <Sheet open={focused && !!detail} onOpenChange={(open) => { if (!open) closeFeedEventDetail() }}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={feedEventDetailTitle(detail)}
+      size={filePath ? 'large' : 'small'}
+      width={560}
+      leading={detail ? {
+        label: 'Copy',
+        onPress: () => {
+          void One.Clipboard.setString(feedEventDetailCopyText(detail, file, source))
+          showMiniToast('Copied')
+        },
+      } : undefined}
+    >
       {detail ? (
         <>
-          <header {...(filePath ? fileHeader : header)}>
-            <UI.Sheet.Title {...title}>{heading ?? ''}</UI.Sheet.Title>
-            <div {...headerActions}>
-              <UI.Button
-                {...smallButton}
-                onClick={() => {
-                  void One.Clipboard.setString(copyPayload)
-                  showMiniToast('Copied')
-                }}
-              >
-                Copy
-              </UI.Button>
-              <UI.Button {...smallButton} onClick={closeFeedEventDetail}>Done</UI.Button>
-            </div>
-          </header>
-
           {(detail.recipient || detail.model || detail.status) ? (
             <div {...metaRow}>
               {detail.recipient ? (
@@ -155,6 +170,6 @@ export const FeedEventDetailSheet = memo(function FeedEventDetailSheet() {
           ) : null}
         </>
       ) : null}
-    </Sheet>
+    </Dialog>
   )
 })

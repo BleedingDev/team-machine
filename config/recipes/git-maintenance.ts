@@ -2,10 +2,10 @@ import { dlopen } from 'bun:ffi'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
   rmSync, statfsSync, statSync, writeFileSync,
 } from 'node:fs'
-import { hostname } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { HookReply, HookScriptInput } from 'team-machine'
 
@@ -14,6 +14,7 @@ const repoMinutes = 10
 const gib = 1024 ** 3
 const alertAfter = 24 * hour
 const looseBatch = 6700
+const volumeLock = '{state}/maintenance-volume-{device}.lock'
 const stampPrefix = 'team-machine.maintenanceLastRun.'
 const heavyAttempt = 'team-machine.maintenanceLastAttempt.heavy'
 const fetchNegotiation = 'fetch.negotiationAlgorithm'
@@ -27,9 +28,9 @@ const { symbols: { flock } } = dlopen(
   { flock: { args: ['i32', 'i32'], returns: 'i32' } },
 )
 
-function lock(path: string): number | undefined {
+function lock(path: string, wait = false): number | undefined {
   const fd = openSync(path, 'a', 0o600)
-  if (flock(fd, 2 | 4) === 0) return fd
+  if (flock(fd, wait ? 2 : 2 | 4) === 0) return fd
   closeSync(fd)
 }
 
@@ -114,7 +115,7 @@ function repackArguments(packDir: string, budget: number, names: string[]): stri
   return [...kept].map(name => `--keep-pack=${name}`)
 }
 
-function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor = 0): Result {
+function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor: number, waitForVolume: boolean): Result {
   const result: Result = { operations: [] }
   const recordIssue = (issue: string) => {
     result.issue = result.issue ? `${result.issue}; ${issue}` : issue
@@ -177,10 +178,23 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
     const batch = tune('RepackBatchBytes', 1024 ** 3)
     const withVolume = (operation: () => void) => {
       const template = value('team-machine.maintenanceVolumeLock') ||
-        (recoveryFloor ? '{state}/maintenance-volume-{device}.lock' : undefined)
+        (recoveryFloor ? volumeLock : undefined)
       if (!template) return operation()
-      const path = template.replaceAll('{state}', stateDir).replaceAll('{device}', String(statSync(objects).dev))
-      const fd = lock(path)
+      const device = statSync(objects).dev
+      const path = template.replaceAll('{state}', stateDir).replaceAll('{device}', String(device))
+      let fd = lock(path)
+      if (fd === undefined && waitForVolume) {
+        // let the trash drain finish its protected slice before yielding this volume.
+        const marker = template === volumeLock
+          ? join(stateDir, `worktree-delete-${device}.urgent.${process.pid}`) : undefined
+        if (marker) writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+        try {
+          fd = lock(path, true)
+        } finally {
+          if (marker) rmSync(marker, { force: true })
+        }
+      }
+      waitForVolume = false
       if (fd === undefined) {
         result.issue ??= 'volume lock busy'
         return
@@ -261,12 +275,12 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
     const arrived = names.filter(name => name.endsWith('.pack') && age(name) < now - last('compact')).length
     const compactDue = canCompact && (heavyDue || arrived >= 8)
     if (compactDue || packBacklog || looseBacklog || (indexEligible && (!hasIndex() || heavyDue))) {
-      const { bsize, bavail } = statfsSync(objects)
-      const reserve = tune('ReserveMultiplier', 1) || 1
-      const free = Math.floor(bsize * bavail / reserve)
-      const budget = Math.min(batch, free) - looseBytes
-      const keep = packBacklog && budget > 0 ? repackArguments(packDir, budget, names) : undefined
       withVolume(() => {
+        const { bsize, bavail } = statfsSync(objects)
+        const reserve = tune('ReserveMultiplier', 1) || 1
+        const free = Math.floor(bsize * bavail / reserve)
+        const budget = Math.min(batch, free) - looseBytes
+        const keep = packBacklog && budget > 0 ? repackArguments(packDir, budget, names) : undefined
         if (compactDue) compact()
         attempt('packing', () => {
           if (keep && !(partial && hasIndex())) {
@@ -328,22 +342,29 @@ function freeGiB(path: string) {
   return bsize * bavail / gib
 }
 
+type Admission = 'heavy' | 'quiet' | 'git-maintenance'
+type WindowResult = Result & { quietBlocked?: boolean }
+
 function runInWindow(
-  repo: string, stateDir: string, lockDir: string, buildFloor: number, noHeavy: boolean,
-): Promise<Result> {
+  repo: string, stateDir: string, lockDir: string, buildFloor: number, admission: Admission, missedPass: boolean,
+): Promise<WindowResult> {
   let recoveryFloor = 0
   try {
     if (buildFloor > 0 && freeGiB(repo) < buildFloor) recoveryFloor = buildFloor
   } catch {
     // the ordinary worker reports inaccessible repositories.
   }
+  const kind = admission === 'quiet' ? 'quiet' : 'heavy'
   return new Promise(resolve => {
     // the window's direct child stays interruptible even if the worker blocks in storage i/o.
     const child = spawn('tm', [
-      'window', 'run', ...(noHeavy ? ['quiet'] : ['heavy', '--narrow', '--cores', '1']), '--local', '--timeout', '30s', '--max', `${repoMinutes}m`,
-      ...(recoveryFloor && !noHeavy ? ['--profile', 'git-maintenance'] : []),
+      'window', 'run', kind, ...(kind === 'heavy' ? ['--narrow', '--cores', '1', '--max', `${repoMinutes}m`] : []),
+      '--local', '--timeout', '30s',
+      ...(kind === 'heavy' && (recoveryFloor || admission === 'git-maintenance') ? ['--profile', 'git-maintenance'] : []),
       '--', '/bin/sh', '-c', '"$@" & wait "$!"', 'maintenance',
       process.execPath, '--no-env-file', import.meta.path, repo, stateDir, lockDir, String(recoveryFloor),
+      // an admission refusal can replace the lock error before the next worker runs.
+      ...(missedPass && kind === 'heavy' && !recoveryFloor ? ['wait-volume'] : []),
     ], {
       env: { ...process.env, TM_HOME: stateDir },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -374,8 +395,23 @@ function runInWindow(
           return
         }
       }
-      const detail = err.trim().split('\n').filter(line => !line.startsWith('[tm window]')).at(-1)
-      resolve({ operations: [], issue: code === 75 ? 'heavy window unavailable' : detail || `maintenance window exited ${code}` })
+      const lines = err.trim().split('\n')
+      const refusal = lines.findLast(line => line.startsWith(`[tm window] ${kind} refused`) || line.startsWith(`[tm window] ${kind} host ineligible:`))
+      if (code === 75 || refusal) {
+        const prefix = `[tm window] waiting for ${kind}: `
+        const blocked = refusal ?? lines.findLast(line => line.startsWith(prefix) && !line.startsWith(prefix + 'admission deadline reached'))
+        // quiet CPU samples carry executable names; other holder labels can contain arguments.
+        const [, cause, detail] = blocked?.split(': ', 3) ?? []
+        const reason = cause?.startsWith('waiting for quiet host; outside-tree processes ') && detail?.startsWith('pid ')
+          ? detail.replace(/(pid \d+ \d+% )[^;]*\//g, '$1').slice(0, 240)
+          : cause?.replace(/ \((pid \d+|[\w-]+)$/, ' [$1]').slice(0, 240)
+        const quietBlocked = kind === 'quiet' ||
+          /^(an earlier quiet request goes first|a quiet window is held|quiet windows are held)\b/.test(cause ?? '')
+        resolve({ operations: [], quietBlocked, issue: `${kind} window unavailable${reason ? ` (${reason})` : ''}` })
+        return
+      }
+      const detail = lines.findLast(line => !line.startsWith('[tm window]'))
+      resolve({ operations: [], issue: detail || `maintenance window exited ${code}` })
     })
   })
 }
@@ -384,47 +420,110 @@ type Miss = { since: number; alerted: boolean }
 type RepoState = Result & { repo: string; missed?: Miss }
 type PassState = { observedAt: number; repos: RepoState[] }
 
+// only count missing siblings under a populated parent, so disconnected volumes survive.
+function deletedCheckouts() {
+  const populated = new Map<string, boolean>()
+  return (repo: string) => {
+    if (!isAbsolute(repo)) return false
+    try {
+      if (lstatSync(repo, { throwIfNoEntry: false })) return false
+      const parent = dirname(repo)
+      if (!populated.has(parent)) populated.set(parent, existsSync(parent) && readdirSync(parent).length > 0)
+      return populated.get(parent) === true
+    } catch {
+      return false
+    }
+  }
+}
+
+function pruneRootCommits(stateDir: string, deleted: (repo: string) => boolean) {
+  const file = join(stateDir, 'cache', 'root-commits.json')
+  const before = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!before?.isFile()) return
+  let entries: Record<string, unknown>
+  try {
+    // preserve the exact u64 birth times in git.rs checkout identities.
+    const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown }
+    entries = JSON.parse(readFileSync(file, 'utf8'), (_, value, context?: { source: string }) =>
+      typeof value === 'number' && !Number.isSafeInteger(value) ? rawJSON(context!.source) : value)
+  } catch {
+    return
+  }
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return
+  const temp = realpathSync(tmpdir()) + '/'
+  const stale = Object.keys(entries).filter(repo => {
+    // tempfile drops the whole fixture, including the parent of nested checkouts.
+    const path = process.platform === 'darwin' && repo.startsWith('/var/') ? '/private' + repo : repo
+    if (path.startsWith(temp)) {
+      const fixture = path.slice(temp.length).split('/', 1)[0]!
+      if (/^\.tmp[a-zA-Z0-9]{6}$/.test(fixture)) return deleted(temp + fixture)
+    }
+    return /\/(?:\.worktrees|worktrees|builders|beast-work|\.scratch|\.deploy|\.beast-gate)\//.test(repo) && deleted(repo)
+  })
+  if (!stale.length) return
+  for (const repo of stale) delete entries[repo]
+  const temporary = file + '.' + crypto.randomUUID() + '.tmp'
+  writeFileSync(temporary, JSON.stringify(entries), { mode: 0o600, flag: 'wx' })
+  // git.rs atomically replaces this cache on a miss. defer if another writer won.
+  const current = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (current?.ino === before.ino && current.mtimeNs === before.mtimeNs) renameSync(temporary, file)
+  else rmSync(temporary)
+}
+
 export default async function run({ ctx, args }: HookScriptInput): Promise<HookReply> {
   const lockDir = join(ctx.stateDir, 'git-maintenance', 'script-locks')
   mkdirSync(lockDir, { recursive: true })
   const fd = lock(join(lockDir, 'pass.lock'))
   if (fd === undefined) return { deferred: true }
   try {
+    const retry = args[1] === 'missed'
     const registered = (key: string) =>
       git(ctx.loginHome, ['config', '--global', '--null', '--get-all', key], [], true).split('\0').filter(Boolean)
-    // a deleted clone or worktree leaves its registration behind; a missing path under a populated parent is deleted, not an unmounted volume.
-    const deleted = registered('maintenance.repo').filter(repo =>
-      isAbsolute(repo) && !existsSync(repo) && existsSync(dirname(repo)) && readdirSync(dirname(repo)).length > 0)
+    const missing = deletedCheckouts()
+    const deleted = retry ? [] : registered('maintenance.repo').filter(missing)
+    if (!retry) {
+      try {
+        pruneRootCommits(ctx.stateDir, missing)
+      } catch (error) {
+        console.warn('git root cache cleanup failed', error)
+      }
+    }
     for (const repo of deleted) git(ctx.loginHome, ['config', '--global', '--fixed-value', '--unset-all', 'maintenance.repo', repo])
     const repos = new Set(repoKeys.flatMap(registered).filter(repo => !deleted.includes(repo)))
     const stateFile = join(ctx.stateDir, 'git-maintenance', 'last-pass.json')
     const previous: PassState | undefined = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : undefined
-    const misses = new Map(previous?.repos.map(row => [row.repo, row.missed]))
+    const history = new Map(previous?.repos.map(row => [row.repo, row]))
+    const missedSince = (repo: string) => history.get(repo)?.missed?.since ?? Number.MAX_SAFE_INTEGER
     const rows: RepoState[] = []
     const messages = []
     let buildFloor = 0
-    let noHeavy = false
+    let admission: Admission = 'heavy'
     const policy = spawnSync('tm', ['machine', 'policy', '--json'], { encoding: 'utf8' })
     if (policy.status === 0) {
       try {
-        const { minimum_free_disk_gib, heavy_windows } = JSON.parse(policy.stdout)
-        // a machine with no heavy windows (air-16, mini-16) refuses heavy admission, so its maintenance waits for a quiet window.
-        noHeavy = heavy_windows === 0
+        const { minimum_free_disk_gib, heavy_windows, quiet } = JSON.parse(policy.stdout)
+        if (heavy_windows === 0) admission = quiet === false ? 'git-maintenance' : 'quiet'
         if (typeof minimum_free_disk_gib === 'number' && Number.isFinite(minimum_free_disk_gib)) buildFloor = minimum_free_disk_gib
       } catch {}
     }
-    for (const repo of repos) {
-      const result: Result = isAbsolute(repo)
-        ? await runInWindow(repo, ctx.stateDir, lockDir, buildFloor, noHeavy)
+    let deferred: Result | undefined
+    for (const repo of [...repos].sort((a, b) => missedSince(a) - missedSince(b))) {
+      const prior = history.get(repo)
+      if (retry && !prior?.missed) continue
+      const { quietBlocked, ...result }: WindowResult = isAbsolute(repo)
+        ? deferred ?? await runInWindow(repo, ctx.stateDir, lockDir, buildFloor, admission, !!prior?.missed)
         : { operations: [], issue: 'repository registration must be an absolute path' }
-      const row: RepoState = { repo, ...result }
+      // one quiet request can block every clone, including those asking for a heavy window.
+      if (quietBlocked) deferred = { operations: [], issue: `deferred: ${result.issue}` }
+      const row: RepoState = { repo, lastHourly: prior?.lastHourly, lastDaily: prior?.lastDaily, ...result }
       rows.push(row)
+      if (retry) history.set(repo, row)
       const now = Math.floor(Date.now() / 1000)
-      const overdue = result.lastDaily && now - result.lastDaily >= 24 * hour + alertAfter
-      const hourlyCurrent = result.lastHourly && now - result.lastHourly < 2 * hour
-      if (!overdue && result.lastDaily !== 0 && (!result.issue || hourlyCurrent)) continue
-      const episode = misses.get(repo) ?? { since: now, alerted: false }
-      const hourlyOverdue = result.lastHourly && now - result.lastHourly >= alertAfter
+      const overdue = row.lastDaily && now - row.lastDaily >= 24 * hour + alertAfter
+      // hourly maintenance can succeed while the volume lock blocks packing.
+      if (!overdue && result.lastDaily !== 0 && !result.issue) continue
+      const episode = prior?.missed ?? { since: now, alerted: false }
+      const hourlyOverdue = row.lastHourly && now - row.lastHourly >= alertAfter
       if (args[0] && !episode.alerted && (overdue || hourlyOverdue || now - episode.since >= alertAfter)) {
         const reason = result.issue ?? 'A daily run is overdue.'
         messages.push({ to: args[0], text: `Git maintenance missed runs on ${hostname()} for ${repo}. ${reason}` })
@@ -432,8 +531,12 @@ export default async function run({ ctx, args }: HookScriptInput): Promise<HookR
       }
       row.missed = episode
     }
+    if (retry && !rows.length) return { output: '[]', messages }
     const temporary = stateFile + '.tmp'
-    const state: PassState = { observedAt: Date.now(), repos: rows }
+    // a targeted retry must not advance the time of the last full pass.
+    const state: PassState = retry && previous
+      ? { ...previous, repos: [...history.values()] }
+      : { observedAt: Date.now(), repos: rows }
     writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 })
     renameSync(temporary, stateFile)
     return { output: JSON.stringify(rows), messages }
@@ -443,9 +546,9 @@ export default async function run({ ctx, args }: HookScriptInput): Promise<HookR
 }
 
 if (import.meta.main) {
-  const [repo, stateDir, lockDir, recoveryFloor = '0'] = process.argv.slice(2)
+  const [repo, stateDir, lockDir, recoveryFloor = '0', mode] = process.argv.slice(2)
   if (!repo || !stateDir || !lockDir) throw new Error('start this script through its scheduled hook')
   const floor = Number(recoveryFloor)
   if (!Number.isFinite(floor) || floor < 0) throw new Error('invalid recovery disk floor')
-  console.log(JSON.stringify(maintain(repo, stateDir, lockDir, floor)))
+  console.log(JSON.stringify(maintain(repo, stateDir, lockDir, floor, mode === 'wait-volume')))
 }

@@ -889,26 +889,38 @@ pub(super) fn recorded_current(record: &TaskRecord) -> Option<ClaimState> {
         })
 }
 
-pub(crate) fn released_claim_of(record: &TaskRecord, session: &str) -> bool {
-    if record.claimed_by.is_some() {
-        return false;
-    }
-    let mut state = recorded_current(record);
-    while let Some(ClaimState {
-        pred: ClaimPred::Of(previous),
-        ..
-    }) = state
-    {
-        state = record
-            .field_marks
-            .keys()
-            .filter_map(|key| ClaimState::decode(key))
-            .find(|claim| claim.id == previous);
-        if let Some(holder) = state.as_ref().and_then(|claim| claim.holder.as_deref()) {
-            return holder == session;
+// a takeover invalidates any older release by the same holder.
+pub(crate) fn released_claims(record: &TaskRecord) -> impl Iterator<Item = (String, u64)> {
+    let mut current = recorded_current(record);
+    let mut seen = BTreeSet::new();
+    let mut states: BTreeMap<_, _> = record
+        .field_marks
+        .keys()
+        .filter_map(|key| ClaimState::decode(key))
+        .map(|state| (state.id.clone(), state))
+        .collect();
+    std::iter::from_fn(move || {
+        while let Some(state) = current.take() {
+            let ClaimPred::Of(previous) = state.pred else {
+                break;
+            };
+            current = states.remove(&previous);
+            if let Some(holder) = current.as_ref()?.holder.as_ref()
+                && seen.insert(holder.clone())
+                && state.holder.is_none()
+            {
+                return Some((holder.clone(), state.mark));
+            }
         }
-    }
-    false
+        None
+    })
+}
+
+pub(crate) fn released_claim_of(record: &TaskRecord, session: &str) -> bool {
+    record.claimed_by.is_none()
+        && released_claims(record)
+            .next()
+            .is_some_and(|(holder, _)| holder == session)
 }
 
 pub(super) fn legacy_state(record: &TaskRecord) -> ClaimState {

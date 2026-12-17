@@ -24,10 +24,10 @@ export function readSessionCache(scope: string): SessionCacheSnapshot | null {
   return scope === activeScope ? cache : null
 }
 
-export function writeSessionCache(scope: string, snapshot: SessionCacheSnapshot): void {
-  if (scope !== activeScope) return
+export function writeSessionCache(scope: string, snapshot: SessionCacheSnapshot) {
+  if (scope !== activeScope) return pendingIO
   cache = snapshot
-  void persist(snapshot)
+  return persist(snapshot)
 }
 
 export function clearSessionCache(): Promise<void> {

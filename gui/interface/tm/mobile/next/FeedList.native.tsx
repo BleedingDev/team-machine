@@ -1,8 +1,8 @@
-import { One, style, systemColor, useHeaderHeight, useSafeAreaInsets, useWindowSize, type ScrollEvent, type SFSymbolName, type Value, type VirtualListHandle, type VirtualListMotion } from 'one'
+import { One, style, systemColor, useHeaderHeight, useSafeAreaInsets, useWindowSize, type SFSymbolName, type Value, type VirtualListHandle, type VirtualListMotion } from 'one'
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
 import { Values } from 'one/values'
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { downloadOrShareItem } from '~/features/share/shareDownload'
 import { useHoldFeedSession } from '~/features/tm/feed/focus'
 import { useFeedCleared } from '~/features/tm/feed/cleared'
@@ -15,6 +15,7 @@ import { DECK_HEADER_H, DECK_SHEET_RADIUS, MINI_H, MINI_W, type PipOrigin } from
 import { PIP_BODY_RADIUS, PipDockedHeader, PipSheetGlass, PipSheetShadow } from '../../PipCardChrome.native'
 import { feedDayHeadings, feedShareKindLabel, filterFeedEntries, type FeedFilter as SharedFeedFilter } from '../../feedPip'
 import { PortraitSharePreview, RowExcerpt, rowExcerptOf, ShareRowPreview, shareLook, useShareDetail } from '../../ShareCard.native'
+import { SharePreviewVisibility } from '../../sharePreview'
 import { HostedSymbol } from '../../HostedSymbol.native'
 import { SegmentChoice } from './SegmentChoice.native'
 import { displayPath } from '../../displayPath'
@@ -22,10 +23,9 @@ import { relativeTime } from '../../textUtils'
 import { useNowTick } from '../../useNowTick'
 import { useStableCallback } from '../../useStableCallback'
 import { OUTGOING_BUBBLE_SPRING } from '../OutgoingBubble'
-import { JUMP_TO_LATEST_DISTANCE, JumpToLatest } from '../JumpToLatestButton'
 import { onTabReselect } from '../tabReselect'
 import { useZeroReadState } from '~/features/tm/zero/zeroReadState'
-import { useZeroScrollActivity } from '~/features/tm/zero/scrollUpdates'
+import { useZeroListScroll } from '~/features/tm/zero/scrollUpdates'
 import { openFocusedChat } from './openFocusedChat'
 import { useAppSkinId } from '~/interface/skins/skinPref'
 import { TabStack } from './TabStack.native'
@@ -279,24 +279,8 @@ const FeedListContent = memo(function FeedListContent({
     [grid, insets.bottom],
   )
   const listRef = useRef<VirtualListHandle>(null)
-  const trackZeroScroll = useZeroScrollActivity(active)
-  const onListScroll = useCallback((event: ScrollEvent) => {
-    trackZeroScroll(event.phase)
-  }, [trackZeroScroll])
-  const [jumpVisible, setJumpVisible] = useState(false)
-  const jumpVisibleRef = useRef(false)
-  const onFeedScroll = useStableCallback(({ phase, userInitiated, offset, viewport }: ScrollEvent) => {
-    trackZeroScroll(phase)
-    if (viewport.height <= 0) return
-    const visible = offset.y > JUMP_TO_LATEST_DISTANCE &&
-      (jumpVisibleRef.current || userInitiated || phase === 'scroll-to-top')
-    if (visible === jumpVisibleRef.current) return
-    jumpVisibleRef.current = visible
-    startTransition(() => setJumpVisible(visible))
-  })
+  const onListScroll = useZeroListScroll(active)
   const jumpToTop = useCallback(() => {
-    jumpVisibleRef.current = false
-    setJumpVisible(false)
     listRef.current?.scrollTo({ y: -listContentInset.top, animated: true })
   }, [listContentInset.top])
   useEffect(() => {
@@ -341,7 +325,7 @@ const FeedListContent = memo(function FeedListContent({
         itemKey={feedGridRowKey}
         renderItem={renderGridRow}
         onEndReached={active && paged && loadMore ? requestPage : undefined}
-        onScroll={active ? onFeedScroll : undefined}
+        onScroll={onListScroll}
         motion={motionReady ? feedMotion : undefined}
         estimatedRowHeight={gridMetrics.tileHeight + GRID_GAP}
         initialRowCount={Math.max(4, Math.ceil(windowHeight / (gridMetrics.tileHeight + GRID_GAP)) + 1)}
@@ -358,7 +342,7 @@ const FeedListContent = memo(function FeedListContent({
         itemKey={feedEntryKey}
         renderItem={renderRow}
         onEndReached={active && paged && loadMore ? requestPage : undefined}
-        onScroll={active ? onListScroll : undefined}
+        onScroll={onListScroll}
         motion={motionReady ? feedMotion : undefined}
         estimatedRowHeight={112}
         initialRowCount={Math.ceil(windowHeight / MIN_ROW_HEIGHT)}
@@ -395,14 +379,9 @@ const FeedListContent = memo(function FeedListContent({
           />
         </div>
       ) : null}
-      {list}
-      <JumpToLatest
-        visible={false}
-        bottom={insets.bottom + 6}
-        id="feed-jump-to-latest"
-        label="Jump to latest"
-        onPress={jumpToTop}
-      />
+      <SharePreviewVisibility.Provider value={active}>
+        {list}
+      </SharePreviewVisibility.Provider>
     </div>
   )
   return title ? <TabStack title={title}>{page}</TabStack> : page

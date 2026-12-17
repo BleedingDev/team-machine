@@ -187,7 +187,14 @@ pub struct SimView {
 
 /// `simctl list` `lastUsedAt` is bumped by any simctl call, so the sim's `launchd_sim` start is the boot time. CoreSimulator can take 20-25s to list on a loaded mac, so callers wait as long as sim-claim's inventory read.
 pub fn list_booted_sims(timeout: Duration) -> anyhow::Result<Vec<SimView>> {
-    if !cfg!(target_os = "macos") {
+    // xcrun prompts to install developer tools even when there is no device set.
+    if !cfg!(target_os = "macos")
+        || std::env::var_os("HOME").is_some_and(|home| {
+            !Path::new(&home)
+                .join("Library/Developer/CoreSimulator/Devices")
+                .exists()
+        })
+    {
         return Ok(Vec::new());
     }
     let mut command = Command::new("xcrun");

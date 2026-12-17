@@ -183,16 +183,33 @@ pub fn current_lan_ips() -> Vec<std::net::Ipv4Addr> {
 }
 
 pub fn lan_header_value() -> Option<String> {
-    let ips = current_lan_ips();
-    if ips.is_empty() {
-        return None;
+    const LAN_HEADER_TTL: Duration = Duration::from_secs(10);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, Option<String>)>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        std::sync::Mutex::new((
+            std::time::Instant::now()
+                .checked_sub(LAN_HEADER_TTL)
+                .unwrap_or_else(std::time::Instant::now),
+            None,
+        ))
+    });
+    if let Ok(guard) = cache.lock()
+        && guard.0.elapsed() < LAN_HEADER_TTL
+    {
+        return guard.1.clone();
     }
-    Some(
+    let ips = current_lan_ips();
+    let value = (!ips.is_empty()).then(|| {
         ips.iter()
             .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
-            .join(","),
-    )
+            .join(",")
+    });
+    if let Ok(mut guard) = cache.lock() {
+        *guard = (std::time::Instant::now(), value.clone());
+    }
+    value
 }
 
 /// at most 8 survive: a corrupt advertisement must not become a long probe list.
@@ -411,9 +428,8 @@ impl PeerRecord {
         if peers.is_empty() {
             return Ok(());
         }
-        let configured = crate::config_engine::runtime_global_engine()?
-            .network
-            .peer_labels;
+        let engine = crate::config_engine::runtime_global_engine()?;
+        let configured = &engine.network.peer_labels;
         let missing: Vec<_> = peers
             .into_iter()
             .filter(|peer| !configured.contains_key(&peer.machine_id))
@@ -804,6 +820,8 @@ pub enum FedClientMsg {
         event_seq_mode: FedEventSeqMode,
         #[serde(default)]
         resume_from: HashMap<String, u64>,
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        share_digests: HashMap<String, String>,
     },
     /// announce-once per connection: a frame the coordinator drops or that dies in the pipe is not
     /// recovered here. [`FedClientMsg::SessionSync`] is what makes a peer's sessions eventually

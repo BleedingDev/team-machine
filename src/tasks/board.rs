@@ -538,32 +538,31 @@ fn idle_workers_with_snapshot(
     let Some(rows) = snapshot["sessions"].as_array() else {
         return String::new();
     };
-    render_idle_workers(
+    let candidates = idle_worker_candidates(
         root,
         rows.iter()
             .filter_map(|row| BoardSession::deserialize(row).ok()),
-        claims,
         now_ms(),
         idle_after_ms,
-    )
+    );
+    render_idle_workers(confirm_idle_workers(candidates), claims, idle_after_ms)
 }
 
-fn render_idle_workers(
+fn idle_worker_candidates(
     root: &str,
     rows: impl IntoIterator<Item = BoardSession>,
-    claims: &[BoardClaim],
     now: u64,
     idle_after_ms: u64,
-) -> String {
-    let rows: HashMap<_, _> = rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+) -> Vec<(BoardSession, u64)> {
+    let mut rows: HashMap<_, _> = rows.into_iter().map(|row| (row.id.clone(), row)).collect();
     let edges: Vec<_> = rows
         .values()
         .map(|row| (row.id.as_str(), row.parent_id.as_deref()))
         .collect();
-    let mut idle: Vec<_> = crate::session::descendant_depths(root, &edges)
+    crate::session::descendant_depths(root, &edges)
         .into_iter()
         .filter_map(|(id, _)| {
-            let row = &rows[&id];
+            let row = rows.remove(&id)?;
             let age = now.saturating_sub(row.last_state_change_ms);
             let live = match row.liveness.as_ref() {
                 Some(liveness) => {
@@ -583,11 +582,53 @@ fn render_idle_workers(
                 && age >= idle_after_ms)
                 .then_some((row, age))
         })
-        .collect();
+        .collect()
+}
+
+fn confirm_idle_workers(candidates: Vec<(BoardSession, u64)>) -> Vec<(BoardSession, u64)> {
+    if candidates.is_empty() {
+        return candidates;
+    }
+    let budget = Duration::from_secs(3);
+    let deadline = Instant::now() + budget;
+    let Ok(client) =
+        crate::commands::federated::DaemonClient::load_fleet_with_timeout(Some(budget))
+    else {
+        return Vec::new();
+    };
+    std::thread::scope(|scope| {
+        let client = &client;
+        let probes: Vec<_> = candidates
+            .into_iter()
+            .map(|candidate| {
+                scope.spawn(move || {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    (!remaining.is_zero()
+                        && crate::commands::wait::fleet_confirms_no_wait(
+                            client,
+                            &candidate.0.id,
+                            remaining,
+                        ))
+                    .then_some(candidate)
+                })
+            })
+            .collect();
+        probes
+            .into_iter()
+            .filter_map(|probe| probe.join().ok().flatten())
+            .collect()
+    })
+}
+
+fn render_idle_workers(
+    mut idle: Vec<(BoardSession, u64)>,
+    claims: &[BoardClaim],
+    idle_after_ms: u64,
+) -> String {
     if idle.is_empty() {
         return String::new();
     }
-    idle.sort_unstable_by_key(|(row, age)| (std::cmp::Reverse(*age), &row.id));
+    idle.sort_unstable_by(|(a, age_a), (b, age_b)| age_b.cmp(age_a).then_with(|| a.id.cmp(&b.id)));
     let mut output = format!("idle >= {}:\n", crate::commands::format_age(idle_after_ms));
     for (row, age) in idle {
         let slug = row.slug.as_deref().unwrap_or(&row.id);
@@ -1007,8 +1048,9 @@ mod tests {
                 task: "t-current".to_owned(),
                 session: "nested".to_owned(),
             }];
+            let idle = idle_worker_candidates("lead", rows, now, TEST_IDLE_WORKER_MS);
             assert_eq!(
-                render_idle_workers("lead", rows, &claims, now, TEST_IDLE_WORKER_MS),
+                render_idle_workers(idle, &claims, TEST_IDLE_WORKER_MS),
                 "idle >= 50m:\n  worker-nested (nested)  50m00s  t-current\n"
             );
         }

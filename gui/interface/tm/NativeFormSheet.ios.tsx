@@ -1,6 +1,6 @@
 import { systemColor, type SFSymbolName } from 'one'
 import { iOS } from 'one/ios'
-import { startTransition, useCallback, useEffect, useReducer, type ReactNode } from 'react'
+import { startTransition, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useHeldValue } from './mobile/useStableMenuActions'
 
 const Swift = iOS
@@ -59,31 +59,38 @@ export function NativeFormSheet({
   confirm?: { label: string; disabled: boolean; testID?: string; onPress: () => void }
   children: ReactNode
 }) {
-  // callers clear their sheet's item on close, so keep what the open sheet
-  // showed until UIKit finishes sliding it away, then unmount the host.
-  const [dismissals, countDismissal] = useReducer((count: number) => count + 1, 0)
-  const finishDismissal = useCallback(() => startTransition(countDismissal), [])
+  const [presentation, setPresentation] = useState({ open, revision: 0 })
+  const { revision } = presentation
+  if (open !== presentation.open) {
+    setPresentation({ open, revision: open ? revision + 1 : revision })
+  }
+  // the native dismissal can commit before the caller's close update.
+  const [dismissedRevision, setDismissedRevision] = useState(-1)
+  const finishDismissal = useCallback(() => {
+    startTransition(() => setDismissedRevision((previous) => Math.max(previous, revision)))
+  }, [revision])
+  const dismissed = !open && dismissedRevision === revision
   const live: SheetContent = { title, principal, dismiss, closeLabel, closeTestID, onBack, leading, confirm, children }
-  const held = useHeldValue<{ dismissals: number; content: SheetContent } | undefined>(
-    (previous) => (open ? { dismissals, content: live } : previous?.dismissals === dismissals ? previous : undefined),
-    [children, closeLabel, closeTestID, confirm, dismiss, dismissals, leading, onBack, open, principal, title],
+  const active = useHeldValue<SheetContent | undefined>(
+    (previous) => (open ? live : dismissed ? undefined : previous),
+    [children, closeLabel, closeTestID, confirm, dismiss, dismissed, leading, onBack, open, principal, title],
   )
   // if UIKit drops a dismissal callback (for instance after a competing
   // presentation), unmount once the slide window passes so no sheet host stays behind.
-  const waitingForDismiss = !open && held !== undefined
+  const waitingForDismiss = !open && active !== undefined
   useEffect(() => {
     if (waitingForDismiss) {
       const timer = setTimeout(finishDismissal, 750)
       return () => clearTimeout(timer)
     }
-    if (!open && dismissals > 0) onDismiss?.()
-  }, [dismissals, finishDismissal, onDismiss, open, waitingForDismiss])
-  if (!held) return null
-  const active = held.content
+    if (dismissed) onDismiss?.()
+  }, [dismissed, finishDismissal, onDismiss, waitingForDismiss])
+  if (!active) return null
   const close = () => onOpenChange(false, 'user')
   return (
     <Swift.Sheet
       isPresented={open}
+      revision={revision}
       onIsPresentedChange={(next) => onOpenChange(next, 'presented')}
       onDismiss={finishDismissal}
       presentationDetents={DETENTS[size]}

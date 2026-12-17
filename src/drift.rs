@@ -613,6 +613,7 @@ type RemoteTagShas = Option<Arc<RemoteTagAdvertisement>>;
 /// separately as the cheapest proof: a tree behind its default branch is published, and one exclusion
 /// answers that. `tips` are the advertised SHAs usable as commit parents: heads, HEAD and peeled tag
 /// commits (unpeeled annotated-tag lines name tag objects, which cannot parent a commit).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RemoteAdvertisement {
     shas: Vec<String>,
     tips: Vec<String>,
@@ -620,9 +621,54 @@ struct RemoteAdvertisement {
     queue: Vec<(String, String)>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RemoteTagAdvertisement {
     shas: Vec<String>,
     tips: Vec<String>,
+}
+
+static SCAN_REMOTE_REFS_CACHE: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn set_scan_remote_refs_cache(dir: PathBuf) {
+    let _ = SCAN_REMOTE_REFS_CACHE.set(dir);
+}
+
+fn remote_cache_file(dir: &Path, kind: &str, repo: &Path, url: &str) -> PathBuf {
+    let key = format!("{}\0{url}", repo.display());
+    dir.join(format!(
+        "{kind}-{}.json",
+        crate::federation::sha256_hex(key.as_bytes())
+    ))
+}
+
+fn read_cached_remote<T: serde::de::DeserializeOwned>(
+    dir: &Path,
+    kind: &str,
+    repo: &Path,
+    url: &str,
+) -> Option<Option<T>> {
+    let bytes = std::fs::read(remote_cache_file(dir, kind, repo, url)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_cached_remote<T: serde::Serialize>(
+    dir: &Path,
+    kind: &str,
+    repo: &Path,
+    url: &str,
+    value: Option<&T>,
+) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&value) else {
+        return;
+    };
+    let target = remote_cache_file(dir, kind, repo, url);
+    let tmp = target.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// the synthetic exclusion root for one scan's advertised tips, plus the object store holding it.
@@ -633,7 +679,6 @@ struct ProofRoot {
     store: PathBuf,
 }
 
-#[derive(Default)]
 pub(crate) struct RemoteRefs {
     /// `None` records a remote that failed this scan, so an unreachable host costs one timeout for the
     /// whole scan. the cell is single-flight: concurrent askers wait on the first round trip.
@@ -644,9 +689,26 @@ pub(crate) struct RemoteRefs {
     /// object store for this scan's proof roots, outside every scanned repository so the scan never writes
     /// user-visible objects; removed when the scan's `RemoteRefs` drops. `None` remembers a creation failure.
     proof_store: OnceLock<Option<tempfile::TempDir>>,
+    /// optional per-pass directory shared across isolated prune unit subprocesses; removed when the pass ends.
+    cache_dir: Option<PathBuf>,
+}
+
+impl Default for RemoteRefs {
+    fn default() -> Self {
+        Self::with_cache_dir(SCAN_REMOTE_REFS_CACHE.get().cloned())
+    }
 }
 
 impl RemoteRefs {
+    fn with_cache_dir(cache_dir: Option<PathBuf>) -> Self {
+        Self {
+            by_url: Mutex::new(HashMap::new()),
+            tags_by_url: Mutex::new(HashMap::new()),
+            proof_store: OnceLock::new(),
+            cache_dir,
+        }
+    }
+
     fn shas(&self, path: &Path, remote: &str, url: &str) -> RemoteShas {
         let cell = self
             .by_url
@@ -659,10 +721,21 @@ impl RemoteRefs {
             // network git runs from the shared git dir, never the tree: a probe outliving its tm parent escapes
             // the timeout, and from inside the tree it pinned it against `tm git worktree remove`.
             let repo = crate::worktree_lifecycle::git_common_dir(path)?;
+            if let Some(dir) = self.cache_dir.as_deref()
+                && let Some(cached) =
+                    read_cached_remote::<RemoteAdvertisement>(dir, "shas", &repo, url)
+            {
+                return cached.map(Arc::new);
+            }
             crate::worktree_lifecycle::phase("asking the remote which commits it holds");
-            let advertisement = ls_remote_shas(&repo, url).ok()?;
-            fetch_default_branch_if_behind(&repo, remote, url, advertisement.head.as_slice());
-            Some(Arc::new(advertisement))
+            let advertisement = ls_remote_shas(&repo, url).ok();
+            if let Some(ref ad) = advertisement {
+                fetch_default_branch_if_behind(&repo, remote, url, ad.head.as_slice());
+            }
+            if let Some(dir) = self.cache_dir.as_deref() {
+                write_cached_remote(dir, "shas", &repo, url, advertisement.as_ref());
+            }
+            advertisement.map(Arc::new)
         })
         .clone()
     }
@@ -677,9 +750,18 @@ impl RemoteRefs {
             .clone();
         cell.get_or_init(|| {
             let repo = crate::worktree_lifecycle::git_common_dir(path)?;
+            if let Some(dir) = self.cache_dir.as_deref()
+                && let Some(cached) =
+                    read_cached_remote::<RemoteTagAdvertisement>(dir, "tags", &repo, url)
+            {
+                return cached.map(Arc::new);
+            }
             crate::worktree_lifecycle::phase("asking the remote which tags it holds");
-            let tags = ls_remote_tag_shas(&repo, url).ok()?;
-            Some(Arc::new(tags))
+            let tags = ls_remote_tag_shas(&repo, url).ok();
+            if let Some(dir) = self.cache_dir.as_deref() {
+                write_cached_remote(dir, "tags", &repo, url, tags.as_ref());
+            }
+            tags.map(Arc::new)
         })
         .clone()
     }
@@ -1193,10 +1275,6 @@ fn unpublished_count(
         return unpublished_by_sha(path, publication, head);
     }
     Ok(by_sha)
-}
-
-pub(crate) fn cherry_landed(path: &Path, tip: &str, head: &str) -> bool {
-    patches_published(path, &[tip.to_owned()], head, None)
 }
 
 const PUBLICATION_FORMAT: &str = "--format=%H %at %(trailers:key=Team-Machine-Session,valueonly,separator=%x2C) %(trailers:key=Original-Commit,valueonly,separator=%x2C) %s";
@@ -2513,5 +2591,36 @@ mod tests {
             !remotes_for_tag.tags_by_url.lock().unwrap().is_empty(),
             "unproven HEAD must fall back to querying refs/tags/*"
         );
+    }
+
+    #[test]
+    fn shared_remote_refs_cache_reuses_advertisements_across_instances() {
+        let root = tempfile::tempdir().expect("root");
+        let repo = root.path().join("repo");
+        let remote = root.path().join("remote.git");
+        let cache = root.path().join("cache");
+        init_repo(&repo);
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "--initial-branch=main"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        git(&repo, &["remote", "set-head", "origin", "main"]);
+        git(&repo, &["checkout", "-qb", "tagged-only"]);
+        std::fs::write(repo.join("release.txt"), "v1\n").unwrap();
+        git(&repo, &["add", "release.txt"]);
+        git(&repo, &["commit", "-qm", "tagged release"]);
+        git(&repo, &["tag", "-a", "v1.0", "-m", "release v1.0"]);
+        git(&repo, &["push", "-q", "origin", "refs/tags/v1.0"]);
+
+        let first = RemoteRefs::with_cache_dir(Some(cache.clone()));
+        assert_eq!(first.unpublished_ref_commits(&repo, "HEAD"), Some(0));
+
+        // remove the remote so a second instance can succeed only by reading the shared pass cache.
+        std::fs::remove_dir_all(&remote).unwrap();
+        let second = RemoteRefs::with_cache_dir(Some(cache));
+        assert_eq!(second.unpublished_ref_commits(&repo, "HEAD"), Some(0));
     }
 }

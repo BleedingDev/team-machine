@@ -69,14 +69,6 @@ export function parseAutoPipSeen(raw: unknown): NonNullable<AutoPipSeenState> | 
   }
 }
 
-export function autoPipSeenWatermarkKey(seen: AutoPipSeenState): string {
-  if (!seen) return ''
-  const sessions = [...seen.newestCreatedAtMsBySession.entries()].sort(([left], [right]) =>
-    left < right ? -1 : left > right ? 1 : 0
-  )
-  return `${seen.baselineAtMs}:${sessions.map(([id, ms]) => `${id}=${ms}`).join(',')}`
-}
-
 // The presented set is a QUEUE, not a single slot.
 //
 // Every share nextAutoPipShares reports as new goes in here, in arrival order, and
@@ -151,11 +143,11 @@ export function nextAutoPipShares(
     }
   }
 
-  const seenIds = new Set(seen.seenIds)
-  const newestCreatedAtMsBySession = new Map(seen.newestCreatedAtMsBySession)
+  let { seenIds, newestCreatedAtMsBySession } = seen
   const freshIds: string[] = []
   for (const share of shares) {
     if (seenIds.has(share.id)) continue
+    if (seenIds === seen.seenIds) seenIds = new Set(seenIds)
     seenIds.add(share.id)
 
     // a newly synced row can be older than shares already seen in its session.
@@ -169,11 +161,15 @@ export function nextAutoPipShares(
       }
     }
 
-    newestCreatedAtMsBySession.set(
-      share.sessionId,
-      Math.max(newestCreatedAtMsBySession.get(share.sessionId) ?? 0, share.createdAtMs)
-    )
+    // only the watermarks persist. keep their identity until one advances.
+    const latest = newestCreatedAtMsBySession.get(share.sessionId)
+    if (latest !== undefined && latest >= share.createdAtMs) continue
+    if (newestCreatedAtMsBySession === seen.newestCreatedAtMsBySession) {
+      newestCreatedAtMsBySession = new Map(newestCreatedAtMsBySession)
+    }
+    newestCreatedAtMsBySession.set(share.sessionId, Math.max(latest ?? 0, share.createdAtMs))
   }
+  if (seenIds === seen.seenIds) return { seen, openIds: freshIds }
   return {
     seen: { seenIds, baselineAtMs: seen.baselineAtMs, newestCreatedAtMsBySession },
     openIds: freshIds,

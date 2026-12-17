@@ -1325,9 +1325,10 @@ pub(super) async fn route_remote_spawn_any(
     mut spec: federation::SpawnSpec,
 ) -> Result<RemoteSpawnOutcome, RemoteSpawnError> {
     let pending_worktree = spec.worktree.clone();
-    let _ = spec
+    let token = spec
         .launch_token
-        .get_or_insert_with(crate::session::mint_launch_token);
+        .get_or_insert_with(crate::session::mint_launch_token)
+        .clone();
     let privilege_origin = resolve_spawn_privilege_origin(state, &spec.actor, &spec).await;
     spec.privilege_origin = privilege_origin;
     if spec.source_blocked_models.is_empty() || spec.source_tier_rules.is_empty() {
@@ -1370,11 +1371,25 @@ pub(super) async fn route_remote_spawn_any(
         if spec.env.contains_key(crate::task_slots::SERIES_FENCE_ENV) {
             return spawn_task_slot_locally(state, spec).await;
         }
-        match start_local_spawn(state, spec, None, None).await {
-            Ok(session_id) => {
-                return Ok(RemoteSpawnOutcome::Started {
-                    session_id,
-                    reply_lost: false,
+        let local = state.clone();
+        // keep the tracked launch alive if the forwarding HTTP request times out.
+        let result = tokio::spawn(async move { run_peer_spawn(&local, spec).await })
+            .await
+            .map_err(|error| RemoteSpawnError::Route(error.to_string()))?;
+        match result {
+            Ok(ack) => {
+                return Ok(match ack.session_id {
+                    Some(session_id) => RemoteSpawnOutcome::Started {
+                        session_id,
+                        reply_lost: false,
+                    },
+                    None => RemoteSpawnOutcome::Pending(
+                        crate::launch_receipt::PendingLaunchReceipt::preparing(
+                            token,
+                            machine_id.to_owned(),
+                            pending_worktree,
+                        ),
+                    ),
                 });
             }
             Err(error) => {

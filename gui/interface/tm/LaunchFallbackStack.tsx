@@ -24,8 +24,9 @@ export type LaunchFallbackStackProps = {
 }
 
 const stackCard = style(column, {
+  gap: 2,
+  padding: 4,
   borderRadius: 'var(--c-radius-4)',
-  border: '1px solid var(--color4)',
   backgroundColor: 'var(--color2)',
   overflow: 'hidden',
 })
@@ -34,7 +35,7 @@ const stackRow = style(row, {
   gap: 10,
   minHeight: 42,
   padding: '6px 10px',
-  borderBottom: '1px solid var(--color4)',
+  borderRadius: 7,
   backgroundColor: { default: 'transparent', hover: 'var(--color3)' },
 })
 const numBadge = style(row, {
@@ -67,8 +68,8 @@ const effortPill = style(textSize[2], singleLine, { color: 'var(--accent10)', fo
 const editorBox = style(column, {
   gap: 8,
   padding: 10,
+  borderRadius: 7,
   backgroundColor: 'var(--color1)',
-  borderBottom: '1px solid var(--color4)',
 })
 const iconBtn = style(row, {
   width: 26,
@@ -93,9 +94,9 @@ const addBtn = style(row, {
 const segTrack = style(row, {
   width: '100%',
   height: 30,
+  padding: 2,
   borderRadius: 8,
-  border: '1px solid var(--color4)',
-  backgroundColor: 'var(--color2)',
+  backgroundColor: 'var(--color3)',
   overflow: 'hidden',
 })
 const segItem = style(row, fill, {
@@ -106,6 +107,7 @@ const segItem = style(row, fill, {
   color: 'var(--color10)',
 })
 const segItemActive = style(segItem, {
+  borderRadius: 6,
   backgroundColor: 'var(--color1)',
   color: 'var(--color12)',
 })

@@ -1,15 +1,7 @@
-import type { Insets, Rect, Screen } from './floatingCardGeometry'
-import { PULL_DETACH_DISTANCE } from './floatingPipStack'
+import type { Insets, Point, Rect, Screen } from './floatingCardGeometry'
+import { PULL_MINIMIZE_DISTANCE } from './floatingPipStack'
 
-// pulling an expanded PiP card down-left bends, hinges, and crumples the live card directly in 3D;
-// dragging deep or holding for a beat locks it into a throwable 3D UI paper wad under your thumb.
-export const TRASH_PEEK_MIN_Y = PULL_DETACH_DISTANCE + 4
 export const TRASH_PEEK_START_X = -16
-export const TRASH_PEEK_FULL_X = -124
-export const TRASH_HOLD_MIN_Y = PULL_DETACH_DISTANCE + 18
-export const TRASH_HOLD_LEFT_X = -54
-export const TRASH_CANCEL_MIN_Y = PULL_DETACH_DISTANCE + 6
-export const TRASH_CANCEL_LEFT_X = -26
 export const TRASH_HOLD_MS = 165
 
 // continuous 3D crumple progress reached directly 1:1 by dragging down-left before lock-in
@@ -26,41 +18,20 @@ export const TRASH_CAN_W = 124
 export const TRASH_CAN_H = 138
 export const TRASH_BALL_SIZE = 84
 
-function clamp01(value: number): number {
-  return value < 0 ? 0 : value > 1 ? 1 : value
+// only the bottom-left ninth of the window reveals the basket. keep a straight
+// pull there available for minimizing, even if the finger starts over the basket.
+export function trashPeekAmount(screen: Screen, finger: Point, pullX: number, pullY: number): number {
+  const depth = Math.min(
+    screen.w / 3 - finger.x,
+    finger.y - screen.h * 2 / 3,
+    TRASH_PEEK_START_X - pullX,
+    pullY - PULL_MINIMIZE_DISTANCE,
+  )
+  return Math.max(0, Math.min(1, depth / 44))
 }
 
-/**
- * Continuous 0..1 ramp as the user pulls down and steers left toward the trash
- * corner, driving both the wastebasket peek and live 1:1 3D card deformation.
- */
-export function trashPeekAmount(pullX: number, pullY: number): number {
-  if (pullY <= TRASH_PEEK_MIN_Y || pullX >= TRASH_PEEK_START_X) return 0
-  const yFactor = clamp01((pullY - TRASH_PEEK_MIN_Y) / 30)
-  const xFactor = clamp01((TRASH_PEEK_START_X - pullX) / (TRASH_PEEK_START_X - TRASH_PEEK_FULL_X))
-  return yFactor * xFactor
-}
-
-/**
- * Direct 1:1 drag-driven 3D crumple progress (0..TRASH_DRAG_CRUMPLE_MAX) before
- * full wad lock-in so the UI card physically bends, folds corners, and creases with your finger.
- */
-export function trashDragCrumple(pullX: number, pullY: number): number {
-  const peek = trashPeekAmount(pullX, pullY)
-  if (peek <= 0) return 0
-  // immediate, tactile onset so even the first half-inch of left drag visibly bends the 3D UI card
-  const shaped = Math.pow(peek, 0.84)
-  return shaped * TRASH_DRAG_CRUMPLE_MAX
-}
-
-/**
- * Hysteresis-guarded zone test for holding down-left to lock the 3D paper wad.
- */
-export function isInTrashHoldZone(pullX: number, pullY: number, currentlyArmed: boolean): boolean {
-  if (currentlyArmed) {
-    return pullY >= TRASH_CANCEL_MIN_Y && pullX <= TRASH_CANCEL_LEFT_X
-  }
-  return pullY >= TRASH_HOLD_MIN_Y && pullX <= TRASH_HOLD_LEFT_X
+export function trashDragCrumple(peek: number): number {
+  return Math.pow(peek, 0.84) * TRASH_DRAG_CRUMPLE_MAX
 }
 
 /**

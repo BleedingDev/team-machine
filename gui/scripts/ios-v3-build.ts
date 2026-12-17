@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { dlopen, FFIType } from 'bun:ffi'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
@@ -64,8 +64,42 @@ function provisioningProfile(name: string) {
   return join(homedir(), 'Library/Developer/Xcode/UserData/Provisioning Profiles', name)
 }
 
+// keep each map with its symbols, including a reused build with an older timestamp.
+export function pruneBuildSymbols(iosOut: string, current?: string) {
+  if (!existsSync(iosOut)) return
+  const builds = new Map<string, { modified: number; paths: string[] }>()
+  for (const entry of readdirSync(iosOut, { withFileTypes: true })) {
+    const match = entry.isFile() ? /^OneJavaScriptSourceMaps-(.+)\.json$/.exec(entry.name)
+      : entry.isDirectory() && /^OneNativeSymbols-(.+)\.dSYM$/.exec(entry.name)
+    const uuid = match && match[1]?.toUpperCase()
+    if (!uuid || !/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(uuid)) continue
+    const path = join(iosOut, entry.name)
+    const build = builds.get(uuid) ?? { modified: 0, paths: [] }
+    build.modified = Math.max(build.modified, statSync(path).mtimeMs)
+    build.paths.push(path)
+    builds.set(uuid, build)
+  }
+  for (const [uuid, build] of [...builds].sort((a, b) => b[1].modified - a[1].modified).slice(15)) {
+    if (uuid === current) continue
+    for (const path of build.paths) rmSync(path, { recursive: true, force: true })
+  }
+}
+
 async function runJob(job: Job) {
   const policy = JSON.parse(execFileSync('tm', ['machine', 'policy', '--json'], { encoding: 'utf8' }))
+  // the boot smoke must run here. yield a full host before checkout, then let
+  // wait-claim arbitrate any change in occupancy during the build.
+  if (job.build && Number.isInteger(policy.simulators)) {
+    const claims = spawnSync(join(homedir(), 'team-machine/scripts/sim-claim.sh'), ['list'], {
+      encoding: 'utf8', timeout: 5_000,
+    })
+    const held = new Set<string>()
+    for (const [, id] of (claims.stdout ?? '').matchAll(/^\[LIVE\]\s+([\da-f-]{36})\s/gim)) held.add(id!.toUpperCase())
+    if (held.size >= policy.simulators) {
+      console.log(`Phone placement skipped ${policy.label}: ${held.size}/${policy.simulators} iOS simulators claimed`)
+      process.exit(75)
+    }
+  }
   const root = join(policy.heavy_data_dir ?? join(homedir(), 'builders'), phoneBuildDirectory, job.workspace)
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const lock = openSync(join(root, 'job.lock'), 'a')
@@ -149,6 +183,11 @@ async function runJob(job: Job) {
       }
       const receipt: PhoneBuildReceipt = { pair: `${job.frameworkSHA} ${job.appSHA}${launchProfile ? ' launch-profile' : ''}`, number, otaPublicKey, nativeSources, nativeSurface, nativeKey }
       writeFileSync(join(delivery, 'receipt.json'), JSON.stringify(receipt))
+      try {
+        pruneBuildSymbols(join(output, 'ios'), uuid)
+      } catch (error) {
+        console.warn('Phone builder retained old symbols:', error)
+      }
     } catch (error) {
       rmSync(delivery, { recursive: true, force: true })
       throw error

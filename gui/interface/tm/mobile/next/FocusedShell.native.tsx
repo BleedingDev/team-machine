@@ -71,7 +71,7 @@ import { Dashboard, useDashboardMachineSessions } from './Dashboard.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
-import { openFocusedChat, setFocusedShellWide, useListOverChat } from './openFocusedChat'
+import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, useListOverChat } from './openFocusedChat'
 import { ChatsTabActive, ShellBottomInset } from './shellListMargin'
 import { usePipBottomAvoidance } from '../../FloatingPip'
 import { BOTTOM_CONTROL_ROW_HEIGHT } from '../bottomControlRow'
@@ -194,7 +194,8 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const listOverChat = useListOverChat()
   const hideTabBar = chatsSelected && (onboardingVisible || (listOverChat && selected.length === 0))
   const besideList = wide || detailShown
-  const hasAccessoryRoom = !onboardingVisible && (!besideList || selected.length > 0)
+  const inDuoChat = coverDisplay && pathname.startsWith('/duo-chat/')
+  const hasAccessoryRoom = !onboardingVisible && !inDuoChat && (!besideList || selected.length > 0)
   // mount the overview accessory alongside OverviewScreen during 'warming' so
   // swiping back from a cold-restored chat reveals the full overview immediately.
   const accessoryShown = !isChrome && chatsStartup !== 'deferred' && hasAccessoryRoom && !quickDictationActive
@@ -213,6 +214,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   usePipBottomAvoidance(bottomOffset, avoidBottomBar)
   useMiniToastBottomOffset(chatsSelected && !hideTabBar ? bottomOffset : BOTTOM_CONTROL_ROW_HEIGHT, avoidBottomBar)
   useLayoutEffect(() => setFocusedShellWide(detailShown), [detailShown])
+  useLayoutEffect(() => setFocusedShellCoverDisplay(coverDisplay), [coverDisplay])
 
   const newChat = useRef<(() => void) | null>(null)
   const [shellMenu, setShellMenu] = useState<ShellMenu>()

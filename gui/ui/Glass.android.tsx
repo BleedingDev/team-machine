@@ -5,7 +5,9 @@ import type { GlassProps } from './Glass.types'
 const surface = style(column, {
   position: 'relative',
   overflow: 'hidden',
-  backgroundColor: 'var(--color2)',
+  backdropFilter: 'blur(16px)',
+  backgroundColor: 'color-mix(in srgb, var(--color2) 86%, transparent)',
+  border: '1px solid color-mix(in srgb, var(--color12) 10%, transparent)',
 })
 
 export function Glass({ children, radius = 0, tintColor, style: callerStyle }: GlassProps) {

@@ -27,27 +27,28 @@ export default function resourceSweep({ args, ctx }: Pick<HookScriptInput, 'args
   const reclaim = args.includes('--reclaim-simulator-caches')
   if (simAge === undefined && !reclaim) return {}
 
-  const devices = simulatorDevices()
+  const devices = [...simulatorDevices().values()].filter(({ state }) =>
+    state === 'Booted' || (reclaim && state === 'Shutdown'))
+  if (!devices.length) return {}
   const sessions = liveSessions()
   const claims = claimedDevices()
-  const processes = processInventory()
+  let snapshot: Processes | undefined
+  const processes = () => (snapshot ??= processInventory())
   const now = Date.now()
   const deadline = performance.now() + 5 * 60_000
   const lines: string[] = []
 
-  for (const device of devices.values()) {
+  for (const { udid, name, state, dataPath } of devices) {
     if (performance.now() >= deadline) break
-    const { udid, name, state } = device
     const held = claims.has(udid) ? 'claimed'
       : namedForSession(name, sessions) ? 'named for a live session'
-      : processes.attached.has(udid) ? 'has a process attached' : undefined
-    if (dryRun && state === 'Booted' && (held || !oldBoot(processes, udid, simAge))) {
-      const reason = held ?? (processes.boots.has(udid) ? 'inside boot age limit' : 'unknown boot age')
-      lines.push(`retained simulator ${udid} ${name} (${reason})`)
-    }
-    if (held) continue
-    if (state === 'Booted' && oldBoot(processes, udid, simAge)) {
-      if (dryRun) {
+      : processes().attached.has(udid) ? 'has a process attached' : undefined
+    if (state === 'Booted') {
+      if (held || !oldBoot(processes(), udid, simAge)) {
+        if (!dryRun) continue
+        const reason = held ?? (processes().boots.has(udid) ? 'inside boot age limit' : 'unknown boot age')
+        lines.push(`retained simulator ${udid} ${name} (${reason})`)
+      } else if (dryRun) {
         lines.push(`would shut down simulator ${udid} ${name}`)
       } else {
         underClaimsLock(() => {
@@ -61,10 +62,11 @@ export default function resourceSweep({ args, ctx }: Pick<HookScriptInput, 'args
           }
         })
       }
+      continue
     }
-    if (state !== 'Shutdown' || !reclaim || processes.boots.has(udid)) continue
+    if (held || processes().boots.has(udid)) continue
     const data = join(ctx.loginHome, 'Library/Developer/CoreSimulator/Devices', udid, 'data')
-    if (device.dataPath !== data || !isRealDirectory(data)) continue
+    if (dataPath !== data || !isRealDirectory(data)) continue
     const caches = simulatorCaches(data, appIdle === undefined ? undefined : now - appIdle)
     if (caches.length === 0) continue
     if (dryRun) {
@@ -219,7 +221,7 @@ function processInventory(): Processes {
     if (state?.startsWith('Z')) continue
     const executable = executables.get(Number(pid))
     if (!command || /^\([^)]*\)$/.test(command)) {
-      if (executable === undefined) continue
+      if (executable === undefined || !pidClaimLive(`pid:${pid}`)) continue
       throw new Error(`unreadable command for live process ${pid}`)
     }
     parentByPid.set(Number(pid), Number(parent))

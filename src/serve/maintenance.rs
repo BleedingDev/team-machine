@@ -1461,11 +1461,11 @@ const FINISH_MARK_SKEW_MS: u64 = 5_000;
 
 /// preserve WIP, revalidate the mark (a concurrent un-finish wins), then hang up the leader like an idle reap; the session stays resumable.
 /// closing hangs up every descendant, so a finished session with a live worker child stays open until the child ends; a lead finishing early never kills its workers. a human `tm stop` still cascades.
-async fn finish_close_blocked_by_worker_child(id: &str) -> bool {
-    let id = id.to_string();
-    tokio::task::spawn_blocking(move || crate::commands::finish::has_live_worker_child(&id))
+async fn finish_close_blocked_by_worker_child(record: &SessionRecord, cleanup: bool) -> bool {
+    let record = record.clone();
+    tokio::task::spawn_blocking(move || crate::commands::finish::close_blocked(&record, cleanup))
         .await
-        .unwrap_or(true)
+        .map_or(true, |result| result.unwrap_or(true))
 }
 
 pub(super) async fn finish_close_session(
@@ -1473,7 +1473,7 @@ pub(super) async fn finish_close_session(
     record: &SessionRecord,
     finished_at: u64,
 ) -> FinishSweep {
-    if finish_close_blocked_by_worker_child(&record.id).await {
+    if finish_close_blocked_by_worker_child(record, false).await {
         return FinishSweep::Retain;
     }
     let preserve_record = record.clone();
@@ -1544,7 +1544,7 @@ pub(super) async fn finish_close_session(
         .await;
         return FinishSweep::Retain;
     }
-    if finish_close_blocked_by_worker_child(&current.id).await {
+    if finish_close_blocked_by_worker_child(&current, true).await {
         return FinishSweep::Retain;
     }
     tracing::info!(
@@ -1711,26 +1711,26 @@ const LOG_ROTATION_INTERVAL_SECS: u64 = 300;
 pub(super) async fn log_rotation_loop() {
     let mut interval = time::interval(Duration::from_secs(LOG_ROTATION_INTERVAL_SECS));
     interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-    let mut orphan_lock_scan = None;
+    let mut receipt_scan = None;
     loop {
         interval.tick().await;
         if let Err(err) = tokio::task::spawn_blocking(crate::log_rotation::sweep).await {
             tracing::warn!("log rotation task failed: {err}");
         }
         match tokio::task::spawn_blocking(move || {
-            crate::launch_receipt::prune_orphan_locks(&mut orphan_lock_scan);
-            (orphan_lock_scan, crate::execution_receipt::prune())
+            crate::launch_receipt::prune(&mut receipt_scan);
+            (receipt_scan, crate::execution_receipt::prune())
         })
         .await
         {
             Ok((scan, result)) => {
-                orphan_lock_scan = scan;
+                receipt_scan = scan;
                 if let Err(error) = result {
                     tracing::warn!(%error, "execution output retention failed");
                 }
             }
             Err(error) => {
-                orphan_lock_scan = None;
+                receipt_scan = None;
                 tracing::warn!(%error, "execution output retention task failed");
             }
         }

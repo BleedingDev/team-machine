@@ -6,7 +6,6 @@ import type { TeamMachineClientConfig } from '~/features/tm/api'
 import type { ConnectionStatus } from '~/features/tm/types'
 import {
   connectionFailureMessage,
-  loadConnectionProfile,
   resolveConnectionEndpointDetailed,
   saveConnectionProfile,
 } from '~/features/tm/connectionProfile'
@@ -133,7 +132,7 @@ const ConnectSheetBody = memo(function ConnectSheetBody({
     const payload = parseConnectPayload(text)
     if (!payload) {
       setScanError(
-        'Not a Team Machine QR code. Run tm app connect on your Mac and scan again.',
+        'Scan the Team Machine code from Settings → Connection → Pair a phone on your computer.',
       )
       One.Haptics.impact('soft')
       return false
@@ -158,18 +157,8 @@ const ConnectSheetBody = memo(function ConnectSheetBody({
         startCloudPairing: async (profile) => {
           saveConnectionProfile(await pairNativeCloudProfile(profile, () => !mountedRef.current))
         },
-        startDirectDevicePairing: async (profile, endpoint, pairingNonce) => {
-          const paired = await pairNativeDirectDevice(
-            profile,
-            endpoint,
-            () => !mountedRef.current,
-            pairingNonce,
-          )
-          if (paired.deviceID) {
-            const current = loadConnectionProfile()
-            saveConnectionProfile({ ...(current ?? paired), deviceID: paired.deviceID })
-          }
-        },
+        startDirectDevicePairing: (profile, endpoint, nonce) =>
+          pairNativeDirectDevice(profile, endpoint, () => !mountedRef.current, nonce),
         onCloudPairingError: (message) => Alert.alert('Cloud pairing failed', message),
       },
       resolveConnectionEndpointDetailed,
@@ -210,7 +199,7 @@ const ConnectSheetBody = memo(function ConnectSheetBody({
           <ConnectSheetHeader title="Scan QR Code" onClose={() => onOpenChange(false)} />
           <div {...connectSheetColumn}>
             <span {...connectSheetText}>
-              Run tm app connect on your Mac and scan the QR code.
+              On your computer, open Settings → Connection → Pair a phone and choose Show QR Code.
             </span>
           </div>
           {scanError ? (

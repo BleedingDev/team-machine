@@ -1,6 +1,6 @@
-import { style, type Value } from 'one'
-import { Values, useCurrent, useKeyboardValues, useValue } from 'one/values'
-import { useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { style, type Value, useKeyboardValues } from 'one'
+import { Values, useCurrent, useValue } from 'one/values'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IS_ANDROID, IS_MACOS } from '~/features/tm/platform'
 import { column } from '~/interface/layout'
 import { ease } from '../ease'
@@ -69,8 +69,13 @@ function useSizeValue(size: number) {
 
 export function useFeedReserve(reserve: number, _clearance: number): Value<number> {
   const animatedReserve = useValue(reserve)
+  // the feed mounts on the composer's last height and learns this chat's a frame later:
+  // that first answer lands in place, and only a later resize (a new line, a chip) glides
+  const resized = useRef(-1)
   useLayoutEffect(() => {
-    void animatedReserve.setSource(ease(reserve, COMPOSER_RESERVE_MS))
+    resized.current += 1
+    if (resized.current < 2) animatedReserve.set(reserve)
+    else void animatedReserve.setSource(ease(reserve, COMPOSER_RESERVE_MS))
   }, [animatedReserve, reserve])
   return useMemo(() => Values.max(0, animatedReserve), [animatedReserve])
 }
@@ -87,14 +92,15 @@ function useAnimatedFeedTail(reserve: Value<number>, _restingReserve: number) {
 export const useFeedTail = IS_MACOS ? useStaticFeedTail : useAnimatedFeedTail
 
 export function JumpToLatestFrame({
-  visible,
+  atBottom,
   bottom,
   children,
 }: {
-  visible: boolean
+  atBottom: Value<boolean>
   bottom: number
   children: ReactNode
 }) {
+  const visible = !useCurrent(atBottom)
   const [mounted, setMounted] = useState(visible)
   if (visible && !mounted) setMounted(true)
   const shown = useValue(0)

@@ -49,6 +49,10 @@ const opens: Record<string, unknown>[] = []
 const terminals: Record<string, unknown>[] = []
 let openCount = 0
 let active: OpenMeasure | undefined
+// a chat whose rows are not local yet waits on a sync pull. the pushes and pulls
+// around an open tell a slow network from a query queued behind other sync work.
+type SyncRequest = { kind: 'push' | 'pull'; start: number; headers?: number }
+const syncRequests: SyncRequest[] = []
 let installed = false
 let lagTimer: ReturnType<typeof setInterval> | undefined
 let lastLagTickAt = 0
@@ -76,10 +80,9 @@ function finishOpen(measure: OpenMeasure) {
   active = undefined
   clearTimeout(measure.timer)
   if (!continuousLag) stopLagSampling()
-  const since = (milestone: Milestone) => {
-    const at = measure.marks[milestone]
-    return at === undefined ? null : Math.round(at - measure.startedAt)
-  }
+  const offset = (at: number | undefined) => (at === undefined ? null : Math.round(at - measure.startedAt))
+  const since = (milestone: Milestone) => offset(measure.marks[milestone])
+  const rowsAt = measure.marks.rows ?? performance.now()
   const record = {
     sessionId: measure.sessionId,
     n: measure.index,
@@ -94,6 +97,10 @@ function finishOpen(measure: OpenMeasure) {
     selectedMs: since('selected'),
     completeMs: since('complete'),
     rowsMs: since('rows'),
+    // [kind, start, response headers] of each sync request in flight between the tap and the rows
+    sync: syncRequests
+      .filter((request) => request.start <= rowsAt && (request.headers ?? rowsAt) >= measure.startedAt)
+      .map((request) => [request.kind, offset(request.start), offset(request.headers)]),
     lagMaxMs: Math.round(measure.lagMaxMs),
     heapMB: hermesStats().heapMB,
   }
@@ -134,6 +141,16 @@ export function markChatMilestone(sessionId: string, milestone: Milestone, at = 
   } else if (milestone === 'rows') {
     // cached rows can commit before the route's first frame callback.
     requestAnimationFrame(() => requestAnimationFrame(() => finishOpen(measure)))
+  }
+}
+
+// call as a sync push or pull leaves; call the returned function when its response arrives
+export function markSyncRequest(kind: SyncRequest['kind']) {
+  const request: SyncRequest = { kind, start: performance.now() }
+  syncRequests.push(request)
+  if (syncRequests.length > 8) syncRequests.shift()
+  return () => {
+    request.headers = performance.now()
   }
 }
 
@@ -199,9 +216,10 @@ export function installPerfProbe() {
   if (active) startLagSampling()
   setInterval(takeSample, SAMPLE_MS)
   takeSample()
-  installRollingProfiler(emit, (enabled) => {
-    continuousLag = enabled
-    if (enabled) startLagSampling()
+  installRollingProfiler(emit, (enabled, foreground) => {
+    continuousLag = enabled && foreground
+    if (!foreground && active) finishOpen(active)
+    if (continuousLag) startLagSampling()
     else if (!active) stopLagSampling()
   })
 }

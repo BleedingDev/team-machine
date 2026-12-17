@@ -41,14 +41,7 @@ pub(crate) fn unattached_managed_tree(cwd: &Path) -> bool {
 }
 
 pub(crate) fn repo_name(cwd: &std::path::Path) -> Option<String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(cwd)
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let common = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    let common = crate::git::common_dir(cwd).ok()?;
     Some(common.parent()?.file_name()?.to_string_lossy().into_owned())
 }
 
@@ -153,12 +146,30 @@ struct Tree {
     binding: Option<Binding>,
 }
 
-fn tree_of(dir: &Path) -> Option<Tree> {
+fn tree_record<T: serde::de::DeserializeOwned>(dir: &Path) -> Option<(&Path, T)> {
     let root = dir
         .ancestors()
         .find(|path| path.join(TREE_RECORD).is_file())?;
-    let record: TreeRecord =
-        serde_json::from_slice(&std::fs::read(root.join(TREE_RECORD)).ok()?).ok()?;
+    let bytes = std::fs::read(root.join(TREE_RECORD)).ok()?;
+    Some((root, serde_json::from_slice(&bytes).ok()?))
+}
+
+// switching to local clears the session binding but keeps the live mirror for reattachment.
+pub(crate) fn detached_shell_root(dir: &Path) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Mirror {
+        mac: PathBuf,
+        remote: PathBuf,
+        local_shell: bool,
+        state: String,
+    }
+    let (root, mirror) = tree_record::<Mirror>(dir)?;
+    (mirror.local_shell && mirror.state == "live" && mirror.mac == root).then_some(mirror.remote)
+}
+
+fn tree_of(dir: &Path) -> Option<Tree> {
+    let (root, record) = tree_record::<TreeRecord>(dir)?;
     let state = record.state.unwrap_or_else(|| {
         if record.finishing {
             "finishing"

@@ -200,11 +200,14 @@ export const SessionMarks = memo(function SessionMarks({
   session,
   account = true,
   model = true,
+  logoOnly = false,
   scale = 1,
 }: {
   session: SessionMarksSession
   account?: boolean
   model?: boolean
+  // the harness logo alone, its account, model and effort read on hover
+  logoOnly?: boolean
   scale?: number
 }) {
   const accountLabel = account ? sessionAccountName(session) : undefined
@@ -224,7 +227,7 @@ export const SessionMarks = memo(function SessionMarks({
   const hint = [accountLabel && `Account ${accountLabel}`, modelName && sessionModelEffortLabel(session)].filter(Boolean).join(', ')
   const logo = LOGO_SIZE * scale
   const pie = PIE_DRAWN * scale
-  const hasStack = Boolean(modelName || (effort && effort.count > 0))
+  const hasStack = !logoOnly && Boolean(modelName || (effort && effort.count > 0))
   const modelInitial = modelName ? modelChipLabel(modelName) : undefined
   const condenseModel = modelInitial === 'W' || modelInitial === 'M' ? 'scaleX(0.75)' : undefined
   return (
@@ -246,7 +249,7 @@ export const SessionMarks = memo(function SessionMarks({
           <div {...logoFrame} style={{ left: LOGO_LEFT * scale, top: LOGO_TOP * scale, width: logo, height: logo }}>
             <HarnessLogo harness={provider ?? session.harness} size={logo} color={monochrome ? 'color12' : bare} singleLetter />
           </div>
-          {accountSeed ? <AccountInitial initial={accountSeed.charAt(0).toUpperCase() || '?'} color={machineColor(accountSeed)} scale={scale} /> : null}
+          {accountSeed && !logoOnly ? <AccountInitial initial={accountSeed.charAt(0).toUpperCase() || '?'} color={machineColor(accountSeed)} scale={scale} /> : null}
         </div>
         {hasStack ? (
           <div {...modelEffortStack} style={{ width: STACK_WIDTH * scale, height: STACK_HEIGHT * scale, top: STACK_NUDGE_Y * scale }}>

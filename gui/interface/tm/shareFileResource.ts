@@ -103,7 +103,8 @@ export function useShareFileResource({
   const [attempt, setAttempt] = useState(0)
   const [playbackError, setPlaybackError] = useState<string>()
   const cloud = !fixtureUrl && !frozenDemo && mode === 'edge'
-  const key = initialContent === undefined && (cloud || (viewUrl && (isBinary || (isText && !isHtml))))
+  const needsBytes = isBinary || (isText && !isHtml)
+  const key = initialContent === undefined && needsBytes && (cloud || Boolean(viewUrl))
     ? `${cloud ? 'edge' : viewUrl}:${machineId}:${id}:${createdAtMs}`
     : undefined
   const [resource, setResource] = useState<ShareFileResourceState>(() => {

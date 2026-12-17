@@ -1,7 +1,10 @@
 import { One } from 'one'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { isFixtureLaunch } from '~/features/tm/env'
+import { setLocalDaemonStartup } from '~/features/tm/localDaemonStartup'
 import type { LaunchDaemonPairing } from '../modules/tm-local-token/src/index'
+import { LocalDaemon } from './native/LocalDaemonHost/LocalDaemon.swift'
+import { MoveToApplications } from './native/MoveToApplicationsHost/MoveToApplications.swift'
 
 export type { LaunchDaemonPairing }
 
@@ -40,3 +43,26 @@ export function hydrateLaunchConnection() {
 
 export const getLocalDaemonTokenSync = () => localToken
 export const getLaunchDaemonPairingSync = () => pairing
+
+export async function startBundledDaemon() {
+  if (isFixtureLaunch() || ProcessInfo.processInfo.environment.TM_HOME !== undefined) return
+  // keep connection hydration pending until both the store and Zero can read the new token
+  for (;;) {
+    try {
+      if (!(await LocalDaemon.isBundled())) return
+      if (await MoveToApplications.needsMove()) {
+        setLocalDaemonStartup({ status: 'move', move: () => MoveToApplications.move() })
+        return
+      }
+      setLocalDaemonStartup({ status: 'installing' })
+      const reason = await LocalDaemon.install()
+      if (reason) throw new Error(reason)
+      hydrateLaunchConnection()
+      setLocalDaemonStartup({ status: 'running' })
+      return
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      await new Promise<void>((retry) => setLocalDaemonStartup({ status: 'failed', reason, retry }))
+    }
+  }
+}

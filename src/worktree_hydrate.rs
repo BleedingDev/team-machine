@@ -3292,6 +3292,9 @@ fn clone_node_modules_without_caches(
     for entry in entries {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
+        if name_str.starts_with(".tm-retired-") {
+            continue;
+        }
         if is_skipped_cache_entry(&name_str) {
             report.warnings.push(format!(
                 "skipped {relative}/{name_str}: build cache, rebuilt on demand"
@@ -3301,16 +3304,16 @@ fn clone_node_modules_without_caches(
         let child_src = entry.path();
         let child_dst = dst.join(&name);
         let res = if is_same_volume {
-            match cow_clone(&child_src, &child_dst, true) {
+            match cow_clone_guarded(&child_src, &child_dst, &disk, block, true) {
                 Ok(()) => Ok(()),
                 Err(err) if is_cross_device_error(&err) => {
                     is_same_volume = false;
-                    recursive_copy(&child_src, &child_dst)
+                    recursive_copy_guarded(&child_src, &child_dst, &disk, block)
                 }
                 Err(err) => Err(err),
             }
         } else {
-            recursive_copy(&child_src, &child_dst)
+            recursive_copy_guarded(&child_src, &child_dst, &disk, block)
         };
         if let Err(error) = res {
             // the partial tree stays for the caller, which discards its staging in the background; removing it here would block setup.

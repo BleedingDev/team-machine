@@ -180,3 +180,9 @@ export function useZeroScrollActivity(enabled: boolean) {
     }
   }, [clearStop, enabled])
 }
+
+export function useZeroListScroll(active: boolean) {
+  const trackScroll = useZeroScrollActivity(active)
+  const onScroll = useCallback((event: ScrollEvent) => trackScroll(event.phase), [trackScroll])
+  return active ? onScroll : undefined
+}

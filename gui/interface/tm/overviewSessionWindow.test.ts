@@ -3,6 +3,7 @@ import { buildOverview } from './overviewModel'
 import { fakeSession } from '~/features/tm/testRows'
 import type { OverviewListItem } from './overviewGridNativeTypes'
 import { overviewItemEnds, overviewItemWindow, overviewSessionWindow } from './overviewSessionWindow'
+import { overviewRowSizes } from './overviewRowMetrics'
 
 const [a, b, c] = buildOverview(['a', 'b', 'c'].map((id) => fakeSession(id)), [], [], [])
 const items: OverviewListItem[] = [
@@ -11,7 +12,7 @@ const items: OverviewListItem[] = [
   { type: 'child', card: b, depth: 1 },
   { type: 'card', card: c },
 ]
-const ends = overviewItemEnds(items)
+const ends = overviewItemEnds(items, overviewRowSizes('dense'))
 
 test('subscription window follows scroll position across different row heights', () => {
   const [top, first, second, third] = ends

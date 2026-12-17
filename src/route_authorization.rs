@@ -92,6 +92,20 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
     ),
     rule!(
         "POST",
+        "/api/connect-profile",
+        Principal,
+        LocalMachine,
+        [MachineRemoteAccess, MachineAdmin]
+    ),
+    rule!(
+        "POST",
+        "/api/tunnel",
+        Principal,
+        LocalMachine,
+        [MachineRemoteAccess, MachineAdmin]
+    ),
+    rule!(
+        "POST",
         "/api/cloud/connect-profile",
         SelfAuthenticated,
         RouteCredential,
@@ -110,6 +124,13 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
         SelfAuthenticated,
         RouteCredential,
         []
+    ),
+    rule!(
+        "POST",
+        "/api/cloud/trusted-devices/requests/{request_id}",
+        Principal,
+        LocalMachine,
+        [MachineRemoteAccess, CloudAdmin]
     ),
     rule!("GET", "/federation", SelfAuthenticated, HandlerResolved, []),
     rule!(

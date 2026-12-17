@@ -6,7 +6,8 @@ export declare const FluidSpeech: {
   isModelReady(id: string): Promise<boolean>
   downloadModel(id: string): Promise<void>
   deleteModel(id: string): Promise<void>
-  startRecording(id: string): Promise<void>
+  loadModel(id: string): Promise<void>
+  startRecording(id: string): Promise<boolean>
   stopRecording(): Promise<string>
   cancelRecording(): Promise<void>
   transcribeFile(id: string, path: string): Promise<string>

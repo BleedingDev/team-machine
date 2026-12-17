@@ -410,6 +410,7 @@ type StartupRoster = {
 let startupRoster: {
   target: ZeroTarget
   ready: Promise<StartupRoster | undefined>
+  releaseLease?: () => void
   instance?: ZeroInstance
   value?: StartupRoster
 } | undefined
@@ -567,7 +568,7 @@ async function prepareNativeStartupZero(waitForLiveRoster: boolean) {
   const release = () => {
     if (startupRoster !== startup) return
     startupRoster = undefined
-    lease.release()
+    startup.releaseLease?.()
     for (const stop of stops.splice(0)) stop()
   }
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -578,7 +579,7 @@ async function prepareNativeStartupZero(waitForLiveRoster: boolean) {
     }, 2_000)
   })
   const ready = Promise.race([read, expiry])
-  const startup: NonNullable<typeof startupRoster> = { target, ready }
+  const startup: NonNullable<typeof startupRoster> = { target, ready, releaseLease: lease.release }
   startupRoster = startup
   try {
     startup.value = await ready
@@ -1135,6 +1136,11 @@ export const LiveZeroHost = memo(function LiveZeroHost({
   })
   const clientDisabled = disabled || (nativeZeroEnabled && !nativeZero)
   useEffect(() => {
+    // useNativeZero now owns the store. keep the seeded views without pinning the old route.
+    if (!disabled && startupRoster?.releaseLease) {
+      startupRoster.releaseLease()
+      startupRoster.releaseLease = undefined
+    }
     if (configReady && disabled) onRuntime(null)
   }, [configReady, disabled, onRuntime])
   setZeroClientDisabled(clientDisabled)

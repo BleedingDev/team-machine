@@ -239,7 +239,15 @@ pub(super) enum Admission {
 #[cfg(target_os = "macos")]
 impl Drop for Monitor {
     fn drop(&mut self) {
-        if self.background_jobs
+        self.set_background_jobs(false);
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Monitor {
+    fn set_background_jobs(&mut self, enabled: bool) {
+        if std::mem::replace(&mut self.background_jobs, enabled)
+            && !enabled
             && let Err(error) = crate::governor::quiet_priority::release(&self.window_id)
         {
             eprintln!("[tm window] quiet background priority release failed: {error:#}");
@@ -301,6 +309,10 @@ impl Monitor {
         predecessor: Option<&WindowEntry>,
     ) -> Admission {
         let waiting = || Admission::Sampling("waiting for a quiet outside-tree CPU sample".into());
+        #[cfg(target_os = "macos")]
+        self.set_background_jobs(
+            sampling && crate::governor::quiet_priority::prepare(&self.window_id),
+        );
         if !sampling {
             self.previous.clear();
             return waiting();

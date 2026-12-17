@@ -1,5 +1,5 @@
-import { style, type Value } from 'one'
-import { Values, useKeyboardValues, useValue } from 'one/values'
+import { style, type Value, useKeyboardValues } from 'one'
+import { Values, useCurrent, useValue } from 'one/values'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { column } from '~/interface/layout'
 import { ease, settle } from '../ease'
@@ -76,34 +76,39 @@ export function useFeedTail(reserve: Value<number>, _restingReserve: number) {
 }
 
 export function JumpToLatestFrame({
-  visible,
+  atBottom,
   bottom,
   children,
 }: {
-  visible: boolean
+  atBottom: Value<boolean>
   bottom: number
   children: ReactNode
 }) {
-  const [mounted, setMounted] = useState(visible)
-  if (visible && !mounted) setMounted(true)
+  const visible = !useCurrent(atBottom)
+  const [interactive, setInteractive] = useState(visible)
+  if (visible && !interactive) setInteractive(true)
   const shown = useValue(0)
   const motion = useMemo(
     () => ({ opacity: shown, y: Values.interpolate(shown, [0, 1], [JUMP_TRAVEL, 0]) }),
     [shown]
   )
   useEffect(() => {
-    if (!mounted) return
+    if (!interactive) return
     let current = true
     void shown.setSource(ease(visible ? 1 : 0, visible ? JUMP_ENTER_MS : JUMP_EXIT_MS)).then((rested) => {
-      if (current && rested && !visible) setMounted(false)
+      if (current && rested && !visible) setInteractive(false)
     })
     return () => {
       current = false
     }
-  }, [mounted, shown, visible])
-  if (!mounted) return null
+  }, [interactive, shown, visible])
   return (
-    <div {...jumpFrame} style={{ bottom }} motion={motion}>
+    <div
+      {...jumpFrame}
+      aria-hidden={!interactive}
+      style={{ bottom, pointerEvents: interactive ? 'auto' : 'none' }}
+      motion={motion}
+    >
       {children}
     </div>
   )

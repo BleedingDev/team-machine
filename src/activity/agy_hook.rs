@@ -31,7 +31,8 @@ pub fn run_agy_hook() -> i32 {
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from);
             let bound = std::env::var_os(crate::execution_target::ENV).is_some();
-            route_shell_command(&parsed, hook.as_deref(), bound)
+            let session_id = crate::authorization::current_session();
+            route_shell_command(&parsed, hook.as_deref(), bound, session_id.as_deref())
         }
         Some("SessionStart" | "PreInvocation") => {
             owning_session().map_or_else(empty_output, |record| {
@@ -50,11 +51,12 @@ pub fn run_agy_hook() -> i32 {
 /// names the session's shell hook executable for its agy child: agy runs plugin hooks as its own children, so co-tenants sharing the checkout's [`SHELL_PLUGIN`] each keep their own.
 pub(crate) const SHELL_HOOK_ENV: &str = "TM_SHELL_HOOK";
 
-/// translates agy's `toolCall` into the claude `PreToolUse` shape (`Bash` with `command`, optional `workdir`) and `updatedInput.command` back into `overwrite.CommandLine`. agy denies a call whose hook answers without a decision (`{}` reads as denied, verified on 1.5.18), so declining to route answers `ask`. a session bound to an execution target fails closed: it must not run the command here instead.
+/// enforces Team Machine policy guards on `run_command` for TM-managed agy sessions, then translates agy's `toolCall` into the claude `PreToolUse` shape (`Bash` with `command`, optional `workdir`) and `updatedInput.command` back into `overwrite.CommandLine`. agy denies a call whose hook answers without a decision (`{}` reads as denied, verified on 1.5.18), so declining to route answers `ask`. a session bound to an execution target fails closed: it must not run the command here instead.
 fn route_shell_command(
     payload: &serde_json::Value,
     hook: Option<&Path>,
     bound: bool,
+    session_id: Option<&str>,
 ) -> serde_json::Value {
     let pass = || serde_json::json!({ "decision": "ask" });
     let deny = |reason: String| serde_json::json!({ "decision": "deny", "reason": reason });
@@ -65,6 +67,23 @@ fn route_shell_command(
     if call["name"].as_str() != Some("run_command") {
         return pass();
     }
+    let cwd = payload["cwd"]
+        .as_str()
+        .filter(|cwd| Path::new(cwd).is_dir());
+    let policy_cwd = call["args"]["Cwd"]
+        .as_str()
+        .filter(|dir| Path::new(dir).is_dir())
+        .or(cwd)
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    if let (Some(session_id), Some(policy_cwd)) = (session_id, policy_cwd.as_deref()) {
+        let policy = tm_policy::Policy::load_for(policy_cwd);
+        if let Some(reason) =
+            block_reason_for_shell_command(&policy, command, policy_cwd, session_id)
+        {
+            return deny(reason);
+        }
+    }
     let Some(hook) = hook else {
         return if bound {
             deny("this session is bound to an execution target but has no shell hook".into())
@@ -72,9 +91,6 @@ fn route_shell_command(
             pass()
         };
     };
-    let cwd = payload["cwd"]
-        .as_str()
-        .filter(|cwd| Path::new(cwd).is_dir());
     let mut tool_input = serde_json::json!({ "command": command });
     if let Some(workdir) = call["args"]["Cwd"].as_str() {
         tool_input["workdir"] = workdir.into();
@@ -143,6 +159,27 @@ fn route_shell_command(
         },
         _ => pass(),
     }
+}
+
+fn block_reason_for_shell_command(
+    policy: &tm_policy::Policy,
+    command: &str,
+    cwd: &Path,
+    session_id: &str,
+) -> Option<String> {
+    let verdict = tm_policy::evaluate_hook_with_caller(
+        policy,
+        "PreToolUse",
+        Some("Bash"),
+        command,
+        cwd,
+        Some(tm_policy::PrivilegeCaller::from_session(session_id)),
+    );
+    verdict.is_block().then(|| {
+        verdict
+            .reason
+            .unwrap_or_else(|| "blocked by Team Machine policy".into())
+    })
 }
 
 fn owning_session() -> Option<crate::session::SessionRecord> {
@@ -432,38 +469,6 @@ pub(crate) fn shell_env(cwd: &Path, hook: &Path) -> anyhow::Result<(String, std:
     Ok((SHELL_HOOK_ENV.to_string(), hook.as_os_str().to_owned()))
 }
 
-const PLUGINS: [&WorkspacePlugin; 3] = [&MAIL_PLUGIN, &SESSION_PLUGIN, &SHELL_PLUGIN];
-
-pub(crate) fn is_generated_agy_plugin_file(path: &Path, relative: &[u8]) -> bool {
-    if !path
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.file_type().is_file())
-    {
-        return false;
-    }
-    let Ok(relative) = std::str::from_utf8(relative) else {
-        return false;
-    };
-    let Some(plugin) = PLUGINS.iter().find(|plugin| {
-        relative
-            .strip_prefix(".agents/plugins/")
-            .and_then(|rest| rest.strip_prefix(plugin.name))
-            .is_some_and(|rest| rest == "/plugin.json" || rest == "/hooks.json")
-    }) else {
-        return false;
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    if relative.ends_with("/plugin.json") {
-        plugin_json_text(plugin).is_ok_and(|ours| bytes == ours.as_bytes())
-    } else {
-        hooks_json_text(plugin).is_ok_and(|ours| {
-            bytes == ours.as_bytes() || is_ours_from_another_binary(plugin, &bytes, ours.as_bytes())
-        })
-    }
-}
-
 /// the hook settles the previous ride (at most ~1.2s) and claims under the recipient's lock, so this only bounds a pathological stall; a timed-out hook fails open.
 const HOOK_TIMEOUT_SECS: u64 = 10;
 
@@ -498,6 +503,9 @@ pub(crate) fn install_session_hooks(cwd: &Path) -> anyhow::Result<()> {
     install_workspace_plugin(&SESSION_PLUGIN, cwd)?;
     if let Err(error) = install_workspace_plugin(&MAIL_PLUGIN, cwd) {
         crate::note!("agy mail plugin not installed: {error:#}");
+    }
+    if let Err(error) = install_workspace_plugin(&SHELL_PLUGIN, cwd) {
+        crate::note!("agy shell plugin not installed: {error:#}");
     }
     Ok(())
 }
@@ -854,6 +862,84 @@ mod tests {
             let ride = read_ride_file("ab-agy-1").expect("ride recorded");
             assert_eq!(ride.context, context);
             assert_eq!(ride.rows.len(), 2);
+        });
+    }
+
+    #[test]
+    fn agy_pre_tool_use_enforces_policy_guards_before_shell_routing() {
+        with_home(|| {
+            let dir = tempfile::tempdir().expect("case dir");
+            crate::config_engine::trust_repository_for_tests(dir.path());
+            let rules_dir = dir.path().join(".team-machine").join("rules");
+            std::fs::create_dir_all(&rules_dir).expect("rules dir");
+            std::fs::write(
+                rules_dir.join("tool-call.ts"),
+                r#"import { defineRule } from 'team-machine'
+export default defineRule<'tool-call'>({
+  guards: [{
+    id: 'contrast-plain-tsc',
+    action: 'block',
+    match: '/(?:^|[\\n;&|`(\'"]|\\$\\()\\s*(?:(?:bunx|npx|pnpm\\s+exec|bun\\s+x|bun\\s+run)\\s+)?(?:\\S*\\/)?(?:tsc|tsgo)(?:$|[\\s;&|)`\'"])/',
+    unless: '/(?:^|\\s)(?:tsc|tsgo)\\s+(?:--version|-v|--lsp)\\b/',
+    shell_aware: true,
+    say: 'use bun scripts/check/typecheck.ts instead of plain tsc',
+  }],
+})
+"#,
+            )
+            .expect("write project guard");
+
+            let pre_tool_payload = |cmd: &str| {
+                serde_json::json!({
+                    "hookEventName": "PreToolUse",
+                    "cwd": dir.path(),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": { "CommandLine": cmd },
+                    },
+                })
+            };
+
+            let blocked = route_shell_command(
+                &pre_tool_payload("bun x tsc --noEmit"),
+                None,
+                true,
+                Some("s-agy-test"),
+            );
+            assert_eq!(blocked["decision"], "deny", "expected deny: {blocked}");
+            assert!(
+                blocked["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("typecheck.ts"),
+                "unexpected reason: {blocked}"
+            );
+
+            let wrapped = route_shell_command(
+                &pre_tool_payload("bash -c 'bun x tsc --noEmit'"),
+                None,
+                true,
+                Some("s-agy-test"),
+            );
+            assert_eq!(
+                wrapped["decision"], "deny",
+                "expected wrapped deny: {wrapped}"
+            );
+
+            let allowed = route_shell_command(
+                &pre_tool_payload("bun scripts/check/typecheck.ts --project root"),
+                None,
+                false,
+                Some("s-agy-test"),
+            );
+            assert_eq!(allowed["decision"], "ask", "expected pass: {allowed}");
+
+            let human =
+                route_shell_command(&pre_tool_payload("bun x tsc --noEmit"), None, false, None);
+            assert_eq!(
+                human["decision"], "ask",
+                "standalone agy should not block: {human}"
+            );
         });
     }
 

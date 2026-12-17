@@ -1,6 +1,6 @@
 import { nowMs } from '~/features/tm/now'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { One, Stack, style, useCommand, useRouter, type VirtualListHandle } from 'one'
+import { One, Stack, style, useRouter, type VirtualListHandle } from 'one'
 import * as UI from 'one/ui'
 import { Android } from 'one/android'
 import { macOS } from 'one/macos'
@@ -72,6 +72,7 @@ import { setShareFileViewer } from './shareStore'
 import { shareFileViewUrl, shareItemViewUrl } from './shareUrls'
 import { Segmented } from './shellParts'
 import { SidebarEmpty } from './sidebarParts'
+import { EmptyState } from './EmptyState'
 import { SiteView } from './SiteView'
 import { relativeTime, summarizeMarkupBlocks } from './textUtils'
 import { useMacListOverscan } from './useMacListOverscan'
@@ -81,6 +82,7 @@ import { useWorkspaceWindow } from './useWorkspaceWindow'
 import { HEADER_BACKGROUND } from './workspace/appearance'
 import { useFeedFocus, useWorkspaceFeedFilter, workspaceFeedFilter } from './workspace/feedState'
 import { useWorkspaceInsets } from './workspace/insets'
+import { WorkspaceTabCommand } from './workspace/WorkspaceTabCommand'
 import type { SectionProps } from './workspace/sections'
 import { cacheSplitShare, isSplitShareable, openShareInSideSplit } from './workspace/splitState'
 import { useWorkspaceRoute } from './workspace/useWorkspaceRoute'
@@ -214,7 +216,7 @@ export function FeedSidebar({ onOpenSession }: SectionProps) {
   const empty = <SidebarEmpty text={filter === 'all' ? 'Nothing yet' : `Nothing in ${activeFilterLabel}`} />
 
   const filterHeader = (
-    <div {...sidebarFilterWrap} style={top ? { paddingTop: top + 2 } : { paddingTop: 6 }}>
+    <div {...sidebarFilterWrap} style={top ? { paddingTop: top + (IS_MACOS ? 8 : 2) } : { paddingTop: 6 }}>
       <Segmented
         stretch
         accessibilityLabel="Filter Feed"
@@ -256,8 +258,8 @@ export function FeedSidebar({ onOpenSession }: SectionProps) {
     }
   }, [activeEntry, gridRows, setSelectedKey, shown])
 
-  useCommand('chat.previous', () => stepFeed(-1), { enabled: tabActive && shown.length > 1 })
-  useCommand('chat.next', () => stepFeed(1), { enabled: tabActive && shown.length > 1 })
+  const prevFeed = useCallback(() => stepFeed(-1), [stepFeed])
+  const nextFeed = useCallback(() => stepFeed(1), [stepFeed])
 
   const handleSidebarKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null
@@ -287,6 +289,8 @@ export function FeedSidebar({ onOpenSession }: SectionProps) {
 
   return (
     <div {...sidebarRoot} ref={attachSidebar} data-testid="feed-sidebar" onKeyDown={handleSidebarKeyDown}>
+      <WorkspaceTabCommand tab="feed" id="chat.previous" onRun={prevFeed} enabled={shown.length > 1} />
+      <WorkspaceTabCommand tab="feed" id="chat.next" onRun={nextFeed} enabled={shown.length > 1} />
       <UI.VirtualList
         ref={listRef}
         items={gridRows}
@@ -1067,15 +1071,11 @@ const questionOptionsColumn = style(column, {
 const questionOption = style(column, {
   padding: 'var(--c-space-2) var(--c-space-3)',
   borderRadius: 'var(--c-radius-4)',
-  borderWidth: 1,
-  borderStyle: 'solid',
-  borderColor: 'var(--color5)',
-  backgroundColor: { default: 'var(--color1)', hover: 'var(--color3)', active: 'var(--color4)' },
+  backgroundColor: { default: 'var(--color3)', hover: 'var(--color4)', active: 'var(--color5)' },
   userSelect: 'none',
 })
 const sentQuestionOption = style(questionOption, {
-  borderColor: 'var(--blue8)',
-  backgroundColor: { default: 'var(--blue3)', hover: 'var(--blue3)', active: 'var(--blue3)' },
+  backgroundColor: { default: 'var(--blue4)', hover: 'var(--blue4)', active: 'var(--blue4)' },
 })
 const questionOptionsText = style(textSize[3], { fontWeight: '500' })
 const cardBody = style(column, {
@@ -1144,10 +1144,8 @@ const replyInput = style(fill, {
   fontFamily: 'var(--f-family)',
   fontSize: 15,
   color: 'var(--color12)',
-  backgroundColor: 'var(--color1)',
-  borderColor: 'var(--color6)',
-  borderWidth: 1,
-  borderStyle: 'solid',
+  backgroundColor: 'var(--color3)',
+  borderWidth: 0,
   borderRadius: 8,
   padding: '8px 10px',
 })
@@ -1173,13 +1171,9 @@ const filterChip = style(row, {
   borderRadius: 999,
   alignItems: 'center',
   justifyContent: 'center',
-  borderWidth: 1,
-  borderStyle: 'solid',
-  borderColor: 'var(--color5)',
-  backgroundColor: 'transparent',
+  backgroundColor: 'var(--color3)',
 })
 const filterChipSelected = style(filterChip, {
-  borderColor: 'var(--color12)',
   backgroundColor: 'var(--color12)',
 })
 const filterChipLabel = style(textSize[2], { color: 'var(--color11)' })
@@ -1261,8 +1255,7 @@ export function FeedTab({ onOpenSession }: SectionProps) {
       return (
         <div {...stageEmptyWrap}>
           {IS_MACOS ? <Stack.Screen options={MAC_EMPTY_FEED_OPTIONS} /> : null}
-          <span {...stageEmptyTitle}>{filter === 'all' ? 'Nothing yet' : `Nothing in ${activeLabel}`}</span>
-          <span {...stageEmptyHint}>Shares and questions from agents appear here.</span>
+          <EmptyState art="feed" title={filter === 'all' ? 'Nothing yet' : `Nothing in ${activeLabel}`} message="Shares and questions from agents appear here." />
         </div>
       )
     }

@@ -1,5 +1,6 @@
-/* the Team Machine dialog: a centered card on the raised surface, a bottom sheet
-   below One's compact width. the page behind dims under one scrim. */
+/* the Team Machine dialog: a centered card on the raised surface in a small or
+   large size, a bottom sheet below One's compact width. the page behind dims
+   under one scrim. */
 .tm-dialog {
   /* the sheet stops short of the top edge so the dimmed page shows above it */
   --tm-sheet-top-gap: 24px;
@@ -25,7 +26,6 @@
   max-height: calc(100dvh - 48px);
   border-radius: 14px;
   background: var(--tm-elevated-bg);
-  border: 0.5px solid var(--tm-elevated-border);
   box-shadow: var(--tm-elevated-shadow-high);
   color: var(--color12);
   outline: none;
@@ -116,10 +116,15 @@
   background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.09));
 }
 
+/* no outlines: keyboard focus shows as the hover fill */
 .tm-dialog-close:focus-visible,
 .tm-dialog-button:focus-visible {
-  outline: 2px solid var(--accent8);
-  outline-offset: 1px;
+  outline: none;
+}
+
+.tm-dialog-close:focus-visible,
+.tm-dialog-button:not([data-primary], [data-destructive]):focus-visible {
+  background: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.16));
 }
 
 /* the body scrolls inside a card; its edges fade while there is more to scroll */
@@ -164,7 +169,6 @@
 
 .tm-dialog-body + .tm-dialog-footer {
   padding-top: 12px;
-  border-top: 0.5px solid var(--tm-elevated-border);
 }
 
 /* an alert answers through its buttons alone, as on the Mac */
@@ -187,9 +191,9 @@
   min-width: 80px;
   height: 32px;
   padding: 0 14px;
-  border: 0.5px solid var(--tm-elevated-border);
+  border: 0;
   border-radius: 8px;
-  background: light-dark(#ffffff, rgba(255, 255, 255, 0.06));
+  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08));
   color: var(--color12);
   font-family: var(--f-family);
   font-size: 13px;
@@ -199,7 +203,7 @@
 }
 
 .tm-dialog-button:hover:not(:disabled) {
-  background: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.1));
+  background: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.16));
 }
 
 .tm-dialog-button.tm-feed-answer {
@@ -213,27 +217,26 @@
 }
 
 .tm-dialog-button.tm-feed-answer[data-sent] {
-  border-color: var(--blue8);
-  background: var(--blue3);
+  background: var(--blue4);
 }
 
 .tm-dialog-button[data-primary] {
-  border-color: transparent;
   background: var(--color12);
   color: var(--color1);
 }
 
-.tm-dialog-button[data-primary]:hover:not(:disabled) {
+.tm-dialog-button[data-primary]:hover:not(:disabled),
+.tm-dialog-button[data-primary]:focus-visible {
   background: var(--color11);
 }
 
 .tm-dialog-button[data-destructive] {
-  border-color: transparent;
   background: var(--red9);
   color: white;
 }
 
-.tm-dialog-button[data-destructive]:hover:not(:disabled) {
+.tm-dialog-button[data-destructive]:hover:not(:disabled),
+.tm-dialog-button[data-destructive]:focus-visible {
   background: var(--red10);
 }
 
@@ -241,9 +244,17 @@
   opacity: 0.4;
 }
 
-/* the sheet: full width from the bottom edge with a grab handle, never taller
-   than the dialog's sheet height. like the card, the body scrolls and the footer
-   stays pinned. */
+/* the large card holds a whole screen (settings, a task) at one fixed frame and
+   scrolls its own content */
+.tm-dialog-popup[data-size='large'] {
+  width: min(960px, calc(100vw - 64px));
+  height: min(760px, calc(100dvh - 64px));
+  max-height: none;
+}
+
+/* the sheet: full width from the bottom edge, never taller than the window
+   less its top gap. like the card, the body scrolls and the footer stays
+   pinned. */
 .tm-dialog-popup[data-presentation='sheet'] {
   width: 100% !important;
   max-width: none;
@@ -251,27 +262,10 @@
   box-sizing: content-box !important;
   max-height: calc(100dvh - var(--tm-sheet-top-gap));
   border-radius: 16px 16px 0 0;
-  border-width: 0.5px 0 0;
 }
 
-.tm-dialog-popup[data-presentation='sheet']::before {
-  content: '';
-  align-self: center;
-  flex: none;
-  width: 36px;
-  height: 5px;
-  margin-top: 6px;
-  border-radius: 999px;
-  background: var(--color8);
-  opacity: 0.6;
-}
-
-.tm-dialog-popup[data-presentation='sheet'] .tm-dialog-header {
-  padding-top: 10px;
-}
-
-.tm-dialog-popup[data-presentation='sheet'] .tm-dialog-close {
-  top: 17px;
+.tm-dialog-popup[data-presentation='sheet'][data-size='large'] {
+  height: calc(100dvh - var(--tm-sheet-top-gap));
 }
 
 .tm-dialog-popup[data-presentation='sheet'] .tm-dialog-footer {
@@ -295,12 +289,10 @@
   box-sizing: border-box;
   min-height: 34px;
   border-radius: 8px;
-  background: light-dark(#ffffff, rgba(255, 255, 255, 0.05));
-  border: 0.5px solid light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.14));
-  transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+  transition: background-color 120ms ease-out;
 }
 
 .tm-dialog-field:focus-within {
-  border-color: light-dark(rgba(0, 122, 255, 0.68), rgba(10, 132, 255, 0.78));
-  box-shadow: 0 0 0 2.5px light-dark(rgba(0, 122, 255, 0.2), rgba(10, 132, 255, 0.26));
+  background: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.11));
 }

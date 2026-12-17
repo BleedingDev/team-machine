@@ -606,14 +606,17 @@ function useTeamMachineStoreRuntime({
     let ws: WebSocket | null = null
     let retry: ReturnType<typeof setTimeout> | undefined
     let probeTimer: ReturnType<typeof setTimeout> | undefined
+    const retryMs = 1500
 
     function connect() {
       const socket = new WebSocket(activeClient.wsUrl())
+      let openedAt: number | undefined
       ws = socket
       wsRef.current = socket
 
       socket.onopen = () => {
         if (closed) return
+        openedAt = performance.now()
         if (probeTimer !== undefined) {
           clearTimeout(probeTimer)
           probeTimer = undefined
@@ -667,14 +670,14 @@ function useTeamMachineStoreRuntime({
           reason: event.reason,
           wasClean: event.wasClean,
         })
-        // when the daemon stream drops while Zero still thinks it is connected,
-        // nudge one debounced /api/version check so a dead tunnel fails over in
-        // seconds instead of waiting up to Zero's fallback pull interval.
+        // probe a dead tunnel only if the stream hasn't recovered.
         probeTimer ??= setTimeout(() => {
           probeTimer = undefined
           if (!closed) probeLiveness()
         }, 1000)
-        retry = setTimeout(connect, 1500)
+        // reconnect a lost stream on wake without speeding up repeated failures.
+        const stable = openedAt !== undefined && performance.now() - openedAt >= retryMs
+        retry = setTimeout(connect, stable && !event.wasClean ? 0 : retryMs)
       }
     }
 
@@ -1170,16 +1173,34 @@ function useConversationWindow({
     setModel,
     requireInitialWindow: opening,
   })
-  return {
-    ...messages,
-    initialWindowReady: bridge.initialWindowReady || hasRetainedRows,
-    immediateActivity: bridge.immediateActivity,
-    immediateLoaded: bridge.immediateLoaded,
-  }
+  const { hasMore: conversationHasMore, loadingOlder: conversationLoadingOlder, loadOlder: loadOlderMessages } = messages
+  const { immediateActivity, immediateLoaded } = bridge
+  const initialWindowReady = bridge.initialWindowReady || hasRetainedRows
+  const conversationSessionId = liveSessionId
+  const conversation = useMemo<TeamMachineConversation>(
+    () => ({
+      conversationSessionId,
+      initialWindowReady,
+      immediateActivity,
+      immediateLoaded,
+      conversationHasMore,
+      conversationLoadingOlder,
+      loadOlderMessages,
+    }),
+    [
+      conversationHasMore,
+      conversationLoadingOlder,
+      conversationSessionId,
+      immediateActivity,
+      immediateLoaded,
+      initialWindowReady,
+      loadOlderMessages,
+    ],
+  )
+  return { entries: messages.entries, result: messages.result, conversation }
 }
 
-// gives a chat pane outside the route selection its own history and paging;
-// the routed chat keeps the root conversation.
+// selection can move ahead of the route. keep the pane mounted while its window changes owners.
 export const PaneConversationProvider = memo(function PaneConversationProvider({
   sessionId,
   children,
@@ -1187,42 +1208,19 @@ export const PaneConversationProvider = memo(function PaneConversationProvider({
   sessionId: string
   children: ReactNode
 }) {
-  const root = useTeamMachineConversation()
-  if (root.conversationSessionId === sessionId) return children
-  return <PaneConversation sessionId={sessionId}>{children}</PaneConversation>
-})
-
-function PaneConversation({ sessionId, children }: { sessionId: string; children: ReactNode }) {
   const runtime = useContext(ConversationWindowRuntimeContext)
   if (!runtime) throw new Error('PaneConversationProvider must be used within an <TeamMachineProvider>')
-  const pane = useConversationWindow({ ...runtime, sessionId, liveSessionId: sessionId, opening: true })
-  const conversation = useMemo<TeamMachineConversation>(
-    () => ({
-      conversationSessionId: sessionId,
-      initialWindowReady: pane.initialWindowReady,
-      immediateActivity: pane.immediateActivity,
-      immediateLoaded: pane.immediateLoaded,
-      conversationHasMore: pane.hasMore,
-      conversationLoadingOlder: pane.loadingOlder,
-      loadOlderMessages: pane.loadOlder,
-    }),
-    [
-      sessionId,
-      pane.hasMore,
-      pane.immediateActivity,
-      pane.immediateLoaded,
-      pane.initialWindowReady,
-      pane.loadOlder,
-      pane.loadingOlder,
-    ],
-  )
+  const root = useTeamMachineConversation()
+  const paneId = root.conversationSessionId === sessionId ? undefined : sessionId
+  const pane = useConversationWindow({ ...runtime, sessionId: paneId, liveSessionId: paneId, opening: true })
+  const conversation = paneId ? pane.conversation : root
   const store = usePublishedSliceStore(useMemo(() => ({ conversation }), [conversation]))
   return (
     <TeamMachineConversationContext.Provider value={store}>
       {children}
     </TeamMachineConversationContext.Provider>
   )
-}
+})
 
 // isolate selected-session Zero message/summary/session subscriptions in a
 // memoized child provider so live open-chat traffic does not re-render
@@ -1263,12 +1261,7 @@ const TeamMachineConversationProvider = memo(function TeamMachineConversationPro
   const {
     entries: selectedTimelineEntries,
     result: selectedMessageResult,
-    hasMore: conversationHasMore,
-    loadingOlder: conversationLoadingOlder,
-    loadOlder: loadOlderMessages,
-    initialWindowReady,
-    immediateActivity,
-    immediateLoaded,
+    conversation,
   } = useConversationWindow({
     sessionId: readSessionId,
     liveSessionId: conversationSessionId,
@@ -1279,6 +1272,7 @@ const TeamMachineConversationProvider = memo(function TeamMachineConversationPro
     modelStore,
     readSessionIndex,
   })
+  const { initialWindowReady, loadOlderMessages } = conversation
   useLayoutEffect(() => {
     if (!initialWindowReady || !phoneChatRead?.stage || phoneChatRead.opening) return
     const frame = requestAnimationFrame(() => preparePhoneChatCard(phoneChatRead.sessionId, 'prepare'))
@@ -1298,7 +1292,12 @@ const TeamMachineConversationProvider = memo(function TeamMachineConversationPro
       result: selectedMessageResult,
       rowsLength: selectedTimelineEntries.length,
     }
-  }, [selectedMessageDiagRef, selectedMessageResult, selectedTimelineEntries.length])
+    // publishing rows in the passive phase can finish the open before query diagnostics run.
+    if (conversationSessionId) {
+      markChatMilestone(conversationSessionId, 'selected')
+      if (selectedMessageResult?.type === 'complete') markChatMilestone(conversationSessionId, 'complete')
+    }
+  }, [conversationSessionId, selectedMessageDiagRef, selectedMessageResult, selectedTimelineEntries.length])
   useLayoutEffect(() => {
     conversationActionsRef.current = {
       prefetchSessions,
@@ -1319,26 +1318,6 @@ const TeamMachineConversationProvider = memo(function TeamMachineConversationPro
     hasSessionRows: roster.values.runtimeRows.hasSessionRows,
     selectedMessageRowsLength: selectedTimelineEntries.length,
   })
-  const conversation = useMemo<TeamMachineConversation>(
-    () => ({
-      conversationSessionId,
-      initialWindowReady,
-      immediateActivity,
-      immediateLoaded,
-      conversationHasMore,
-      conversationLoadingOlder,
-      loadOlderMessages,
-    }),
-    [
-      conversationHasMore,
-      conversationLoadingOlder,
-      conversationSessionId,
-      immediateActivity,
-      immediateLoaded,
-      initialWindowReady,
-      loadOlderMessages,
-    ],
-  )
   const slices = useMemo(() => ({ conversation }), [conversation])
   const store = usePublishedSliceStore(slices)
   useLayoutEffect(() => {
@@ -1806,11 +1785,10 @@ export function useTeamMachineBoardState(
   const sessionsRead = useSliceWhen(TeamMachineStoreContext, 'sessionsRead', enabled, missing)
   const defaultChat = useSliceWhen(TeamMachineStoreContext, 'defaultChat', enabled, missing)
   const store = useRosterStore()
-  const [subscribe, read] = useMemo(() => {
+  const readRoster = useMemo(() => {
     let input: TeamMachineRosterSlices | undefined
     let snapshot: BoardRoster | undefined
-    const read = () => {
-      if (!enabled) return null
+    return (): BoardRoster => {
       const next = store.values
       if (input !== next) {
         if (!input || !sameStructure(input, next)) snapshot = next
@@ -1818,15 +1796,17 @@ export function useTeamMachineBoardState(
       }
       return snapshot!
     }
+  }, [orderResetKey, sameStructure, store])
+  const [subscribe, read] = useMemo(() => {
+    if (!enabled) return [subscribeNothing, (): null => null] as const
     const subscribe = (listener: () => void) => {
-      if (!enabled) return unsubscribeNothing
       const stopSessions = store.subscribe('sessions', listener)
       const stopRows = store.subscribe('boardRows', listener)
       return () => { stopSessions(); stopRows() }
     }
-    return [subscribe, read] as const
-  }, [enabled, orderResetKey, sameStructure, store])
-  const roster = useSyncExternalStore(subscribe, read, read)
+    return [subscribe, readRoster] as const
+  }, [enabled, readRoster, store])
+  const roster = useSyncExternalStore<BoardRoster | null>(subscribe, read, read)
   return useMemo(() =>
     sessionsRead && defaultChat && roster
       ? { sessionsRead, defaultChat, sessions: roster.sessions, overviewRows: roster.boardRows }

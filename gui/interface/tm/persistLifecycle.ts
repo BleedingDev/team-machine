@@ -4,12 +4,16 @@
 // without waiting for a debounced write to fire.
 type Flush = () => void | Promise<unknown>
 
-const flushes: Flush[] = []
+const flushes = new Set<Flush>()
 let subscribed = false
 
 export function flushOnExit(flush: Flush) {
-  flushes.push(flush)
-  if (subscribed) return
+  flushes.add(flush)
+  if (!subscribed) subscribe()
+  return () => { flushes.delete(flush) }
+}
+
+function subscribe() {
   subscribed = true
   const onePlatform = typeof process !== 'undefined' ? process.env.ONE_PLATFORM : undefined
   if (onePlatform && onePlatform !== 'web') {
@@ -28,7 +32,7 @@ export function flushOnExit(flush: Flush) {
 
 // resolves once every registered store has written what it holds.
 export async function flushPersistedState(): Promise<void> {
-  await Promise.allSettled(flushes.map(async (flush) => flush()))
+  await Promise.allSettled(Array.from(flushes, async (flush) => flush()))
 }
 
 async function subscribeToNativeBackground() {

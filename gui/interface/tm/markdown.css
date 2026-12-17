@@ -3,13 +3,13 @@
 
 /* chat (desktop, regular) */
 .tm-md {
-  --md-body: 15px; --md-body-lh: 22.5px; --md-gap: 16px;
-  --md-h1: 21px; --md-h1-lh: 28px; --md-h2: 19px; --md-h2-lh: 25px; --md-h3: 17px; --md-h3-lh: 23px;
-  --md-h4: 15px; --md-h4-lh: 21px; --md-h5: 15px; --md-h5-lh: 21px; --md-h6: 14px; --md-h6-lh: 19px;
-  --md-code: 13.5px; --md-code-lh: 20px;
-  --md-block: 13px; --md-block-lh: 19px; --md-block-pad: 0; --md-block-gap: 16px;
-  --md-table: 14px; --md-table-lh: 20px; --md-table-gap: 16px;
-  --md-item: 5px; --md-rule-top: 8px; --md-rule-bottom: 10px;
+  --md-body: 16px; --md-body-lh: 25px; --md-gap: 16px;
+  --md-h1: 22px; --md-h1-lh: 29px; --md-h2: 19px; --md-h2-lh: 26px; --md-h3: 17px; --md-h3-lh: 25px;
+  --md-h4: 16px; --md-h4-lh: 25px; --md-h5: 16px; --md-h5-lh: 25px; --md-h6: 14px; --md-h6-lh: 20px;
+  --md-code: 14px; --md-code-lh: 20px;
+  --md-block: 14px; --md-block-lh: 22px; --md-block-pad: 0; --md-block-gap: 16px;
+  --md-table: 14px; --md-table-lh: 22px; --md-table-gap: 16px;
+  --md-item: 6px; --md-rule-top: 8px; --md-rule-bottom: 12px;
   --md-text: light-dark(#18181b, #f4f4f5);
   --md-dim: light-dark(#52525b, #a1a1aa);
   --md-code-bg: light-dark(#f1f1f3, #1a1a1d);
@@ -24,13 +24,13 @@
   line-height: var(--md-body-lh);
 }
 .tm-md-compact {
-  --md-body: 13.5px; --md-body-lh: 19px; --md-gap: 6px;
-  --md-h1: 16px; --md-h1-lh: 21px; --md-h2: 15px; --md-h2-lh: 20px; --md-h3: 14px; --md-h3-lh: 19px;
-  --md-h4: 13.5px; --md-h4-lh: 19px; --md-h5: 13.5px; --md-h5-lh: 19px; --md-h6: 12.5px; --md-h6-lh: 18px;
-  --md-code: 12.5px; --md-code-lh: 18px;
-  --md-block: 12px; --md-block-lh: 17px; --md-block-gap: 6px;
-  --md-table: 12.5px; --md-table-lh: 17px; --md-table-gap: 6px;
-  --md-item: 3px; --md-rule-top: 4px; --md-rule-bottom: 6px;
+  --md-body: 14px; --md-body-lh: 21px; --md-gap: 8px;
+  --md-h1: 17px; --md-h1-lh: 23px; --md-h2: 16px; --md-h2-lh: 22px; --md-h3: 15px; --md-h3-lh: 21px;
+  --md-h4: 14px; --md-h4-lh: 21px; --md-h5: 14px; --md-h5-lh: 21px; --md-h6: 13px; --md-h6-lh: 18px;
+  --md-code: 13px; --md-code-lh: 18px;
+  --md-block: 13px; --md-block-lh: 19px; --md-block-gap: 8px;
+  --md-table: 13px; --md-table-lh: 19px; --md-table-gap: 8px;
+  --md-item: 4px; --md-rule-top: 4px; --md-rule-bottom: 8px;
 }
 .tm-md-phone {
   --md-body: 17px; --md-body-lh: 22px; --md-gap: 10px;

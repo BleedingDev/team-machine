@@ -162,8 +162,21 @@ pub(crate) fn resolve_codex_home_path(raw: &str) -> Result<String> {
 /// cheap/fast model (e.g. deepseek-v4 via pi).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct ResumeConfig {
+    /// Optional age limit (in seconds since exit) after which resuming a closed
+    /// session asks for confirmation. Unset (the default) never requires
+    /// confirmation based on age.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_after_secs: Option<u64>,
+    /// Optional per-provider override for `confirm_after_secs` (keyed by
+    /// provider or harness name, e.g. `codex` or `claude`). A `null` entry
+    /// disables age confirmation for that provider even when
+    /// `confirm_after_secs` is set.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub confirm_after_secs_by_provider: BTreeMap<String, Option<u64>>,
+    /// When true, non-human actors are refused when relaunching or respawning a
+    /// finished session. Defaults to false (opt-in).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_finished_relaunch: bool,
     /// Model URI for the matcher:
     ///   "sidecar:<cli>[/<model>]" | "api://<provider>/<model>".
     /// `sidecar:pi/deepseek/deepseek-v4` runs `pi -p` headless against
@@ -182,6 +195,17 @@ pub struct ResumeConfig {
     /// leading `~` and `$HOME`. Merged over the inherited environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+}
+
+impl ResumeConfig {
+    pub fn confirm_after_secs_for(&self, provider: Option<&str>) -> Option<u64> {
+        if let Some(provider) = provider
+            && let Some(override_secs) = self.confirm_after_secs_by_provider.get(provider)
+        {
+            return *override_secs;
+        }
+        self.confirm_after_secs
+    }
 }
 
 fn default_true() -> bool {

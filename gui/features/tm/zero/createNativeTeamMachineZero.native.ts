@@ -14,6 +14,7 @@ import { teamMachineZeroSchema } from '../zeroSchema'
 import { forgetLiveWake, gateLiveWake } from './scrollUpdates'
 import { rewriteDirectDaemonPullBody } from './daemonQueryTransform'
 import { manageNativeZeroConnection } from './nativeZeroConnection'
+import { markSyncRequest } from '../perfProbe'
 import './core'
 
 // limesync's fallback pull interval is 5 minutes and orez-wake does not enforce
@@ -63,19 +64,19 @@ export async function createNativeTeamMachineZero(options: {
     headers: (): Record<string, string> =>
       auth ? { authorization: `Bearer ${auth}` } : {},
     async fetch(input, init) {
+      const path = new URL(String(input)).pathname
+      const pull = path.endsWith('/pull')
       const directPullBody =
-        !cloud &&
-        typeof init?.body === 'string' &&
-        new URL(String(input)).pathname.endsWith('/pull')
-          ? init.body
-          : undefined
+        !cloud && pull && typeof init?.body === 'string' ? init.body : undefined
       const nextInit = directPullBody === undefined
         ? init
         : { ...init, body: rewriteDirectDaemonPullBody(directPullBody) }
+      const answered = pull ? markSyncRequest('pull') : path.endsWith('/push') ? markSyncRequest('push') : undefined
       const response = await fetch(input, {
         ...nextInit,
         credentials: cloud?.credentials ?? nextInit?.credentials,
       })
+      answered?.()
       if (response.status === 401 || response.status === 403) {
         throw new NativeZeroAuthError(
           String(input).includes('/push?') ? 'mutate' : 'query',

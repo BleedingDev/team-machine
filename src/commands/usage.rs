@@ -304,8 +304,8 @@ fn session_lanes() -> Result<HashMap<String, String>> {
     let mut dirs = vec![(crate::tasks::global_tasks_dir()?, None)];
     dirs.extend(crate::tasks::configured_project_lanes()?);
     let mut tasks = Vec::new();
-    for (dir, project) in &dirs {
-        tasks.extend(crate::tasks::scan(dir, project.as_deref()));
+    for (dir, _) in &dirs {
+        tasks.extend(crate::tasks::scan_shared(dir));
     }
     tasks.sort_by_key(|task| task.updated_at);
     let mut lanes = HashMap::new();

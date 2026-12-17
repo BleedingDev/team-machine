@@ -46,8 +46,14 @@ pub(crate) fn refuse_finished_relaunch(
     record: &crate::session::SessionRecord,
     human: bool,
 ) -> Result<()> {
+    if record.finished_at_ms.is_none() || human {
+        return Ok(());
+    }
+    let refuse = crate::config::Config::load_for_cwd(crate::session::config_resolution_cwd(record))
+        .map(|cfg| cfg.resume.refuse_finished_relaunch)
+        .unwrap_or(false);
     anyhow::ensure!(
-        record.finished_at_ms.is_none() || human,
+        !refuse,
         "session `{}` is finished; automatic relaunch is refused; a person can resume it with `tm session resume {}`",
         record.id,
         record.id
@@ -411,6 +417,7 @@ pub enum Action {
     CloudRead,
     CloudAdmin,
     MachineAdmin,
+    MachineRemoteAccess,
     ComputerUse,
     ComputerForeground,
     NetworkAdmin,
@@ -439,13 +446,14 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::FleetObserve,
         Self::AccountRead,
         Self::AccountWrite,
         Self::CloudRead,
         Self::CloudAdmin,
         Self::MachineAdmin,
+        Self::MachineRemoteAccess,
         Self::ComputerUse,
         Self::ComputerForeground,
         Self::NetworkAdmin,
@@ -481,6 +489,7 @@ impl Action {
             Self::CloudRead => "cloud.read",
             Self::CloudAdmin => "cloud.admin",
             Self::MachineAdmin => "machine.admin",
+            Self::MachineRemoteAccess => "machine.remote_access",
             Self::ComputerUse => "computer.use",
             Self::ComputerForeground => "computer.foreground",
             Self::NetworkAdmin => "network.admin",

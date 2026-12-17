@@ -134,7 +134,7 @@ export function QrScanner({
     return (
       <div {...connectScannerPermissionDenied} data-testid="connect-scanner-permission-denied">
         <span {...qrScannerText}>
-          Allow camera access to scan the QR from tm app connect.
+          Allow camera access to scan the code on your computer.
         </span>
       </div>
     )
@@ -177,7 +177,7 @@ export function QrScanner({
     return (
       <div {...connectScannerPermissionDenied}>
         <span {...qrScannerText}>
-          Allow camera access to scan the QR from tm app connect.
+          Allow camera access to scan the code on your computer.
         </span>
         <UI.Button
           {...qrScannerColumn3}

@@ -7,8 +7,7 @@
 # `cd x && git checkout -f ...` runs in the primary checkout), so the check
 # lives here, where the real cwd and arguments are known. Starting a rebase
 # requires a linked worktree even when the primary checkout is clean. A linked
-# worktree is refused only a dirty merge without --ff-only; every other
-# subcommand execs git directly.
+# worktree holds one owner's edits, so every subcommand execs git directly there.
 # A stash in a dirty primary checkout, including a rebase, pull or merge
 # autostash, takes every session's edits out of the tree, and a reapply that
 # fails leaves them in a stash entry their owners never see.
@@ -472,18 +471,8 @@ EOF
   # runs); its leftovers, including a delivery's staged source, are a previous
   # build's, never another session's work.
   [ ! -e "$git_dir/tm-exec-workspace" ] || exit 0
-  # a linked worktree holds one owner's edits, so only the merge rule below
-  # applies there: a failed merge restoring its saved index loses dirty edits
-  # to any process holding index.lock (tm's own background reads stay
-  # lock-free; a user's parallel git command can still hold it).
-  linked=false
-  [ "$git_dir" = "$common_dir" ] || linked=true
-  if $linked; then
-    case $sub in
-      merge | pull) ;;
-      *) exit 0 ;;
-    esac
-  fi
+  # a linked worktree holds one owner's edits.
+  [ "$git_dir" = "$common_dir" ] || exit 0
   # a clone that was never checked out has no index: its "changes" are every
   # file reading as deleted, and there is nothing on disk to lose. a build
   # script's `clone --no-checkout` then `checkout <sha>` (libghostty-vt-sys
@@ -556,7 +545,6 @@ EOF
           ;;
       esac
       if $rebases; then
-        $linked && exit 0
         top=$("$real_git" rev-parse --show-toplevel)
         printf 'Team Machine refused `git %s %s`: %s is a primary checkout other sessions share. To put your commits on the latest main and push them, run: tm run land\n' "$sub" "$*" "$top"
         return
@@ -580,7 +568,7 @@ EOF
           [ "$("$real_git" config --bool --get "$key" 2>/dev/null)" = true ] && autostash=true
         done
       fi
-      if [ "$autostash" = true ] && ! $linked; then
+      if [ "$autostash" = true ]; then
         why=autostash
         stashes=true
       elif [ "$sub" = merge ] || [ "$sub" = pull ]; then
@@ -726,12 +714,6 @@ EOF
   top=$("$real_git" rev-parse --show-toplevel)
   count=$(printf '%s\n' "$dirt" | wc -l | tr -d ' ')
   if [ "$why" = 'merge without --ff-only' ]; then
-    if $linked; then
-      printf 'Team Machine refused `git %s %s`: worktree %s has %s uncommitted change(s); a failed merge can overwrite those edits while restoring its saved index:\n' "$sub" "$*" "$top" "$count"
-      printf '%s\n' "$dirt" | head -5 | sed 's/^/  /'
-      echo 'Commit the edits first (a branch commit is a save point), then merge; or use git merge --ff-only when the branch has not diverged.'
-      return
-    fi
     printf 'Team Machine refused `git %s %s`: %s is a shared primary checkout with %s uncommitted change(s); a failed merge can overwrite those edits while restoring its saved index:\n' "$sub" "$*" "$top" "$count"
     printf '%s\n' "$dirt" | head -5 | sed 's/^/  /'
     echo 'Sync with git fetch origin main && git merge --ff-only origin/main. If your commits diverged from main, run: tm run land'

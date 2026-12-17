@@ -414,7 +414,7 @@ pub(crate) struct Launch {
     pub placement: Placement,
     pub shared_lane: bool,
     pub vacancies: usize,
-    pub prior_sessions: Vec<String>,
+    pub prior_sessions: Vec<(String, Option<u64>)>,
     pub task_record: String,
     pub prompt: String,
 }
@@ -1203,19 +1203,18 @@ fn list_all_rules(cwd: &Path) -> Result<i32> {
     Ok(0)
 }
 
+fn slot_rule_stamp(task: &TaskRecord) -> Option<u64> {
+    task.extra
+        .get(tasks::TASK_SLOTS_EXTRA_KEY)
+        .map(|value| value["updated_at"].as_u64().unwrap_or_default())
+}
+
 /// a lane task materialized in two project stores carries its slot rule in each copy and the copies never merge, so converge every copy on the newest published rule by `updated_at`.
 fn converge_slot_rule_copies(primary: &Path, lane: &str) -> Result<()> {
     let dirs = tasks::lanes_holding_task(primary, lane)?;
     if dirs.len() < 2 {
         return Ok(());
     }
-    let stamp = |record: &TaskRecord| {
-        record
-            .extra
-            .get(tasks::TASK_SLOTS_EXTRA_KEY)
-            .and_then(|value| value["updated_at"].as_u64())
-            .unwrap_or_default()
-    };
     let mut copies = Vec::new();
     for dir in dirs {
         match tasks::load_record_for_read(&dir, lane) {
@@ -1228,7 +1227,7 @@ fn converge_slot_rule_copies(primary: &Path, lane: &str) -> Result<()> {
     let Some(newest) = copies
         .iter()
         .filter(|(_, record)| record.extra.contains_key(tasks::TASK_SLOTS_EXTRA_KEY))
-        .max_by_key(|(_, record)| stamp(record))
+        .max_by_key(|(_, record)| slot_rule_stamp(record))
         .and_then(|(_, record)| record.extra.get(tasks::TASK_SLOTS_EXTRA_KEY).cloned())
     else {
         return Ok(());
@@ -2570,7 +2569,7 @@ fn choose_series_shell(
     };
     let request = PlacementRequest {
         cwd: cwd.to_string_lossy().into_owned(),
-        project: crate::projects::ProjectIdentity::derive(cwd),
+        project: crate::projects::ProjectIdentity::for_launch(cwd, !launch.in_place),
         repository: crate::execution_target::repo_name(cwd),
         explicit_machine,
         source_machine_id: machine_id.into(),
@@ -3255,38 +3254,26 @@ pub(crate) fn clear_launch_error(lane: &str, series: &str) -> Result<()> {
 }
 
 pub(crate) fn enabled_rules(scans: &[Snapshot]) -> Result<Vec<Rule>> {
-    let mut published_lanes = HashSet::new();
-    let mut rules: Vec<Rule> = Vec::new();
-    // a task materialized in two project stores appears in two scans and would double the limit: the copy with the newest published stamp wins.
-    let stamp_of = |task: &TaskRecord| {
-        task.extra
-            .get(tasks::TASK_SLOTS_EXTRA_KEY)
-            .and_then(|value| value["updated_at"].as_u64())
-            .unwrap_or_default()
-    };
-    let mut newest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    // a removed or paused copy still supersedes older published and local rules.
+    let mut newest: HashMap<&str, u64> = HashMap::new();
     for (_, rows) in scans {
         for task in rows.iter() {
-            if task.extra.contains_key(tasks::TASK_SLOTS_EXTRA_KEY) {
-                let stamp = stamp_of(task);
+            if let Some(stamp) = slot_rule_stamp(task) {
                 newest
-                    .entry(task.id.clone())
+                    .entry(&task.id)
                     .and_modify(|seen| *seen = (*seen).max(stamp))
                     .or_insert(stamp);
             }
         }
     }
+    let mut rules = Vec::new();
     let mut included = HashSet::new();
     for (dir, rows) in scans {
         for task in rows.iter() {
-            if task.extra.contains_key(tasks::TASK_SLOTS_EXTRA_KEY) {
-                published_lanes.insert(task.id.clone());
-            }
-            if newest
-                .get(&task.id)
-                .is_some_and(|seen| stamp_of(task) < *seen)
-                || !included.insert(task.id.clone())
-            {
+            let Some(&stamp) = newest.get(task.id.as_str()) else {
+                continue;
+            };
+            if slot_rule_stamp(task).unwrap_or_default() < stamp || !included.insert(&task.id) {
                 continue;
             }
             if let Some(rule) = Rule::from_task(dir, task)
@@ -3298,7 +3285,7 @@ pub(crate) fn enabled_rules(scans: &[Snapshot]) -> Result<Vec<Rule>> {
         }
     }
     for (rule, mtime_ms) in local_file_rules()? {
-        if published_lanes.contains(&rule.lane) {
+        if newest.contains_key(rule.lane.as_str()) {
             continue;
         }
         if let Some((dir, rows)) = scans.iter().find(|(dir, _)| *dir == rule.dir)
@@ -3452,9 +3439,14 @@ fn read_slot_session(id: &str) -> Result<Option<SlotSession>> {
     }
 }
 
-pub(crate) fn check_previous_workers(ids: &[String], slug: &str) -> Result<Option<String>> {
+pub(crate) fn check_previous_workers(
+    ids: &[(String, Option<u64>)],
+    slug: &str,
+) -> Result<Option<String>> {
     let mut newest = None;
-    for id in ids {
+    let mut confirmed_release = None;
+    let mut missing = Vec::new();
+    for (id, release) in ids {
         let prior = if let Ok(record) = session::load_record_readonly(id) {
             if record.slug.as_deref() != Some(slug) {
                 continue;
@@ -3470,24 +3462,36 @@ pub(crate) fn check_previous_workers(ids: &[String], slug: &str) -> Result<Optio
                 termination: crate::events::read_stop_attribution(&record.events_path)?,
             }
         } else {
-            let Some(prior) =
-                read_slot_session(id).with_context(|| format!("check prior slot worker {id}"))?
-            else {
-                continue;
-            };
-            prior
+            match read_slot_session(id).with_context(|| format!("check prior slot worker {id}")) {
+                Ok(Some(prior)) => prior,
+                Ok(None) => continue,
+                Err(error)
+                    if crate::commands::federated::fleet_error_code(&error)
+                        == Some(crate::fleet::FleetErrorCode::UnknownTarget) =>
+                {
+                    let complete = error
+                        .downcast_ref::<crate::fleet::FleetError>()
+                        .and_then(|e| e.data.as_ref()?.get("projection_complete")?.as_bool());
+                    if complete != Some(true) {
+                        missing.push((*release, error));
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         };
-        if prior.slug.as_deref() == Some(slug) {
-            ensure!(
-                !prior.live,
-                "previous slot worker {} is still live",
-                prior.id
-            );
+        if prior.slug.as_deref() != Some(slug) {
+            continue;
         }
-        if prior.slug.as_deref() == Some(slug)
-            && newest
-                .as_ref()
-                .is_none_or(|worker: &SlotSession| worker.started_at_ms < prior.started_at_ms)
+        ensure!(
+            !prior.live,
+            "previous slot worker {} is still live",
+            prior.id
+        );
+        confirmed_release = confirmed_release.max(*release);
+        if newest
+            .as_ref()
+            .is_none_or(|worker: &SlotSession| worker.started_at_ms < prior.started_at_ms)
         {
             newest = Some(prior);
         }
@@ -3501,6 +3505,12 @@ pub(crate) fn check_previous_workers(ids: &[String], slug: &str) -> Result<Optio
             "previous slot worker {} was stopped by a person",
             prior.id
         );
+    }
+    // a missing projection is safe only behind a later, verified exit for this slug.
+    for (release, error) in missing {
+        if release.is_none() || release >= confirmed_release {
+            return Err(error);
+        }
     }
     Ok(newest.map(|prior| prior.id))
 }
@@ -3795,7 +3805,15 @@ pub(crate) fn prepare(
         launch: spec,
         shared_lane: tasks::task_lane_is_shared(&rule.dir),
         vacancies: selection.limit - selection.occupied,
-        prior_sessions: series.task.sessions.clone(),
+        prior_sessions: {
+            let mut releases: HashMap<_, _> = tasks::released_claims(series.task).collect();
+            series
+                .task
+                .sessions
+                .iter()
+                .map(|id| (id.clone(), releases.remove(id)))
+                .collect()
+        },
         task_record: tasks::to_file_string(series.task)?,
         placement: series.placement.clone(),
         fence: SeriesFence {

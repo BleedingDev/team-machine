@@ -9,7 +9,7 @@ import {
 } from './mobileVoiceActivity'
 import type { SttEngineId } from './sttTypes'
 import { useVoiceTranscription } from './useVoiceTranscription'
-import type { VoiceAudio, VoicePhase } from './voiceCaptureTypes'
+import { micIsLive, type VoiceAudio, type VoicePhase } from './voiceCaptureTypes'
 import { getComposerDraft, stashComposerDraft, flushComposerDrafts } from './composerDrafts'
 import { flushDraftLibrary } from './draftLibrary'
 import {
@@ -158,25 +158,21 @@ export function useComposerVoice({
   }), [promoteVoiceRef])
 
   const voicePhase = voice.phase
-  const voiceBusy =
-    voicePhase === 'checking' ||
-    voicePhase === 'downloading' ||
-    voicePhase === 'starting' ||
-    voicePhase === 'stopping'
-  const voiceRecording = voicePhase === 'recording' || voicePhase === 'stopping'
+  const voiceBusy = voice.isBusy
+  const voiceRecording = micIsLive(voicePhase) || voicePhase === 'stopping'
   const voiceVisuallyActive = useIsMobileVoiceRecording(sessionId)
-  const voiceSendReady = voicePhase === 'recording'
+  const voiceSendReady = micIsLive(voicePhase)
   const canOpenVoice = canOpenVoiceBase && voice.available && !voiceBusy
   const voiceButtonDisabled = !canOpenVoice && !voiceRecording && !voiceBusy && !voiceVisuallyActive
 
   function voiceIsRecordingNow() {
     const phase = voice.getPhase()
-    return phase === 'recording' || phase === 'stopping'
+    return micIsLive(phase) || phase === 'stopping'
   }
 
   function voiceIsBusyNow() {
     const phase = voice.getPhase()
-    return phase === 'checking' || phase === 'downloading' || phase === 'starting' || phase === 'stopping'
+    return phase === 'starting' || phase === 'stopping'
   }
 
   function completeVoiceRequest(request: MobileVoiceRequest) {

@@ -31,7 +31,7 @@ pub(crate) fn reconcile(dir: &Path, was_quiet: bool, state: &WindowState) {
     let quiet = state.has_quiet();
     let names = if quiet {
         crate::config_engine::runtime_global_engine()
-            .map(|engine| engine.windows.quiet_pause_processes)
+            .map(|engine| engine.windows.quiet_pause_processes.clone())
             .unwrap_or_default()
     } else {
         Vec::new()

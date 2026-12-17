@@ -20,6 +20,7 @@ import {
 export const openChat = uiState('openChat', '', (stored): stored is string => typeof stored === 'string')
 
 let wide = false
+let coverDisplay = false
 let history: readonly string[] = []
 const listeners = new Set<() => void>()
 
@@ -37,6 +38,12 @@ export function setFocusedShellWide(next: boolean) {
   wide = next
 }
 
+// on the iPhone Duo's folded cover display, chats push inside the chats tab's
+// stack so the side-rail tabs and native back button stay visible.
+export function setFocusedShellCoverDisplay(next: boolean) {
+  coverDisplay = next
+}
+
 export function isFocusedShellWide() {
   return wide
 }
@@ -51,7 +58,7 @@ export function isFocusedChatVisible(sessionId: string) {
   if (wide && pathname === '/') {
     return !listOverChat && getMobileOverviewSelectedSessionId() === sessionId
   }
-  return /^\/session\/[^/]+$/.test(pathname ?? '') && openChat.get() === sessionId
+  return /^\/(?:session|duo-chat)\/[^/]+$/.test(pathname ?? '') && openChat.get() === sessionId
 }
 
 export function setListOverChat(next: boolean) {
@@ -93,7 +100,9 @@ export async function openFocusedChat(sessionId: string) {
     setMobileOverviewSelectedSessionId(sessionId)
     return
   }
-  const href = `/session/${encodeURIComponent(sessionId)}` as Href
+  const href = (coverDisplay
+    ? `/duo-chat/${encodeURIComponent(sessionId)}`
+    : `/session/${encodeURIComponent(sessionId)}`) as Href
   if (One.platform !== 'ios' || sessionId.startsWith('pending-session-')) {
     return router.push(href)
   }

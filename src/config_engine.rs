@@ -732,6 +732,9 @@ pub struct MachinePolicyOverride {
     /// shared with CI can cap ad hoc commands with a profile's niceness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec_profile: Option<String>,
+    /// regular expressions on inline command arguments joined by spaces, mapped to refusal messages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exec_refusals: BTreeMap<String, String>,
     /// concurrent simulators; 0 means this machine runs none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulators: Option<u32>,
@@ -876,6 +879,8 @@ pub struct MachinePolicy {
     pub quiet_lending: Option<QuietLending>,
     pub exec_window: Option<crate::windows::WindowKind>,
     pub exec_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exec_refusals: BTreeMap<String, String>,
     pub simulators: Option<u32>,
     pub emulator_idle_minutes: Option<u32>,
     pub emulator_heavy_slots: u32,
@@ -901,6 +906,18 @@ pub struct MachinePolicy {
 }
 
 impl MachinePolicy {
+    pub(crate) fn check_exec(&self, command: &[String]) -> anyhow::Result<()> {
+        if !self.exec_refusals.is_empty() {
+            let text = command.join(" ");
+            for (pattern, reason) in &self.exec_refusals {
+                if regex::Regex::new(pattern)?.is_match(&text) {
+                    anyhow::bail!("{reason}");
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn allows_account(&self, provider: Option<&str>, account: Option<&str>) -> bool {
         self.allowed_accounts.as_ref().is_none_or(|allowed| {
             provider
@@ -946,6 +963,7 @@ pub fn machine_policy_with_pools(
         quiet_lending: None,
         exec_window: None,
         exec_profile: None,
+        exec_refusals: BTreeMap::new(),
         simulators: None,
         emulator_idle_minutes: None,
         emulator_heavy_slots: 0,
@@ -1032,6 +1050,7 @@ pub fn machine_policy_with_pools(
         if let Some(value) = &entry.exec_profile {
             policy.exec_profile = Some(value.clone());
         }
+        policy.exec_refusals.extend(entry.exec_refusals.clone());
         if let Some(value) = entry.simulators {
             policy.simulators = Some(value);
         }
@@ -5410,13 +5429,28 @@ fn stamp_of(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path)
         .or_else(|_| std::fs::symlink_metadata(path))
         .ok()?;
-    Some((
+    Some(file_stamp(&metadata))
+}
+
+fn file_stamp(metadata: &std::fs::Metadata) -> FileStamp {
+    (
         metadata.len(),
         metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
-    ))
+    )
 }
 
 impl SourceStamps {
+    pub(crate) fn record_dir(&mut self, path: &Path) {
+        self.record(path);
+        self.dirs.insert(path.to_path_buf());
+    }
+
+    pub(crate) fn record_file(&mut self, path: &Path, metadata: &std::fs::Metadata) {
+        self.stamps
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Some(file_stamp(metadata)));
+    }
+
     fn record(&mut self, path: &Path) {
         self.stamps
             .entry(path.to_path_buf())
@@ -5725,12 +5759,25 @@ pub(crate) fn worktree_setting<T>(get: impl FnOnce(&WorktreeSettings) -> Option<
     get(&snapshot.engine.as_ref()?.value.worktree)
 }
 
-pub fn runtime_global_engine() -> Result<EngineFile> {
-    Ok(runtime_global_snapshot()?
-        .engine
-        .as_ref()
-        .map(|engine| engine.value.clone())
-        .unwrap_or_default())
+/// a zero-copy handle onto the cached global [`EngineFile`] inside an [`EffectiveConfigSnapshot`].
+#[derive(Clone, Debug)]
+pub struct RuntimeGlobalEngine(Arc<EffectiveConfigSnapshot>);
+
+impl std::ops::Deref for RuntimeGlobalEngine {
+    type Target = EngineFile;
+
+    fn deref(&self) -> &Self::Target {
+        static DEFAULT: OnceLock<EngineFile> = OnceLock::new();
+        self.0
+            .engine
+            .as_ref()
+            .map(|engine| &engine.value)
+            .unwrap_or_else(|| DEFAULT.get_or_init(EngineFile::default))
+    }
+}
+
+pub fn runtime_global_engine() -> Result<RuntimeGlobalEngine> {
+    Ok(RuntimeGlobalEngine(runtime_global_snapshot()?))
 }
 
 pub(crate) fn runtime_global_project_roots() -> Result<Vec<PathBuf>> {
@@ -5806,6 +5853,10 @@ pub fn update_accounts<T>(update: impl FnOnce(&mut AccountsSettings) -> Result<T
 
 pub fn update_network<T>(update: impl FnOnce(&mut NetworkSettings) -> Result<T>) -> Result<T> {
     update_engine(|engine| update(&mut engine.network))
+}
+
+pub fn update_projects<T>(update: impl FnOnce(&mut ProjectsSettings) -> Result<T>) -> Result<T> {
+    update_engine(|engine| update(&mut engine.projects))
 }
 
 pub fn refresh_runtime_snapshot(cwd: &Path) -> Result<Arc<EffectiveConfigSnapshot>> {
@@ -6315,23 +6366,19 @@ impl Loader {
         if let Ok(settings) = crate::tree::local_settings_path() {
             self.sources.record(&settings);
         }
-        match crate::tree::load_tree(&global_root, Duration::ZERO) {
+        match crate::tree::load_tree(&global_root, Some(&mut self.sources)) {
             Ok(document) => self.load_document(&document, ConfigScope::Global),
-            Err(error) => {
-                self.watch(&crate::tree::inputs(&global_root));
-                self.errors.push(ConfigError::new(
-                    global_root.join("fleet.ts"),
-                    "/",
-                    format!("{error:#}"),
-                ))
-            }
+            Err(error) => self.errors.push(ConfigError::new(
+                global_root.join("fleet.ts"),
+                "/",
+                format!("{error:#}"),
+            )),
         }
         self.load_principals();
         if let Some(project_root) = self.project_root.clone() {
-            match crate::tree::project(&project_root, Duration::ZERO) {
+            match crate::tree::project(&project_root, Some(&mut self.sources)) {
                 Ok(document) => self.load_document(&document, ConfigScope::Project),
                 Err(error) => {
-                    self.watch(&crate::tree::inputs(&project_root));
                     self.errors
                         .push(ConfigError::new(&project_root, "/", format!("{error:#}")))
                 }
@@ -6351,17 +6398,7 @@ impl Loader {
         self.load_yaml_dir::<PrincipalDefinition>(&root.join("principals"), ConfigScope::Global);
     }
 
-    fn watch(&mut self, inputs: &[PathBuf]) {
-        for input in inputs {
-            self.sources.record(input);
-            if input.is_dir() {
-                self.sources.dirs.insert(input.clone());
-            }
-        }
-    }
-
     fn load_document(&mut self, document: &crate::tree::Document, scope: ConfigScope) {
-        self.watch(&document.inputs);
         for input in &document.inputs {
             if !self.sources.dirs.contains(input)
                 && let Ok(bytes) = std::fs::read(input)
@@ -6917,6 +6954,15 @@ impl Loader {
                  name: &str,
                  entry: &MachinePolicyOverride,
                  errors: &mut Vec<ConfigError>| {
+                    for pattern in entry.exec_refusals.keys() {
+                        if let Err(error) = regex::Regex::new(pattern) {
+                            errors.push(ConfigError::new(
+                                &engine.path,
+                                format!("/{section}/{name}/exec_refusals"),
+                                error.to_string(),
+                            ));
+                        }
+                    }
                     let mut validate = |role: Option<&str>, field, value: Option<f64>, maximum| {
                         if let Some(value) = value
                             && (!value.is_finite() || !(0.0..=maximum).contains(&value))
@@ -9240,6 +9286,7 @@ fn scope_compatible(action: crate::authorization::Action, scope: &PermissionScop
         | Action::InboxRead
         | Action::InboxWrite
         | Action::MachineAdmin
+        | Action::MachineRemoteAccess
         | Action::AutomationWrite
         | Action::ComputerUse
         | Action::ComputerForeground
@@ -9836,7 +9883,7 @@ mod presentation_order_tests {
              \x20   quiet_lending: {idle_ms: 120000, max_ms: 300000}\n\
              machines:\n\
              \x20 defaults: {quiet_exclusive_drain_secs: 300, minimum_home_free_disk_gib: 15}\n\
-             \x20 mac-6: {pool: profiling, quiet_max_ms: 90000}\n\
+             \x20 mac-6: {pool: profiling, quiet_max_ms: 90000, exec_refusals: {simctl: use-lab}}\n\
              \x20 mac-5: {pool: profiling}\n",
         )
         .expect("pool policy");
@@ -9851,6 +9898,10 @@ mod presentation_order_tests {
         assert_eq!(mac_5.pool.as_deref(), Some("profiling"));
         assert_eq!(mac_5.quiet_max_ms, Some(60_000));
         assert!(mac_5.quiet_lending.is_some());
+        let cmd = ["bash".into(), "-lc".into(), "xcrun simctl boot test".into()];
+        assert_eq!(mac_6.check_exec(&cmd).unwrap_err().to_string(), "use-lab");
+        mac_6.check_exec(&["uptime".into()]).unwrap();
+        mac_5.check_exec(&cmd).unwrap();
     }
 }
 

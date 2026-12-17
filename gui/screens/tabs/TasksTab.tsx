@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useCommand, useIsFocused, useRouter, type VirtualListHandle } from 'one'
+import { useIsFocused, useRouter, type VirtualListHandle } from 'one'
 import { IS_MACOS } from '~/features/tm/platform'
 import { setTaskStatus, TIME_SENSITIVE_LABEL, timeSensitiveChange, updateTask } from '~/features/tasks/taskActions'
 import { useBoardTasks, useTask, useTasks, useTasksByStatus } from '~/features/tasks/useTasks'
@@ -10,6 +10,7 @@ import type { CompactTaskRow, SessionRow, TaskRow } from '~/features/tm/zeroSche
 import { AlertCircle, ArrowLeft, Check, CheckCircle2, RotateCcw, XCircle } from '~/interface/icons/lucide'
 import { useWorkspaceRoute } from '~/interface/tm/workspace/useWorkspaceRoute'
 import { useWorkspaceInsets } from '~/interface/tm/workspace/insets'
+import { WorkspaceTabCommand } from '~/interface/tm/workspace/WorkspaceTabCommand'
 import type { SectionProps } from '~/interface/tm/workspace/sections'
 import { navigateBack } from '~/interface/tm/mobile/navBack'
 import type { FlatTaskNode } from '~/interface/tm/mobile/groupTasks'
@@ -745,8 +746,8 @@ function TasksList({
       })
     }
   }, [openTask, shownId, taskEntries])
-  useCommand('chat.previous', () => stepTask(-1), { enabled: workspaceSidebar && sidebarActive && taskEntries.length > 1 })
-  useCommand('chat.next', () => stepTask(1), { enabled: workspaceSidebar && sidebarActive && taskEntries.length > 1 })
+  const prevTask = useCallback(() => stepTask(-1), [stepTask])
+  const nextTask = useCallback(() => stepTask(1), [stepTask])
   const handleSidebarKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (target?.closest('[role="radiogroup"]')) return
@@ -768,6 +769,8 @@ function TasksList({
 
   const sidebarList = (
     <div {...taskList} ref={sidebarElRef} data-testid="tasks-sidebar" onKeyDown={handleSidebarKeyDown}>
+      <WorkspaceTabCommand tab="tasks" id="chat.previous" onRun={prevTask} enabled={workspaceSidebar && taskEntries.length > 1} />
+      <WorkspaceTabCommand tab="tasks" id="chat.next" onRun={nextTask} enabled={workspaceSidebar && taskEntries.length > 1} />
       <UI.VirtualList
         data-testid="tasks-list"
         data-one-id="tasks-list"
@@ -866,6 +869,30 @@ function SelectedTask({
   )
 }
 
+// a task opened from a chat, in the shared dialog's large size: related tasks
+// open in place, with Back returning through them
+export function TaskDialogDetail({ taskId, onOpenSession }: { taskId: string; onOpenSession(id: string): void }) {
+  const { tasks, loaded, sessionById } = useTasksWorkspace()
+  const [trail, setTrail] = useState([taskId])
+  const { task } = useTask(trail.at(-1))
+  return task ? (
+    <TaskDetail
+      key={task.id}
+      task={task}
+      tasks={tasks}
+      sessionById={sessionById}
+      onOpenTask={(id) => setTrail((current) => [...current, id])}
+      onOpenSession={onOpenSession}
+      onBack={trail.length > 1 ? () => setTrail((current) => current.slice(0, -1)) : undefined}
+      inDialog
+    />
+  ) : (
+    <div {...emptyTaskDetail}>
+      <span {...emptyTaskDetailText}>{loaded ? 'Task unavailable' : 'Loading task…'}</span>
+    </div>
+  )
+}
+
 const TaskTreeRow = memo(function TaskTreeRow({
   task,
   depth,
@@ -921,6 +948,7 @@ function TaskDetail({
   slots,
   onConfigureSlots,
   topInset = 0,
+  inDialog = false,
 }: {
   task: TaskRow
   tasks: readonly CompactTaskRow[]
@@ -931,7 +959,10 @@ function TaskDetail({
   slots?: LaneSlots
   onConfigureSlots?: (seatNumber?: number) => void
   topInset?: number
+  // a dialog has no window toolbar to carry Edit and Save, and draws its close top right
+  inDialog?: boolean
 }) {
+  const toolbar = IS_MACOS && !inDialog
   const parent = task.parent_id ? tasks.find((candidate) => candidate.id === task.parent_id) : undefined
   const children = useMemo(() => tasks.filter((candidate) => candidate.parent_id === task.id), [task.id, tasks])
   const { people, assignees, unclaimed, claims, report, summary } = taskDetailFacts(task)
@@ -957,7 +988,7 @@ function TaskDetail({
 
   // on macOS the edit actions sit in the window toolbar; status changes belong to the Status control below
   useEffect(() => {
-    if (!IS_MACOS || !focused) return
+    if (!toolbar || !focused) return
     const actions: MacToolbarAction[] = []
     if (draft) {
       actions.push(
@@ -973,7 +1004,7 @@ function TaskDetail({
       })
     }
     return setMacToolbarActions(actions)
-  }, [draft, focused, save, task.body, task.title])
+  }, [draft, focused, save, task.body, task.title, toolbar])
 
   const person = (id: string, caption: string, at?: number | null) => {
     const live = sessionById.has(id)
@@ -994,11 +1025,11 @@ function TaskDetail({
           {onBack ? (
             <UI.Button {...taskBackButton} aria-label="Back" onClick={onBack}>
               <ArrowLeft size={18} />
-              <span {...textSize[3]}>Tasks</span>
+              <span {...textSize[3]}>{inDialog ? 'Back' : 'Tasks'}</span>
             </UI.Button>
           ) : null}
 
-          <div {...taskDetailHeading}>
+          <div {...taskDetailHeading} style={inDialog ? { paddingRight: 32 } : undefined}>
             {draft ? (
               <Field value={draft.title} onChange={(title) => setDraft({ ...draft, title: title.replace(/\r?\n/g, ' ') })} large multiline />
             ) : (
@@ -1011,14 +1042,14 @@ function TaskDetail({
                 {summary}
               </span>
             ) : null}
-            {!IS_MACOS || draft ? (
+            {!toolbar || draft ? (
             <div {...taskActions}>
               {draft ? (
                 <>
                   <ActionButton label="Save" primary onPress={save} />
                   <ActionButton label="Discard" onPress={() => setDraft(undefined)} />
                 </>
-              ) : !IS_MACOS ? (
+              ) : !toolbar ? (
                 <ActionButton label="Edit" systemImage="pencil" onPress={() => setDraft({ title: task.title, body: task.body })} />
               ) : null}
             </div>

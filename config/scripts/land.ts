@@ -440,7 +440,13 @@ function land(clone: string, source: Source, snapshot: string, args: Args, state
  * for main and origin/main, and a two-tree update that keeps local edits or refuses.
  */
 async function syncSource(source: Source, clone: string, summary: Summary) {
-  if (!summary.pushed || summary.conflict || summary.stopped) return
+  if (summary.dry_run || summary.conflict || summary.stopped) return
+  // a concurrent landing can publish the same patch under a different commit.
+  // patch ids ignore whitespace, so only sync a no-push landing for identical trees.
+  if (!summary.pushed) {
+    if (!summary.duplicates.length || summary.duplicates.length !== summary.candidates.length) return
+    if (!git(clone, ['diff-tree', '--quiet', '--ignore-submodules=none', summary.source_snapshot, summary.fresh_origin]).ok) return
+  }
   const gitDir = realpathSync(must(source.root, ['rev-parse', '--path-format=absolute', '--git-dir']).trim())
   const onMain = () => read(source.root, ['symbolic-ref', '-q', 'HEAD']) === 'refs/heads/main'
   if (gitDir !== source.commonGitDir || !onMain()) return
@@ -495,7 +501,7 @@ async function syncSource(source: Source, clone: string, summary: Summary) {
     summary.source_sync = `updated to ${published}${notes ? ` (preserved ${notes} source note(s))` : ''}`
   } catch (error) {
     summary.source_sync = `not synchronized: ${(error as Error).message}`
-    summary.stopped = `push succeeded; primary checkout ${summary.source_sync}`
+    summary.stopped = `${summary.pushed ? 'push succeeded' : 'already upstream'}; primary checkout ${summary.source_sync}`
   }
 }
 

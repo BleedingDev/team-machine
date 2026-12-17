@@ -53,9 +53,11 @@ export const wideOnly = style({ display: { default: 'flex', compact: 'none' } })
 // the room a compact window's floating tab bar takes at the bottom, for content
 // that scrolls beneath it to end above it
 export const tabBarClearance = style({ '--tab-bar-clearance': { default: '0px', compact: '86px' } })
-// a scroll's bottom padding that also clears the floating web tab bar inside a tabBarClearance pane
+// a scroll's bottom padding that also clears the floating tab bar
 export function clearingTabBar(padding: number) {
-  return process.env.ONE_PLATFORM === 'web' ? `calc(${padding}px + var(--tab-bar-clearance, 0px))` : padding
+  return process.env.ONE_PLATFORM === 'web' || process.env.ONE_PLATFORM === 'android'
+    ? `calc(${padding}px + var(--tab-bar-clearance, 0px))`
+    : padding
 }
 
 // one line, cut with an ellipsis

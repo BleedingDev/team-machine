@@ -189,6 +189,13 @@ export type FleetConfiguration = {
   automations?: Record<string, Automation>
   models?: Record<string, ModelListing>
   local_status?: MachineLocalStatus
+  pending_device_approval?: {
+    direct: boolean
+    request_id: string
+    key_fingerprint: string
+    expires_at_ms: number
+    verification: 'system' | 'pin' | null
+  }
   policies: PolicySummary | null
   scheduled_commands: {
     id: string

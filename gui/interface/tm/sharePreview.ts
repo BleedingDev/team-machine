@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { cloudConnectionMode, subscribeCloudConnectionMode, fetchActiveCloudResourceJSON } from '~/features/tm/cloud/cloudConnectionRuntime'
 import { TeamMachineHttpError } from '~/features/tm/apiError'
 import type { ShareItem, TeamMachineConnection } from '~/features/tm/types'
@@ -6,8 +6,11 @@ import { FIXTURE_ONLY, getFixtureShareViewUrl } from '~/features/tm/storeConfig'
 import { shareItemViewUrl } from './shareUrls'
 import { fetchShareFolderItems } from './shareFolderItems'
 import { shareIsText, shareIsVideo, shareMimeType } from './shareMedia'
+import { useLatestRef } from './useStableCallback'
 
 export type SharePreview = { title: string; text: string; image: string | null; words?: number }
+// reread the warmed cache on visibility changes while muting updates offscreen.
+export const SharePreviewVisibility = createContext(true)
 const previews = new Map<string, Promise<SharePreview | null>>()
 const resolvedPreviews = new Map<string, SharePreview | null>()
 const folders = new Map<string, Promise<ShareItem[]>>()
@@ -64,10 +67,12 @@ function putCapped<V>(map: Map<string, V>, key: string, value: V, max: number) {
 
 export function useSharePreview(item: ShareItem | undefined, connection: TeamMachineConnection | null | undefined, enabled = true) {
   const mode = useSyncExternalStore(subscribeCloudConnectionMode, cloudConnectionMode, cloudConnectionMode)
+  const visible = useContext(SharePreviewVisibility)
+  const visibleRef = useLatestRef(visible)
   const key = item && connection && enabled && shareSupportsPreview(item) && !FIXTURE_ONLY && !getFixtureShareViewUrl(item.id)
     ? `${mode}:${connection.url}:${connection.token}:${connection.pin}:${item.machineId}:${item.id}:${item.createdAtMs}`
     : undefined
-  const cached = key ? resolvedPreviews.get(key) : undefined
+  const cached = useMemo(() => (key ? resolvedPreviews.get(key) : undefined), [key, visible])
   const [fetched, setFetched] = useState<{ key: string; value: SharePreview | null }>()
   useEffect(() => {
     if (!item || !connection || !key || resolvedPreviews.has(key)) return
@@ -95,20 +100,22 @@ export function useSharePreview(item: ShareItem | undefined, connection: TeamMac
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       return response.json() as Promise<SharePreview>
     }).then(
-      (value) => { if (active) setFetched({ key, value }) },
+      (value) => { if (active && visibleRef.current) setFetched({ key, value }) },
       () => {},
     )
     return () => { active = false }
-  }, [connection, item, key, mode])
+  }, [connection, item, key, mode, visibleRef])
   return cached ?? (key && fetched?.key === key ? fetched.value ?? undefined : undefined)
 }
 
 export function useShareFolderPreview(item: ShareItem | undefined, connection: TeamMachineConnection | null | undefined, enabled = true) {
   const mode = useSyncExternalStore(subscribeCloudConnectionMode, cloudConnectionMode, cloudConnectionMode)
+  const visible = useContext(SharePreviewVisibility)
+  const visibleRef = useLatestRef(visible)
   const key = item && connection && enabled
     ? `${mode}:${connection.url}:${connection.token}:${connection.pin}:${item.machineId}:${item.id}:${item.createdAtMs}`
     : undefined
-  const cached = key ? resolvedFolders.get(key) : undefined
+  const cached = useMemo(() => (key ? resolvedFolders.get(key) : undefined), [key, visible])
   const [fetched, setFetched] = useState<{ key: string; value: ShareItem[] }>()
   useEffect(() => {
     if (!item || !connection || !key || resolvedFolders.has(key)) return
@@ -121,15 +128,15 @@ export function useShareFolderPreview(item: ShareItem | undefined, connection: T
     pending.then(
       (value) => {
         putCapped(resolvedFolders, key, value, 128)
-        if (active) setFetched({ key, value })
+        if (active && visibleRef.current) setFetched({ key, value })
       },
       (error) => {
         folders.delete(key)
         if (isPermanentPreviewMissError(error)) putCapped(resolvedFolders, key, [], 128)
-        if (active) setFetched({ key, value: [] })
+        if (active && visibleRef.current) setFetched({ key, value: [] })
       },
     )
     return () => { active = false }
-  }, [connection, item, key, mode])
+  }, [connection, item, key, mode, visibleRef])
   return cached ?? (key && fetched?.key === key ? fetched.value : undefined)
 }

@@ -1,10 +1,15 @@
 import { style, useCommand, usePathname, useRouter } from 'one'
 import * as UI from 'one/ui'
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { appDiagnosticsReport, promptIssueReport } from '~/features/tm/issueReport'
 import { isLive } from '~/features/tm/sessionView'
+import { useTeamMachineConnection } from '~/features/tm/store'
 import { setAppThemeId, THEME_PRESETS, useAppThemeId } from '~/theme/tintThemes'
-import { Command, FileDiff, MessageSquare, PanelLeft, PanelRight, Search, Terminal, X } from '~/interface/icons/lucide'
-import { column, fill, row, scrollY, singleLine, textSize } from '~/interface/layout'
+import { Command, FileDiff, MessageCircle, MessageSquare, PanelLeft, PanelRight, Search, Terminal } from '~/interface/icons/lucide'
+import { row, textSize } from '~/interface/layout'
+import { openMessageHit, snippet, useMessageSearch } from '../MessageSearchResults'
+import { overviewCardMatches, searchTerms } from '../overviewSearchModel'
+import { relativeTime } from '../textUtils'
 import { useShellOverviewCards } from '../useShellOverviewCards'
 import { useWorkspaceWindow } from '../useWorkspaceWindow'
 import { chatHref } from '../workspace/chats/chatUrl'
@@ -19,105 +24,24 @@ import {
   toggleSideSplit,
   useSecondaryPane,
 } from '../workspace/splitState'
-import { filterFuzzy, type FuzzyResult } from './fuzzy'
+import { filterFuzzy, fuzzyMatch, type FuzzyResult } from './fuzzy'
+import { Palette, paletteKbd, type PaletteRow } from './Palette'
 
 type PaletteEntry = {
   id: string
-  group: 'Actions' | 'Navigate' | 'Sessions' | 'Themes'
+  group: 'Actions' | 'Navigate' | 'Themes' | 'Chats' | 'Messages'
   label: string
   detail?: string
   keywords?: string[]
   shortcut?: string
-  icon: 'command' | 'chat' | 'terminal' | 'diff' | 'split' | 'sidebar'
+  // a message hit's age
+  note?: string
+  icon: 'command' | 'chat' | 'message' | 'terminal' | 'diff' | 'split' | 'sidebar'
+  // keeps the palette open, as a retry does
+  stay?: boolean
   run: () => void
   onSplit?: () => void
 }
-
-const backdrop = style({
-  position: 'fixed',
-  inset: 0,
-  zIndex: 1200,
-  display: 'flex',
-  alignItems: 'flex-start',
-  justifyContent: 'center',
-  paddingTop: '12vh',
-  paddingInline: 16,
-  backgroundColor: 'light-dark(rgba(0, 0, 0, 0.24), rgba(0, 0, 0, 0.56))',
-  backdropFilter: 'blur(4px)',
-})
-
-const sheet = style(column, {
-  width: '100%',
-  maxWidth: 580,
-  maxHeight: '68vh',
-  borderRadius: 14,
-  overflow: 'hidden',
-  backgroundColor: 'light-dark(rgba(252, 252, 253, 0.96), rgba(32, 33, 37, 0.96))',
-  boxShadow: '0 24px 64px rgba(0, 0, 0, 0.32)',
-})
-
-const searchRow = style(row, {
-  height: 52,
-  flexShrink: 0,
-  alignItems: 'center',
-  gap: 10,
-  paddingInline: 16,
-})
-
-const searchInput = style({
-  flex: 1,
-  minWidth: 0,
-  height: 36,
-  borderWidth: 0,
-  padding: 0,
-  outline: 'none',
-  backgroundColor: 'transparent',
-  color: 'var(--color12)',
-  fontFamily: 'var(--f-family)',
-  fontSize: 15,
-})
-
-const listWrap = style(scrollY, { maxHeight: '52vh', minHeight: 0, paddingBottom: 8 })
-const groupHeading = style(textSize[2], {
-  display: 'block',
-  fontWeight: '600',
-  color: 'var(--color10)',
-  paddingInline: 16,
-  // every group opens with the same gap, the first one under the field included
-  paddingTop: 12,
-  paddingBottom: 4,
-})
-
-const itemRow = style(row, {
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: 12,
-  minHeight: 38,
-  marginInline: 8,
-  paddingInline: 8,
-  paddingBlock: 6,
-  borderRadius: 8,
-  backgroundColor: { default: 'transparent', hover: 'light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07))' },
-})
-const itemRowActive = style(itemRow, {
-  backgroundColor: { default: 'light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.12))' },
-})
-
-const itemLeft = style(row, fill, { alignItems: 'center', gap: 10, minWidth: 0 })
-const itemText = style(column, fill, { minWidth: 0, gap: 1 })
-const itemTitle = style(textSize[3], singleLine, { color: 'var(--color12)', fontWeight: '500' })
-const itemDetail = style(textSize[2], singleLine, { color: 'var(--color10)' })
-const itemRight = style(row, { alignItems: 'center', gap: 6, flexShrink: 0 })
-
-const kbd = style(textSize[2], {
-  paddingInline: 6,
-  paddingBlock: 2,
-  borderRadius: 5,
-  backgroundColor: 'light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08))',
-  color: 'var(--color10)',
-  fontFamily: 'var(--f-mono, monospace)',
-  fontSize: 11,
-})
 
 const splitActionBtn = style(row, {
   alignItems: 'center',
@@ -132,62 +56,16 @@ const splitActionBtn = style(row, {
   fontWeight: '500',
 })
 
-const emptyState = style(column, {
-  paddingBlock: 32,
-  paddingInline: 16,
-  alignItems: 'center',
-  justifyContent: 'center',
-})
+const COMMANDS_WHILE_SEARCHING = 3
+const CHATS_WHILE_SEARCHING = 8
+const CHATS_IDLE = 40
+const MESSAGE_LIMIT = 8
 
-const footer = style(row, {
-  height: 36,
-  flexShrink: 0,
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  paddingInline: 16,
-  backgroundColor: 'light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.03))',
-  color: 'var(--color10)',
-  fontSize: 11,
-})
-
-const footerHints = style(row, { alignItems: 'center', gap: 16 })
-
-const iconBtn = style(row, {
-  width: 26,
-  height: 26,
-  alignItems: 'center',
-  justifyContent: 'center',
-  borderRadius: 6,
-  borderWidth: 0,
-  backgroundColor: { default: 'transparent', hover: 'var(--color3)' },
-  color: 'var(--color10)',
-})
-
-function HighlightedText({
-  text,
-  ranges,
-}: {
-  text: string
-  ranges: readonly (readonly [number, number])[]
-}) {
-  if (!ranges.length) return <>{text}</>
-  const nodes = []
-  let cursor = 0
-  for (const [start, end] of ranges) {
-    if (start > cursor) nodes.push(<Fragment key={`t-${cursor}`}>{text.slice(cursor, start)}</Fragment>)
-    nodes.push(
-      <strong key={`m-${start}`} style={{ fontWeight: 700, color: 'var(--color12)' }}>
-        {text.slice(start, end)}
-      </strong>,
-    )
-    cursor = end
-  }
-  if (cursor < text.length) nodes.push(<Fragment key={`t-${cursor}`}>{text.slice(cursor)}</Fragment>)
-  return <>{nodes}</>
-}
+const paletteNote = style(textSize[2], { color: 'var(--color10)' })
 
 function EntryIcon({ kind }: { kind: PaletteEntry['icon'] }) {
   if (kind === 'chat') return <MessageSquare size={15} color="color10" />
+  if (kind === 'message') return <MessageCircle size={15} color="color10" />
   if (kind === 'terminal') return <Terminal size={15} color="color10" />
   if (kind === 'diff') return <FileDiff size={15} color="color10" />
   if (kind === 'split') return <PanelRight size={15} color="color10" />
@@ -243,10 +121,6 @@ function WorkspaceCommandPaletteDialog({
   close,
 }: WorkspaceCommandPaletteProps & { close: (restoreFocus?: boolean) => void }) {
   const [query, setQuery] = useState('')
-  const [activeIndex, setActiveIndex] = useState(0)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  const listId = useId()
 
   const router = useRouter()
   const pathname = usePathname()
@@ -256,32 +130,16 @@ function WorkspaceCommandPaletteDialog({
   const secondary = useSecondaryPane()
   const activeThemeId = useAppThemeId()
   const customPanes = useCustomPanes()
-
-  useEffect(() => {
-    requestAnimationFrame(() => inputRef.current?.focus())
-  }, [])
+  const { readDiagnostics } = useTeamMachineConnection()
 
   useEffect(() => {
     if (pathname !== openedPathRef.current) close(false)
   }, [close, pathname])
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
-    const onWindowKeyDown = (event: Event) => {
-      const keyEvent = event as unknown as KeyboardEvent
-      if (keyEvent.defaultPrevented || keyEvent.key !== 'Escape') return
-      keyEvent.preventDefault()
-      keyEvent.stopPropagation()
-      close()
-    }
-    window.addEventListener('keydown', onWindowKeyDown, true)
-    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
-  }, [close])
-
   const apple = appleKeyboard()
   const mod = apple ? '⌘' : 'Ctrl+'
 
-  const entries = useMemo<PaletteEntry[]>(() => {
+  const commands = useMemo<PaletteEntry[]>(() => {
     const alternateId = overview.cards.find((card) => card.sessionId !== activeSessionId)?.sessionId
     const actions: PaletteEntry[] = [
       {
@@ -371,6 +229,18 @@ function WorkspaceCommandPaletteDialog({
         icon: 'command',
         run: () => openWindow({ kind: 'settings' }),
       },
+      {
+        id: 'action:report-issue',
+        group: 'Actions',
+        label: 'Report Issue',
+        detail: 'Send what went wrong, with diagnostics, to the agents as a task',
+        keywords: ['bug', 'feedback', 'problem', 'broken', 'diagnostics'],
+        icon: 'command',
+        run: () => {
+          const state = readDiagnostics()
+          promptIssueReport(appDiagnosticsReport(state), state.connection.status)
+        },
+      },
       ...customPanes.map((pane): PaletteEntry => ({
         id: `custom-pane:${pane.id}`,
         group: 'Actions',
@@ -392,30 +262,6 @@ function WorkspaceCommandPaletteDialog({
       run: () => void navigateWorkspaceSection(section.id, router.navigate),
     }))
 
-    const sessions: PaletteEntry[] = overview.cards.slice(0, 40).map((card) => {
-      const title = card.session.title || card.session.slug || card.sessionId
-      const live = isLive(card.session)
-      const detail = [card.session.slug, card.workspaceLabel, card.agentLabel, live ? 'live' : 'closed']
-        .filter(Boolean)
-        .join(', ')
-      return {
-        id: `session:${card.sessionId}`,
-        group: 'Sessions',
-        label: title,
-        detail,
-        keywords: [
-          card.session.slug ?? '',
-          card.sessionId,
-          card.workspaceLabel,
-          card.agentLabel,
-          card.session.model ?? '',
-        ],
-        icon: 'chat',
-        run: () => void router.push(chatHref(card.sessionId), { scroll: false }),
-        onSplit: () => openInSideSplit({ kind: 'chat', sessionId: card.sessionId }),
-      }
-    })
-
     const themeEntries: PaletteEntry[] = THEME_PRESETS.map((preset) => ({
       id: `theme:${preset.id}`,
       group: 'Themes',
@@ -426,199 +272,120 @@ function WorkspaceCommandPaletteDialog({
       run: () => setAppThemeId(preset.id),
     }))
 
-    return [...actions, ...nav, ...sessions, ...themeEntries]
-  }, [activeSessionId, activeThemeId, customPanes, mod, openNewChat, openWindow, overview.cards, router, secondary, toggleSidebar])
+    return [...actions, ...nav, ...themeEntries]
+  }, [activeSessionId, activeThemeId, customPanes, mod, openNewChat, openWindow, overview.cards, readDiagnostics, router, secondary, toggleSidebar])
 
-  const results = useMemo<FuzzyResult<PaletteEntry>[]>(
-    () =>
-      filterFuzzy(entries, query, {
-        text: (entry) => entry.label,
-        keywords: (entry) => [entry.detail ?? '', ...(entry.keywords ?? [])],
-        limit: 40,
-      }),
-    [entries, query],
-  )
+  // typing puts a few commands that hold every typed word above the search results
+  const commandResults = useMemo(() => {
+    const terms = searchTerms(query)
+    const matching = commands.filter((entry) => {
+      const text = [entry.label, entry.detail, ...(entry.keywords ?? [])].join(' ').toLowerCase()
+      return terms.every((term) => text.includes(term))
+    })
+    return filterFuzzy(matching, query, {
+      text: (entry) => entry.label,
+      keywords: (entry) => [entry.detail ?? '', ...(entry.keywords ?? [])],
+      limit: terms.length ? COMMANDS_WHILE_SEARCHING : undefined,
+    })
+  }, [commands, query])
 
-  const clampedIndex = results.length ? Math.min(activeIndex, results.length - 1) : 0
-  const activeOptionId = results.length ? `${listId}-opt-${clampedIndex}` : undefined
+  // the same match the chats list used to filter by, ranked by how well the title matches
+  const chatResults = useMemo<FuzzyResult<PaletteEntry>[]>(() => {
+    const terms = searchTerms(query)
+    const cards = terms.length ? overview.cards.filter((card) => overviewCardMatches(card, terms)) : overview.cards
+    return cards
+      .map((card) => {
+        const title = card.session.title || card.session.slug || card.sessionId
+        const match = terms.length ? fuzzyMatch(query, title) : null
+        const live = isLive(card.session)
+        const entry: PaletteEntry = {
+          id: `session:${card.sessionId}`,
+          group: 'Chats',
+          label: title,
+          detail: [card.session.slug, card.workspaceLabel, card.agentLabel, live ? 'live' : 'closed'].filter(Boolean).join(', '),
+          icon: 'chat',
+          run: () => void router.push(chatHref(card.sessionId), { scroll: false }),
+          onSplit: () => openInSideSplit({ kind: 'chat', sessionId: card.sessionId }),
+        }
+        return { item: entry, score: match?.score ?? 0, ranges: match?.ranges ?? [] }
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, terms.length ? CHATS_WHILE_SEARCHING : CHATS_IDLE)
+  }, [overview.cards, query, router])
 
-  useEffect(() => {
-    if (!activeOptionId || !listRef.current) return
-    const activeEl = listRef.current.querySelector(`[id="${activeOptionId}"]`) as HTMLElement | null
-    activeEl?.scrollIntoView?.({ block: 'nearest' })
-  }, [activeOptionId])
+  const messages = useMessageSearch(query, MESSAGE_LIMIT)
+  const messageResults = useMemo<FuzzyResult<PaletteEntry>[]>(() => {
+    if (!messages) return []
+    const entries: PaletteEntry[] = messages.hits.map((hit) => ({
+      id: `message:${hit.session_id}:${hit.seq ?? hit.ts_ms}`,
+      group: 'Messages',
+      label: hit.title || hit.session_id,
+      detail: snippet(hit.text, messages.query),
+      note: relativeTime(hit.ts_ms),
+      icon: 'message',
+      run: () => openMessageHit(hit, (id) => void router.push(chatHref(id), { scroll: false })),
+      onSplit: () => openMessageHit(hit, (id) => openInSideSplit({ kind: 'chat', sessionId: id })),
+    }))
+    if (messages.state === 'error') {
+      entries.push({ id: 'message:retry', group: 'Messages', label: 'Message search failed, retry', icon: 'message', stay: true, run: messages.retry })
+    }
+    return entries.map((item) => ({ item, score: 0, ranges: [] }))
+  }, [messages, router])
+
+  const results = [...commandResults, ...chatResults, ...messageResults]
 
   const execute = (entry: PaletteEntry, split = false) => {
+    if (entry.stay) return entry.run()
     const keepsFocus = entry.id === 'action:sidebar' || entry.group === 'Themes'
     close(keepsFocus)
     if (split && entry.onSplit) entry.onSplit()
     else entry.run()
   }
 
-  const onDialogKeyDown = (event: {
-    key: string
-    altKey: boolean
-    ctrlKey?: boolean
-    shiftKey?: boolean
-    defaultPrevented?: boolean
-    preventDefault(): void
-    stopPropagation(): void
-  }) => {
-    if (event.defaultPrevented) return
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-      return
-    }
-    if (!results.length) {
-      if (event.key === 'Tab') {
-        event.preventDefault()
-        inputRef.current?.focus()
-      }
-      return
-    }
-    if (event.key === 'ArrowDown' || (event.ctrlKey && event.key === 'n') || (event.key === 'Tab' && !event.shiftKey)) {
-      event.preventDefault()
-      setActiveIndex((prev) => (prev + 1) % results.length)
-    } else if (event.key === 'ArrowUp' || (event.ctrlKey && event.key === 'p') || (event.key === 'Tab' && event.shiftKey)) {
-      event.preventDefault()
-      setActiveIndex((prev) => (prev - 1 + results.length) % results.length)
-    } else if (event.key === 'PageDown') {
-      event.preventDefault()
-      setActiveIndex((prev) => Math.min(results.length - 1, prev + 8))
-    } else if (event.key === 'PageUp') {
-      event.preventDefault()
-      setActiveIndex((prev) => Math.max(0, prev - 8))
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      setActiveIndex(0)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      setActiveIndex(results.length - 1)
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
-      const hit = results[clampedIndex]
-      if (hit) execute(hit.item, event.altKey)
-    }
-  }
-
-  const grouped: { group: PaletteEntry['group']; items: { result: FuzzyResult<PaletteEntry>; flatIndex: number }[] }[] = []
-  const byGroup = new Map<PaletteEntry['group'], { result: FuzzyResult<PaletteEntry>; flatIndex: number }[]>()
-  results.forEach((result, flatIndex) => {
-    let bucket = byGroup.get(result.item.group)
-    if (!bucket) {
-      bucket = []
-      byGroup.set(result.item.group, bucket)
-      grouped.push({ group: result.item.group, items: bucket })
-    }
-    bucket.push({ result, flatIndex })
-  })
+  const byId = new Map(results.map((result) => [result.item.id, result.item]))
+  // each command group stays together, in the order its best match ranks, above the chats and messages
+  const groups = [...new Set(results.map((result) => result.item.group))]
+  const rows: PaletteRow[] = groups.flatMap((group) => results.filter((result) => result.item.group === group)).map(({ item: entry, ranges }) => ({
+    id: entry.id,
+    title: entry.label,
+    ranges,
+    detail: entry.detail,
+    group: entry.group,
+    icon: <EntryIcon kind={entry.icon} />,
+    trailing: (active) => (
+      <>
+        {entry.onSplit && active ? (
+          <UI.Button
+            {...splitActionBtn}
+            aria-label={`Open ${entry.label} in split view`}
+            onClick={(event) => {
+              event.stopPropagation()
+              execute(entry, true)
+            }}
+          >
+            <PanelRight size={12} />
+            <span>Split</span>
+          </UI.Button>
+        ) : null}
+        {entry.shortcut ? <span {...paletteKbd}>{entry.shortcut}</span> : null}
+        {entry.note ? <span {...paletteNote}>{entry.note}</span> : null}
+      </>
+    ),
+  }))
 
   return (
-    <div
-      {...backdrop}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
-      data-testid="command-palette"
-      onKeyDown={onDialogKeyDown}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) close()
-      }}
-    >
-      <div {...sheet}>
-        <div {...searchRow}>
-          <Search size={16} color="color10" />
-          <input
-            ref={inputRef}
-            {...searchInput}
-            role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={activeOptionId}
-            placeholder="Jump to a session, run a command, or split view…"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.currentTarget.value)
-              setActiveIndex(0)
-            }}
-            onKeyDown={onDialogKeyDown}
-            autoComplete="off"
-            autoCorrect="off"
-            spellCheck={false}
-          />
-          <UI.Button {...iconBtn} aria-label="Close command palette" onClick={() => close()}>
-            <X size={15} />
-          </UI.Button>
-        </div>
-
-        <div ref={listRef} id={listId} {...listWrap} role="listbox" aria-label="Commands and sessions">
-          {grouped.length === 0 ? (
-            <div {...emptyState}>
-              <span {...itemDetail}>No matches for “{query}”</span>
-            </div>
-          ) : (
-            grouped.map(({ group, items }) => (
-              <div key={group}>
-                <div {...groupHeading}>{group}</div>
-                {items.map(({ result, flatIndex }) => {
-                  const active = flatIndex === clampedIndex
-                  const entry = result.item
-                  return (
-                    <div
-                      key={entry.id}
-                      id={`${listId}-opt-${flatIndex}`}
-                      {...(active ? itemRowActive : itemRow)}
-                      role="option"
-                      aria-selected={active}
-                      onPointerMove={() => {
-                        if (activeIndex !== flatIndex) setActiveIndex(flatIndex)
-                      }}
-                      onClick={(event) => execute(entry, event.altKey)}
-                    >
-                      <div {...itemLeft}>
-                        <EntryIcon kind={entry.icon} />
-                        <div {...itemText}>
-                          <span {...itemTitle}>
-                            <HighlightedText text={entry.label} ranges={result.ranges} />
-                          </span>
-                          {entry.detail ? <span {...itemDetail}>{entry.detail}</span> : null}
-                        </div>
-                      </div>
-                      <div {...itemRight}>
-                        {entry.onSplit && active ? (
-                          <UI.Button
-                            {...splitActionBtn}
-                            aria-label={`Open ${entry.label} in split view`}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              execute(entry, true)
-                            }}
-                          >
-                            <PanelRight size={12} />
-                            <span>Split</span>
-                          </UI.Button>
-                        ) : null}
-                        {entry.shortcut ? <span {...kbd}>{entry.shortcut}</span> : null}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            ))
-          )}
-        </div>
-
-        <div {...footer}>
-          <div {...footerHints}>
-            <span>↑↓ Navigate</span>
-            <span>↵ Open</span>
-            <span>{apple ? '⌥↵' : 'Alt+↵'} Open in Split</span>
-          </div>
-          <span>Esc Close</span>
-        </div>
-      </div>
-    </div>
+    <Palette
+      label="Command palette"
+      testId="command-palette"
+      placeholder="Search chats and messages, or run a command…"
+      leading={<Search size={16} color="color10" />}
+      query={query}
+      onQueryChange={setQuery}
+      rows={rows}
+      empty={messages?.state === 'loading' ? 'Searching…' : `No matches for “${query}”`}
+      onRun={(row, key) => execute(byId.get(row.id)!, key.altKey)}
+      hints={['↑↓ Navigate', '↵ Open', `${apple ? '⌥↵' : 'Alt+↵'} Open in Split`]}
+      close={close}
+    />
   )
 }

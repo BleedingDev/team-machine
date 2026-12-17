@@ -7,8 +7,14 @@ private let suppressedKey = "TeamMachineMoveToApplicationsSuppressed"
 // the Mac App Store, Dev and QA builds differ in bundle identifier or carry no Sparkle feed.
 @MainActor final class MoveToApplications: PeachModule {
   private var offered = false
+  private var moving = false
 
   init() {}
+
+  func needsMove() -> Bool {
+    let source = Bundle.main.bundleURL.standardizedFileURL
+    return !Self.installDirectories.contains { source.path.hasPrefix($0.standardizedFileURL.path + "/") }
+  }
 
   func offerIfNeeded() async {
     let bundle = Bundle.main
@@ -16,15 +22,19 @@ private let suppressedKey = "TeamMachineMoveToApplicationsSuppressed"
       !offered,
       bundle.bundleIdentifier == directDownloadBundleId,
       bundle.object(forInfoDictionaryKey: "SUFeedURL") != nil,
+      needsMove(),
       !UserDefaults.standard.bool(forKey: suppressedKey)
     else { return }
     offered = true
-    let source = bundle.bundleURL.standardizedFileURL
-    let installed = Self.installDirectories
-    guard !installed.contains(where: { source.path.hasPrefix($0.path + "/") }) else { return }
-    let destination = Self.applicationsDirectory.appendingPathComponent(source.lastPathComponent)
-    let replacing = FileManager.default.fileExists(atPath: destination.path)
+    await performMove(prompt: true)
+  }
 
+  func move() async {
+    guard needsMove() else { return }
+    await performMove(prompt: false)
+  }
+
+  private func confirmMove(replacing: Bool, automatic: Bool) -> Bool {
     let alert = NSAlert()
     alert.messageText = "Move to Applications folder?"
     alert.informativeText = replacing
@@ -32,22 +42,34 @@ private let suppressedKey = "TeamMachineMoveToApplicationsSuppressed"
       : "Team Machine is running from outside your Applications folder. Move it there so it can keep itself up to date."
     alert.addButton(withTitle: "Move to Applications Folder")
     alert.addButton(withTitle: "Do Not Move")
-    alert.showsSuppressionButton = true
+    alert.showsSuppressionButton = automatic
     alert.suppressionButton?.title = "Do not ask again"
     let response = alert.runModal()
     if response != .alertFirstButtonReturn {
       if alert.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: suppressedKey) }
-      return
+      return false
+    }
+    return true
+  }
+
+  private func performMove(prompt: Bool) async {
+    guard !moving else { return }
+    moving = true
+    defer { moving = false }
+    let source = Bundle.main.bundleURL.standardizedFileURL
+    let destination = Self.applicationsDirectory.appendingPathComponent(source.lastPathComponent)
+    let replacing = FileManager.default.fileExists(atPath: destination.path)
+    if prompt || replacing {
+      guard confirmMove(replacing: replacing, automatic: prompt) else { return }
     }
     do {
       try await Self.install(source: source, destination: destination)
+      try Self.relaunch(destination)
     } catch {
       let failure = NSAlert(error: error)
       failure.messageText = "Team Machine could not be moved"
       failure.runModal()
-      return
     }
-    Self.relaunch(destination)
   }
 
   private static var applicationsDirectory: URL { URL(filePath: "/Applications", directoryHint: .isDirectory) }
@@ -113,12 +135,12 @@ private let suppressedKey = "TeamMachineMoveToApplicationsSuppressed"
     }
   }
 
-  private static func relaunch(_ destination: URL) {
+  private static func relaunch(_ destination: URL) throws {
     // open after this process exits so the single running copy owns its state
     let process = Process()
     process.executableURL = URL(filePath: "/bin/sh")
     process.arguments = ["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$1\"", String(ProcessInfo.processInfo.processIdentifier), destination.path]
-    try? process.run()
+    try process.run()
     NSApp.terminate(nil)
   }
 }

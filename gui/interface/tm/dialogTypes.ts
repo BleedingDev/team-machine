@@ -22,13 +22,14 @@ export type DialogProps = {
   // false: Escape and a backdrop press shake the dialog instead of closing it
   dismissable?: boolean
   closeLabel?: string
-  // the card's width; a sheet always spans the window
+  // a small card takes its width and fits its content; a large one holds a
+  // whole screen at a fixed frame. a sheet always spans the window
+  size?: 'small' | 'large'
   width?: number
   role?: 'dialog' | 'alertdialog'
   // iOS only (Dialog.ios.tsx): present as a SwiftUI sheet whose navigation bar
   // carries the title, cancel and the primary action
   nativeSheet?: {
-    compact?: boolean
     // a menu on the title (SwiftUI toolbarTitleMenu), shown with the system chevron.
     titleMenu?: {
       options: { value: string; label: string }[]

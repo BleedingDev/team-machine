@@ -115,6 +115,7 @@ export function emptySpawnDraft(): SpawnDraft {
 // draft choices always win, the seed only fills what was not touched.
 export type SpawnDraftSeed = {
   runnerId?: string
+  provider?: string
   model?: string
   effort?: string
   harness?: string
@@ -177,7 +178,7 @@ export function resolveSpawnDraft(
     ?? providers[0]
   )?.id
   const sourceProvider = catalog.runners.runners.find((runner) => runner.id === seed?.runnerId)
-    ?.presentation.provider
+    ?.presentation.provider ?? seed?.provider
   const seedProvider = sourceProvider && providerIds.has(sourceProvider) ? sourceProvider : undefined
   const selectedLaunchTarget =
     launchTargets.find((target) => target.id === draft.launchTargetId)

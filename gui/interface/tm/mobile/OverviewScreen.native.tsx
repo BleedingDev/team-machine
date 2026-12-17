@@ -83,15 +83,17 @@ import {
   focusedChatToolbar,
   useFocusedChatController,
 } from './next/FocusedChatColumn.native'
-import { useNowTick } from '../useNowTick'
+import { ClockScope, useClockScope, useNowTick } from '../useNowTick'
 import { OverviewGrid } from '../OverviewGrid'
+import { usePipOverlayModal } from '../SharedMobileComposer'
 import { useStaffedLanes } from '../useStaffedLanes'
 import { SlotsSheet } from './next/SlotsSheet.native'
 import { FleetSheet } from './overview/FleetSheet.native'
 import { FLEET_PANELS, type FleetPanel } from './overview/fleetMenu'
 import { OverviewSidebarRowsContext } from '../OverviewAdminRow'
 import { ConnectSheet, type ConnectSheetMode } from './ConnectSheet'
-import { OnboardingView, type OnboardingStep } from './OnboardingView'
+import { OnboardingFlow, type OnboardingStage } from '~/screens/onboarding/OnboardingFlow.native'
+import { completeOnboarding, useOnboarding } from '~/features/onboarding/onboardingModel'
 import { slotRule } from '~/features/tasks/taskSlots'
 import { isFinishedTask } from '~/features/tasks/taskView'
 import { dismissMobileKeyboard } from '~/interface/tm/mobile/keyboardControl'
@@ -289,15 +291,17 @@ export const OverviewScreen = memo(function OverviewScreen(props: OverviewScreen
   const routeFocused = useIsFocused()
   const chatsTabActive = useContext(ChatsTabActive)
   const isFocused = routeFocused && chatsTabActive
+  const pipCovering = usePipOverlayModal(isFocused && !props.wide && !props.detailShown)
+  const boardFocused = isFocused && !pipCovering
   useEffect(() => {
     if (!chatsTabActive) return
     setMultipleSelectionEnabled(true)
     return () => setMultipleSelectionEnabled(false)
   }, [chatsTabActive])
   const [boardSeeded, setBoardSeeded] = useState(false)
-  const [focusActive, setFocusActive] = useState(isFocused)
+  const [focusActive, setFocusActive] = useState(boardFocused)
   useEffect(() => {
-    if (!isFocused) {
+    if (!boardFocused) {
       setFocusActive(false)
       return
     }
@@ -320,10 +324,10 @@ export const OverviewScreen = memo(function OverviewScreen(props: OverviewScreen
       cancelAnimationFrame(frame)
       cancelScrollUpdate(activate)
     }
-  }, [isFocused])
-  // drop active immediately on push so covered chats do not rebuild the overview
-  // during navigation, while deferring focus return until any immediate scroll settles.
-  const boardActive = (isFocused && focusActive) || props.detailShown || !boardSeeded
+  }, [boardFocused])
+  const boardVisible = (boardFocused && focusActive) || props.detailShown
+  const clocks = useClockScope(boardVisible)
+  const boardActive = boardVisible || !boardSeeded
   const liveActive = boardActive || !!conformanceScenario?.drive
   useLayoutEffect(() => {
     if (One.platform === 'ios' && isFocused && !props.detailShown && boardSeeded) {
@@ -334,15 +338,17 @@ export const OverviewScreen = memo(function OverviewScreen(props: OverviewScreen
     setBoardSeeded(true)
   }, [])
   return (
-    <OverviewScreenBody
-      {...props}
-      conformanceScenario={conformanceScenario}
-      isFocused={isFocused}
-      boardActive={boardActive}
-      boardSeeded={boardSeeded}
-      onBoardSeeded={markBoardSeeded}
-      liveActive={liveActive}
-    />
+    <ClockScope value={clocks}>
+      <OverviewScreenBody
+        {...props}
+        conformanceScenario={conformanceScenario}
+        isFocused={isFocused}
+        boardActive={boardActive}
+        boardSeeded={boardSeeded}
+        onBoardSeeded={markBoardSeeded}
+        liveActive={liveActive}
+      />
+    </ClockScope>
   )
 })
 
@@ -485,7 +491,6 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   const router = useRouter()
   // the chat the wide shell shows beside the list.
   const wideChat = useFocusedChat()
-  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('welcome')
 
   const needsOverviewTick =
     boardActive &&
@@ -932,7 +937,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     (status as string) === 'unconfigured' ||
     (status === 'error' && (unpairedDefault || connection.error === 'no daemon configured')) ||
     (status === 'disconnected' && !hasConfiguredConnection)
-  const showOnboarding =
+  const unpaired =
     !conformanceScenario &&
     !demoMode &&
     status !== 'fixture' &&
@@ -940,6 +945,21 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     sessions.rows.length === 0 &&
     !hasConfiguredConnection &&
     isUnconfiguredStatus
+  const settingUp = useOnboarding({
+    live: status === 'live',
+    loaded: sessionsRead === 'ready',
+    sessions: sessionRows.length,
+    workspaces: projectRows.length,
+  }) && !conformanceScenario && !demoMode
+  // connect holds through pairing until the machine reports in
+  const [onboardingStage, setOnboardingStage] = useState<OnboardingStage>()
+  const pairingSettled = status === 'error' || (status === 'live' && sessionsRead !== 'loading')
+  const nextOnboardingStage = unpaired ? 'connect'
+    : settingUp ? 'setup'
+    : onboardingStage === 'connect' && !pairingSettled ? 'connect'
+    : undefined
+  if (nextOnboardingStage !== onboardingStage) setOnboardingStage(nextOnboardingStage)
+  const showOnboarding = !!nextOnboardingStage
 
   useLayoutEffect(() => {
     onOnboardingChange(showOnboarding)
@@ -951,7 +971,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   const onboardingSeenRef = useRef(false)
   useEffect(() => {
     if (showOnboarding) onboardingSeenRef.current = true
-    if (!onboardingSeenRef.current || status !== 'live' || awayFromHomeOffered()) return
+    if (!onboardingSeenRef.current || status !== 'live' || showOnboarding || awayFromHomeOffered()) return
     const host = connection.url.trim()
     if (classifyEndpoint(host) !== 'lan' && !/^https?:\/\/[^/:]+\.local(?::|\/|$)/i.test(host)) return
     markAwayFromHomeOffered()
@@ -1145,6 +1165,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
 
   const openPendingChat = useStableCallback(async (session: SessionRow, launch: RunPendingLaunch, retry: LaunchSheetRequest, checkout?: PendingCheckout) => {
     const placeholderId = await startPendingSessionLaunch(session, launch, checkout)
+    completeOnboarding()
     launchRetries.current.set(placeholderId, retry)
     showChatSurface()
     setMobileOverviewSelectedSessionId(placeholderId)
@@ -1858,6 +1879,9 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   }, [])
   // the one place the app says it is offline: everything else keeps reading the saved data.
   const offline = !connected && !demoMode
+  const reportIssue = useStableCallback(() =>
+    openMobileIssueReporter({ sessionById, defaultChat, sessionsRead }, connectionState.readDiagnostics(), undefined),
+  )
   // the logo menu: on iPhone it sits inline at the top-left of the list on the
   // surface (no floating glass) and scrolls with content; on split layouts the
   // toolbar owns the glass slot.
@@ -1917,6 +1941,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
               </UI.Menu.Item>
             ) : null}
             <UI.Menu.Item onClick={() => openSettings()}>Settings</UI.Menu.Item>
+            <UI.Menu.Item data-testid="shell-logo-report-issue" onClick={reportIssue}>Report Issue</UI.Menu.Item>
             {typeof (globalThis as { __oneDevMenuOpen?: () => boolean }).__oneDevMenuOpen === 'function' ? (
               <UI.Menu.Item
                 onClick={() => (globalThis as { __oneDevMenuOpen?: () => boolean }).__oneDevMenuOpen?.()}
@@ -1934,7 +1959,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         </UI.Menu.Popup>
       </UI.Menu.Root>
     ),
-    [confirmClearRestart, exitDemoMode, handleRefresh, offline, openConnect, openOwnerStatus, openSaved, openSettings, otaUpdate, updateAndReload]
+    [confirmClearRestart, exitDemoMode, handleRefresh, offline, openConnect, openOwnerStatus, openSaved, openSettings, otaUpdate, reportIssue, updateAndReload]
   )
   const logoMenu = useMemo(() => buildLogoMenu(false), [buildLogoMenu])
   const inlineLogoHeader = useMemo(
@@ -2172,7 +2197,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
           <span {...demoModeLabel}>Demo Workspace</span>
           <Swift.Button
             testID="demo-banner-pair"
-            label="Connect Mac"
+            label="Connect"
             swiftStyle={DEMO_PAIR_BUTTON}
             onPress={() => openConnect('scan')}
           />
@@ -2348,12 +2373,14 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     <AgentPauseProvider cards={cards}>
       <Stack.Screen options={headerOptions} />
       <div {...overviewScreen} data-testid="mobile-overview-screen" style={{ backgroundColor: paneBg }}>
-        {showOnboarding ? (
-          <OnboardingView
-            initialStep={onboardingStep}
+        {nextOnboardingStage ? (
+          <OnboardingFlow
+            stage={nextOnboardingStage}
+            focused={isFocused}
             onScanQr={() => openConnect('scan')}
             onManualConnect={() => openConnect('manual')}
             onExploreDemo={enterDemoMode}
+            onStart={({ folder, agent }) => openLaunchSheet({ mode: 'new', checkout: true, folder, agent })}
             onReady={hideOnboardingSplash}
           />
         ) : (

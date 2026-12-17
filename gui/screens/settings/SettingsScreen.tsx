@@ -3,7 +3,8 @@ import { openMobileIssueReporter } from '~/interface/tm/mobile/mobileDiagnostics
 import { One, style, systemColor, type SFSymbolName } from 'one'
 import { useRouter } from 'one'
 import * as UI from 'one/ui'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { SettingsInDialog, useOpenSettingsPage } from './settingsPanes'
 import {
   speechConfigWithSttEngine,
 } from '~/features/tm/spawnModel'
@@ -42,6 +43,8 @@ import { resetLocalState } from '~/features/tm/zero/resetLocalState'
 import { presentOtaChangelog } from '~/interface/platform/ota-update-notification'
 import type { ReleaseNote } from '~/interface/platform/ota-whats-new'
 import { OtaWhatsNewSheet } from '~/interface/tm/mobile/OtaWhatsNewSheet'
+import { TeamMachineClient } from '~/features/tm/api'
+import { isLoopbackDaemonUrl } from '~/features/tm/localDaemonToken'
 import { useTeamMachineConnection, useTeamMachineSpeech, useTeamMachineDefaultChat, useTeamMachineSessionsRead } from '~/features/tm/store'
 import type { ConnectionStatus } from '~/features/tm/types'
 import { ConnectForm } from '~/interface/tm/mobile/ConnectForm'
@@ -74,6 +77,7 @@ import { SettingsPane, SettingsScreenChrome, isMacSettings, settingsGround } fro
 import { MachineHealthSection } from './SettingsMachine'
 import { MacChatsPreviewCard, MacShortcutsSettingsPane, MacWindowSettingsPane } from './MacSettingsPreviews'
 import { NativeChoice } from '~/ui/NativeChoice'
+import { reopenOnboarding } from '~/features/onboarding/onboardingModel'
 import { column, fill, lines, row, singleLine, textSize } from '~/interface/layout'
 import { appSkins, setAppSkinId, useAppSkinId } from '~/interface/skins/skinPref'
 import { supportPurchasable, useIsSupporter, usePerksUnlocked } from '~/features/tm/support/supportState'
@@ -82,6 +86,7 @@ import { setCubeTransitionEnabled, useCubeTransitionEnabled } from '~/interface/
 import { ThemeAppearanceControls } from '~/interface/tm/mobile/ThemeAppearanceControls'
 import { playHardwareSound } from '~/interface/skins/teAudio'
 import { APPEARANCE_OPTIONS, setAppearancePreference, useAppearancePreference } from '~/interface/platform/appearancePref'
+import { DENSITY_LABEL, DENSITY_OPTIONS, setDensity, useDensity } from '~/interface/platform/densityPref'
 
 const ios = process.env.VXRN_PLATFORM === 'ios'
 
@@ -185,13 +190,17 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
   const cloudTransport = useCloudTransportStatus()
   const connection = connectionState.connection
   const router = useRouter()
+  const openPage = useOpenSettingsPage()
+  const dialog = useContext(SettingsInDialog)
   const feedHistoryLoad = useFeedHistoryLoad()
   const defaultMainSurface = useDefaultMainSurface()
   const attentionPlacement = useAttentionPlacement()
   const sendLaterMinutes = useSendLaterMinutes()
   const appearance = useAppearancePreference()
+  const density = useDensity()
   const [editing, setEditing] = useState(false)
   const [speechError, setSpeechError] = useState('')
+  const [tunnelHostToStart, setTunnelHostToStart] = useState('')
   const [routeError, setRouteError] = useState('')
   const [refreshingConnectionInfo, setRefreshingConnectionInfo] = useState(false)
   const [connectionRefreshNotice, setConnectionRefreshNotice] = useState<{
@@ -329,6 +338,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
   // instead of quietly connecting over something else.
   const chooseTransport = useCallback(
     async (next: TransportPreference) => {
+      setTunnelHostToStart('')
       setRouteError('')
       const updated = setPreferredTransport(next)
       if (!updated) {
@@ -431,18 +441,19 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
   // runs that relearn instead of pinning a preference for credentials it does not
   // hold, which would strand the phone on a route that can never answer.
   const selectRoute = useCallback(
-    async (transport: Transport) => {
+    async (transport: Transport, startTunnel = false) => {
+      setTunnelHostToStart('')
       const gap = transportGap(profile, transport)
       if (!gap) {
         await chooseTransport(transport)
         return
       }
       if (transport === 'cloud') {
-        router.push('/settings/cloud')
+        openPage('cloud')
         return
       }
       if (gap === 'unpaired') {
-        setRouteError('Scan the QR code from tm app connect to pair this machine and get its routes.')
+        setRouteError('Scan the code in Settings → Connection → Pair a phone on your computer.')
         return
       }
       setRouteError('')
@@ -459,6 +470,10 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
       // it rather than as a second notice up in the machine section.
       setRefreshingConnectionInfo(true)
       try {
+        if (startTunnel) {
+          const { url: baseUrl, token, pin } = connection
+          await new TeamMachineClient({ baseUrl, token, pin }).startTunnel()
+        }
         await connectionState.refreshConnectionProfile()
       } catch (error) {
         setRefreshingConnectionInfo(false)
@@ -471,19 +486,21 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
         await chooseTransport(transport)
         return
       }
+      if (transport === 'tunnel') setTunnelHostToStart(connection.url)
       setRouteError(
         transport === 'tunnel'
-          ? 'That machine is not running a Cloudflare tunnel right now. Start one there with `tm daemon tunnel start`, then tap again.'
+          ? 'This machine has no active Cloudflare tunnel.'
           : 'That machine did not report a local address to use.',
       )
     },
     [
       chooseTransport,
+      connection,
       connectionState,
       profile,
       refreshProfile,
       refreshingConnectionInfo,
-      router,
+      openPage,
       status,
     ],
   )
@@ -573,6 +590,9 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
     <>
       <Section title="Machine">
         {machineStatusRow}
+        {!phone && isLoopbackDaemonUrl(connection.url) ? (
+          <PressRow label="Pair a phone" onPress={() => openPage('cloud')} />
+        ) : null}
 
         {editing ? (
           <div {...connectionEditor}>
@@ -635,7 +655,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
           footer={
             paired
               ? 'Automatic uses the first reachable route.'
-              : 'Scan a QR from tm app connect to enable all routes.'
+              : 'Scan a pairing code from your computer to enable all routes.'
           }
         >
           <PreferenceChoices
@@ -661,6 +681,9 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
               })),
             ]}
           />
+          {tunnelHostToStart && tunnelHostToStart === connection.url ? (
+            <PressRow label="Start tunnel" onPress={() => void selectRoute('tunnel', true)} />
+          ) : null}
           {routeError ? (
             <Row testID="settings-route-error">
               <span {...settingsError}>
@@ -709,7 +732,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
       <NavRow
         testID="settings-custom-dictionary"
         title="Custom words"
-        onPress={() => router.push('/settings/custom-dictionary')}
+        onPress={() => openPage('custom-dictionary')}
       />
       {speechError ? (
         <Row testID="settings-speech-error">
@@ -774,6 +797,12 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
           onPress: () => setAppearancePreference(option),
         }))} /> : null}
         {One.platform !== 'ios' ? <ThemeAppearanceControls /> : null}
+        <PreferenceChoices label="Density" options={DENSITY_OPTIONS.map((option) => ({
+          testID: `settings-density-${option}`,
+          title: DENSITY_LABEL[option],
+          selected: density === option,
+          onPress: () => setDensity(option),
+        }))} />
         {One.platform === 'ios' ? (
           <Row testID="settings-cube-transition-toggle">
             <div {...connectionDetails}>
@@ -817,7 +846,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
             testID="settings-skins-support"
             title="Skins"
             subtitle="Hardware, Retro Timeline and Y2K, for supporters"
-            onPress={() => router.push('/settings/support')}
+            onPress={() => openPage('support')}
           />
         )}
       </Section>
@@ -830,7 +859,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
       leading={paneIcon('heart.fill', '#FF2D55')}
       title={supporter ? 'Supporter' : 'Support my work'}
       subtitle={supporter ? 'Thank you for backing Team Machine' : 'Skins, app icons and priority reports'}
-      onPress={() => router.push('/settings/support')}
+      onPress={() => openPage('support')}
     />
   ) : null
 
@@ -841,19 +870,26 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
           testID="settings-passwords"
           leading={paneIcon('key.fill', '#8E8E93')}
           title="Passwords"
-          onPress={() => router.push('/settings/passwords')}
+          onPress={() => openPage('passwords')}
         />
       ) : null}
       <NavRow
         testID="settings-telegram"
         leading={paneIcon('paperplane.fill', '#2AABEE')}
         title="Telegram"
-        onPress={() => router.push('/settings/telegram')}
+        onPress={() => openPage('telegram')}
       />
-      {!ios ? <NavRow title="Welcome" onPress={() => router.push('/new?welcome=1')} /> : null}
-      <NavRow leading={paneIcon('cpu.fill', '#5856D6')} title="Models" onPress={() => router.push('/settings/models')} />
-      <NavRow leading={paneIcon('clock.fill', '#FF9F0A')} title="Automations" onPress={() => router.push('/settings/automations')} />
-      <NavRow leading={paneIcon('internaldrive.fill', '#8E8E93')} title="Storage" onPress={() => router.push('/settings/storage')} />
+      <NavRow
+        title="Welcome"
+        onPress={() => {
+          reopenOnboarding()
+          if (dialog) dialog.close(() => router.navigate('/new'))
+          else router.navigate(ios ? '/' : '/new')
+        }}
+      />
+      <NavRow leading={paneIcon('cpu.fill', '#5856D6')} title="Models" onPress={() => openPage('models')} />
+      <NavRow leading={paneIcon('clock.fill', '#FF9F0A')} title="Automations" onPress={() => openPage('automations')} />
+      <NavRow leading={paneIcon('internaldrive.fill', '#8E8E93')} title="Storage" onPress={() => openPage('storage')} />
     </>
   )
 
@@ -895,7 +931,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
           testID="settings-diagnostics"
           title="Diagnostics"
           subtitle="Bundle details"
-          onPress={() => router.push('/settings/diagnostics')}
+          onPress={() => openPage('diagnostics')}
         />
         {__DEV__ ? (
           <PressRow

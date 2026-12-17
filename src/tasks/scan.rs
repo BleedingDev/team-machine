@@ -2,13 +2,23 @@ use super::*;
 
 /// scan every `*.md` task file in `dir`. a `project` tags every task: the directory is authoritative for scope, whatever the frontmatter cached. malformed files are skipped, never fatal; `INDEX.md`/`TASKS.md` are ignored.
 pub fn scan(dir: &Path, project: Option<&str>) -> Vec<TaskRecord> {
-    let mut out = scan_files(dir);
-    for record in &mut out {
-        if project.is_some() {
-            record.project = project.map(str::to_string);
-        }
-    }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    scan_shared(dir)
+        .into_iter()
+        .map(|task| {
+            let mut record = Arc::unwrap_or_clone(task);
+            if let Some(project) = project {
+                record.project = Some(project.to_owned());
+            }
+            record
+        })
+        .collect()
+}
+
+/// same order as scan, without copying task bodies or overriding their cached project.
+pub(crate) fn scan_shared(dir: &Path) -> Vec<Arc<TaskRecord>> {
+    let mut out = scan_files_listed_shared(dir, false, None, &Cell::new(false), &|_| true)
+        .unwrap_or_default();
+    out.sort_by(|a, b| a.cmp_newest_first(b));
     out
 }
 
@@ -93,11 +103,13 @@ pub(crate) fn count_matching(dir: &Path, filter: &TaskFilter) -> usize {
 
 /// parsed once per file version: every empty listing counts every other lane, and those files rarely change.
 pub(super) fn filter_fields(path: &Path) -> Option<FilterFields> {
-    type Cache = Mutex<std::collections::HashMap<PathBuf, ((u64, u128), Option<FilterFields>)>>;
-    static CACHE: std::sync::LazyLock<Cache> = std::sync::LazyLock::new(Default::default);
-    const MAX: usize = 131_072;
+    static CACHE: std::sync::LazyLock<TaskFileCache<Option<FilterFields>>> =
+        std::sync::LazyLock::new(Default::default);
     let stamp = crate::session::file_fingerprint(path)?;
-    if let Some((seen, fields)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(path)
+    if let Some((seen, fields)) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path.as_os_str())
         && *seen == stamp
     {
         return fields.clone();
@@ -108,10 +120,10 @@ pub(super) fn filter_fields(path: &Path) -> Option<FilterFields> {
         .and_then(|(yaml, _)| serde_yaml::from_str::<FilterFields>(&yaml).ok())
         .filter(|fields| !fields.id.trim().is_empty());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= MAX {
+    if cache.len() >= PARSED_TASK_CACHE_MAX {
         cache.clear();
     }
-    cache.insert(path.to_path_buf(), (stamp, fields.clone()));
+    cache.insert(path.as_os_str().to_owned(), (stamp, fields.clone()));
     fields
 }
 
@@ -124,20 +136,21 @@ pub(crate) fn scan_complete_matching(
     project: Option<&str>,
     filter: &TaskFilter,
 ) -> Result<Vec<TaskRecord>> {
-    let mut out: Vec<_> = scan_complete_shared(dir, filter)?
+    let mut records = scan_complete_shared(dir, filter)?;
+    records.sort_by(|a, b| a.cmp_newest_first(b));
+    Ok(records
         .into_iter()
-        .map(Arc::unwrap_or_clone)
-        .collect();
-    for record in &mut out {
-        if !filter.bodies {
-            record.body = String::new();
-        }
-        if project.is_some() {
-            record.project = project.map(str::to_string);
-        }
-    }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
-    Ok(out)
+        .map(|task| {
+            let mut record = Arc::unwrap_or_clone(task);
+            if !filter.bodies {
+                record.body = String::new();
+            }
+            if let Some(project) = project {
+                record.project = Some(project.to_owned());
+            }
+            record
+        })
+        .collect())
 }
 
 /// read via the lane's sqlite read index when available, else a full file scan.
@@ -179,7 +192,7 @@ pub(crate) fn scan_dir_indexed(
                 record.project = project.map(str::to_string);
             }
         }
-        records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+        records.sort_by(TaskRecord::cmp_newest_first);
         return Ok(records);
     }
     scan_complete_matching(dir, project, filter)
@@ -291,7 +304,7 @@ pub(super) fn select_subtree_records(
             }
         }
     }
-    result.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    result.sort_by(TaskRecord::cmp_newest_first);
     (result, terminal)
 }
 
@@ -336,22 +349,20 @@ pub(super) fn scan_cloud_durable(
     key: &str,
     project: Option<&str>,
 ) -> Result<Vec<TaskRecord>> {
-    let mut records = if crate::task_store::uses_local_authority()? {
-        let mut out = Vec::new();
-        crate::task_store::scan_zero_authority(Some(key), 0, false, |task| {
-            let mut record = crate::task_store::VersionedTask::try_from(&task)?.record;
-            if let Some(project) = project {
-                record.project = Some(project.to_string());
-            }
-            out.push(record);
-            Ok(())
-        })?;
-        out
-    } else {
-        scan_complete(dir, project)?
-    };
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
-    Ok(records)
+    if !crate::task_store::uses_local_authority()? {
+        return scan_complete(dir, project);
+    }
+    let mut out = Vec::new();
+    crate::task_store::scan_zero_authority(Some(key), 0, false, |task| {
+        let mut record = crate::task_store::VersionedTask::try_from(&task)?.record;
+        if let Some(project) = project {
+            record.project = Some(project.to_string());
+        }
+        out.push(record);
+        Ok(())
+    })?;
+    out.sort_by(TaskRecord::cmp_newest_first);
+    Ok(out)
 }
 
 /// every task the durable sources behind `root` hold, writing nothing. [`scan`] reads the derived cache, which a fresh clone or wiped `.git/team-machine/tasks` lacks while `refs/team-machine/tasks/*` holds every task; this reads the lane's configured authority instead.
@@ -402,7 +413,7 @@ pub(crate) fn scan_durable_matching(
         || lane_input_hashes(&dir, &lane),
         |only| Ok((scan_durable_only(&git_dir, project, only)?, false)),
     )?;
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    records.sort_by(TaskRecord::cmp_newest_first);
     Ok(records)
 }
 
@@ -599,7 +610,7 @@ pub(super) fn scan_durable_with_scope(
             record.project = project.map(str::to_string);
         }
     }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    out.sort_by(TaskRecord::cmp_newest_first);
     Ok(out)
 }
 
@@ -1304,7 +1315,7 @@ pub(super) fn indexed_read_subtree(
         let (records, _) = read(Some(&missing))?;
         out.extend(records);
     }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    out.sort_by(TaskRecord::cmp_newest_first);
     Ok((out, terminal))
 }
 

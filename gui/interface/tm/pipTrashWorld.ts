@@ -140,7 +140,6 @@ export type PipTrashWorldController = {
     cornerRadiusPts: number,
     seed: number,
   ) => void
-  hasCardSnapshot: () => boolean
   updateCardDrag: (state: PipTrashCardDragState) => void
   cancelCardDrag: () => void
   launchThrow: (request: {
@@ -272,7 +271,6 @@ export function createPipTrashWorld({
       seed: 1,
     }),
   )
-  let hasLiveSnapshot = false
   let lastMeshKey = ''
 
   const solidMeshes: Partial<Record<'light' | 'dark', number>> = {}
@@ -939,7 +937,6 @@ export function createPipTrashWorld({
       if (prevMesh) Assets.release(prevMesh)
     }
 
-    hasLiveSnapshot = true
     world.requestRender()
   }
 
@@ -1219,7 +1216,6 @@ export function createPipTrashWorld({
     updateLayout,
     setDark,
     setCardSnapshot,
-    hasCardSnapshot: () => hasLiveSnapshot,
     updateCardDrag,
     cancelCardDrag,
     launchThrow,

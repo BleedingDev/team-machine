@@ -1,10 +1,9 @@
 import { openWindow, useCommand, usePathname, useRouter, useWindow } from 'one'
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { getStartupDefaultChatId, hideLaunchSplash, useMacStartupSettled } from '~/features/tm/macLaunchState'
+import { getStartupDefaultChatId, hideLaunchSplash } from '~/features/tm/macLaunchState'
 import { useZeroLiveRuntime } from '~/features/tm/zeroClient'
 import { readInitialRoute } from '~/macos/launchConnection'
 import { MacWorkspaceShortcutBindings } from '~/macos/MacWorkspaceCommands'
-import { MoveToApplications } from '../../macos/native/MoveToApplicationsHost/MoveToApplications.swift'
 
 export function MacShellLifecycle() {
   const router = useRouter()
@@ -25,11 +24,6 @@ export function MacShellLifecycle() {
   }, [pathname, router])
 
   const { ref } = useWindow()
-  const isMain = ref.kind === 'main'
-  const startupSettled = useMacStartupSettled()
-  useEffect(() => {
-    if (isMain && startupSettled) void MoveToApplications.offerIfNeeded().catch(() => {})
-  }, [isMain, startupSettled])
   const zero = useZeroLiveRuntime()
   useLayoutEffect(() => {
     if (ref.kind !== 'main' || !zero) return

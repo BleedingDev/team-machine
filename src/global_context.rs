@@ -159,23 +159,7 @@ pub struct AppliedState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct PreflightEntry {
-    path: String,
-    sha256: String,
-    metadata: String,
-    #[serde(default)]
-    executable: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct PreflightCache {
-    state: String,
-    source_head: String,
-    source_dirty: bool,
-    desired: Option<String>,
-    applied: Option<String>,
-    entries: Vec<PreflightEntry>,
-    #[serde(default)]
     status: Option<ContextStatus>,
 }
 
@@ -2080,55 +2064,8 @@ fn preflight_cache_path(machine: &str) -> Result<PathBuf> {
     machine_state_file("preflight", machine)
 }
 
-fn metadata_fingerprint(path: &Path) -> Result<String> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Ok("symlink".to_string()),
-        Ok(metadata) if metadata.is_file() => {
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default();
-            #[cfg(unix)]
-            let mode = metadata.permissions().mode() & 0o777;
-            #[cfg(not(unix))]
-            let mode = 0;
-            Ok(format!("file:{}:{modified}:{mode:o}", metadata.len()))
-        }
-        Ok(_) => Ok("non-file".to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("missing".to_string()),
-        Err(error) => Err(error).with_context(|| format!("inspect metadata {}", path.display())),
-    }
-}
-
 fn write_preflight_cache(status: &ContextStatus) -> Result<()> {
-    let entries = load_applied_for(&status.machine_id)?
-        .map(|applied| {
-            applied
-                .entries
-                .into_iter()
-                .map(|entry| {
-                    Ok(PreflightEntry {
-                        metadata: metadata_fingerprint(Path::new(&entry.path))?,
-                        path: entry.path,
-                        sha256: entry.sha256,
-                        executable: entry.executable,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
-    let repo = context_repo()?;
-    let source_head = git_head(&repo).unwrap_or_default();
     let cache = PreflightCache {
-        state: status.state.clone(),
-        source_head,
-        source_dirty: source_dirty(&repo).unwrap_or(true),
-        desired: status.desired.clone(),
-        applied: status.applied.clone(),
-        entries,
         status: Some(status.clone()),
     };
     write_json(&preflight_cache_path(&status.machine_id)?, &cache)
@@ -2433,10 +2370,10 @@ pub fn status(machine: Option<&str>) -> Result<ContextStatus> {
         .as_ref()
         .map(|state| state.selected_sets.clone())
         .unwrap_or_default();
-    let source_dirty =
-        repo.is_dir() && repo.join(".git").exists() && source_dirty(&repo).unwrap_or(true);
+    let checkout = repo.join(".git").exists();
+    let source_dirty = checkout && source_dirty(&repo).unwrap_or(true);
     let manifest = load_manifest().ok();
-    let source_head = repo.is_dir().then(|| git_head(&repo).ok()).flatten();
+    let source_head = checkout.then(|| git_head(&repo).ok()).flatten();
     let local_source_mismatch = id == local_machine
         && source_head.as_deref() != desired.as_ref().map(|state| state.commit.as_str());
     let local_is_writer = manifest.as_ref().is_none_or(|manifest| {

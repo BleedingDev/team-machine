@@ -14,9 +14,7 @@ const panel = style(column, {
   ...(IS_MACOS ? {} : {
     borderRadius: 12,
     backgroundColor: 'var(--tm-elevated-bg)',
-    borderWidth: 0.5,
-    borderStyle: 'solid',
-    borderColor: 'var(--tm-elevated-border)',
+    borderWidth: 0,
     boxShadow: 'var(--tm-elevated-shadow)',
     overflow: 'visible',
   }),

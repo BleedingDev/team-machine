@@ -1903,7 +1903,8 @@ fn run_cloud_fleet_list(
         .fleet
         .get("complete")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !response.truncated;
     let writer_ready = response
         .fleet
         .get("writer")
@@ -2043,7 +2044,9 @@ fn run_cloud_fleet_list(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        println!("fleet view incomplete: {reasons}");
+        if !reasons.is_empty() {
+            println!("fleet view incomplete: {reasons}");
+        }
     }
     if !writer_ready {
         println!("this machine is not publishing to the cloud fleet projection");

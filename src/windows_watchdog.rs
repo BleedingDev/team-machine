@@ -14,8 +14,6 @@ const STATE_FILE: &str = "watchdog.json";
 struct Watchdog {
     first_seen: HashMap<String, u64>,
     notices: HashMap<String, Notice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reported_waits_through_ms: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -39,26 +37,15 @@ impl Watchdog {
         crate::paths::atomic_write_private(path, &serde_json::to_vec(self)?)
     }
 
-    fn record(
-        &mut self,
-        state: &WindowState,
-        ceiling: u64,
-        policy: &MachinePolicy,
-        now: u64,
-    ) -> HashSet<String> {
+    fn record(&mut self, state: &WindowState, ceiling: u64, now: u64) -> HashSet<String> {
         self.first_seen
             .retain(|id, _| state.grants.iter().any(|grant| grant.id == *id));
-        self.notices.retain(|_, notice| {
-            !notice.sent
-                || state
-                    .grants
-                    .iter()
-                    .chain(&state.pending)
-                    .any(|entry| entry.id == notice.entry_id)
+        self.notices.retain(|key, notice| {
+            key.starts_with("expired:")
+                && (!notice.sent || state.grants.iter().any(|grant| grant.id == notice.entry_id))
         });
         let mut expired = HashSet::new();
         if ceiling == 0 {
-            self.reported_waits_through_ms = None;
             return expired;
         }
         for grant in state.grants.iter().filter(|grant| exclusive(grant)) {
@@ -78,30 +65,6 @@ impl Watchdog {
                 sent: false,
             });
         }
-        let waiters = state
-            .pending
-            .iter()
-            .filter(|entry| entry.kind == WindowKind::Quiet);
-        let oldest = waiters.clone().min_by_key(|entry| entry.since_ms);
-        // each grant lasts at most the ceiling, so a queue of n drains within n ceilings.
-        let drain = ceiling.saturating_mul(waiters.clone().count().max(1) as u64);
-        // keep the report active until every waiter it covered has left the queue.
-        self.reported_waits_through_ms = self
-            .reported_waits_through_ms
-            .filter(|through| oldest.is_some_and(|entry| entry.since_ms <= *through));
-        if self.reported_waits_through_ms.is_none()
-            && let Some(entry) = oldest.filter(|entry| now.saturating_sub(entry.since_ms) >= drain)
-        {
-            self.reported_waits_through_ms = waiters.map(|entry| entry.since_ms).max();
-            self.notices
-                .entry(format!("waiting:{}", entry.id))
-                .or_insert_with(|| Notice {
-                    entry_id: entry.id.clone(),
-                    title: "Quiet window waiting".into(),
-                    message: wait_message(entry, state, policy, now, false),
-                    sent: false,
-                });
-        }
         expired
     }
 }
@@ -110,26 +73,31 @@ fn exclusive(entry: &WindowEntry) -> bool {
     entry.kind == WindowKind::Quiet || entry.borrowed_quiet
 }
 
-pub(crate) fn contended_drain(
+pub(crate) fn contended_wait(
     state: &WindowState,
     quiet: &WindowEntry,
     policy: &MachinePolicy,
     now: u64,
+    reason: &str,
 ) -> Option<String> {
-    if policy.quiet_patience_secs == 0 || quiet.successor_of.is_some() {
+    if policy.quiet_patience_secs == 0
+        || quiet.successor_of.is_some()
+        || state.grants.iter().any(exclusive)
+    {
         return None;
     }
-    let mut blocked = state
-        .pending
-        .iter()
-        .skip_while(|entry| entry.id != quiet.id)
-        .skip(1)
-        .filter(|entry| {
-            entry.kind == WindowKind::Heavy
-                && !entry.unavailable
-                && entry.successor_of.is_none()
-                && !super::light_heavy(entry)
-        });
+    let mut queue = state.pending.iter();
+    let head = queue.find(|entry| entry.queued_quiet(policy, now))?;
+    if head.id != quiet.id {
+        return None;
+    }
+    let mut blocked = queue.filter(|entry| {
+        entry.kind == WindowKind::Heavy
+            && !entry.unavailable
+            && entry.successor_of.is_none()
+            && !super::light_heavy(entry)
+            && super::quiet_blocks_later_heavy(state, head, entry, policy, now)
+    });
     let oldest = blocked.next()?;
     let waited = now.saturating_sub(oldest.since_ms);
     if waited < policy.quiet_patience_secs.saturating_mul(1000) {
@@ -137,25 +105,10 @@ pub(crate) fn contended_drain(
     }
     let count = 1 + blocked.count();
     Some(format!(
-        "Released a quiet reservation that held {count} later heavy requests for up to {}. Retry on a quieter host. {}",
+        "Removed a pending quiet request blocking {count} later heavy requests for up to {}. Retry on a quieter host. {}",
         age(now, oldest.since_ms),
-        wait_message(quiet, state, policy, now, true),
+        wait_message(head, state, policy, now, reason),
     ))
-}
-
-pub(crate) fn record_contended(quiet: &WindowEntry, reason: &str) -> Result<()> {
-    let path = super::windows_dir()?.join(STATE_FILE);
-    let mut watchdog = Watchdog::read(&path)?;
-    watchdog.notices.insert(
-        format!("contended:{}", quiet.id),
-        Notice {
-            entry_id: quiet.id.clone(),
-            title: "Quiet window waiting".into(),
-            message: reason.into(),
-            sent: false,
-        },
-    );
-    watchdog.write(&path)
 }
 
 fn wait_message(
@@ -163,23 +116,10 @@ fn wait_message(
     state: &WindowState,
     policy: &MachinePolicy,
     now: u64,
-    contended: bool,
+    reason: &str,
 ) -> String {
-    let reason = entry
-        .waiting_for
-        .as_deref()
-        .unwrap_or("waiting for admission");
-    let quiet = state
-        .grants
-        .iter()
-        .filter(|grant| grant.kind == WindowKind::Quiet);
-    let draining = super::counted_heavy(&state.grants).filter(|grant| {
-        (contended || reason.starts_with("draining "))
-            && super::drains_before_quiet(grant, policy)
-            && entry.successor_of.as_deref() != Some(&grant.id)
-    });
-    let blockers = quiet
-        .chain(draining)
+    let blockers = super::counted_heavy(&state.grants)
+        .filter(|grant| super::drains_before_quiet(grant, policy))
         .take(3)
         .map(|grant| {
             let held = grant
@@ -231,7 +171,7 @@ fn end_work(grant: &WindowEntry) -> bool {
     running
 }
 
-pub(crate) fn maintain(machine: &crate::machine::Machine) -> Result<Vec<(String, Notice)>> {
+pub(crate) fn maintain() -> Result<Vec<(String, Notice)>> {
     let dir = super::windows_dir()?;
     let path = dir.join(STATE_FILE);
     let snapshot = super::read_state(&dir.join("state.json"))?;
@@ -248,13 +188,11 @@ pub(crate) fn maintain(machine: &crate::machine::Machine) -> Result<Vec<(String,
         return Ok(Vec::new());
     }
     let engine = crate::config_engine::runtime_global_engine()?;
-    let policy = engine.machine_policy(machine.id(), machine.label());
     Ok(super::try_gate(Duration::from_millis(200), |state| {
         maintain_gated(
             &path,
             state,
             engine.windows.quiet_max_ms,
-            &policy,
             crate::events::now_ms(),
         )
     })?
@@ -266,12 +204,11 @@ fn maintain_gated(
     path: &Path,
     state: &mut WindowState,
     ceiling: u64,
-    policy: &MachinePolicy,
     now: u64,
 ) -> Result<Vec<(String, Notice)>> {
     let mut watchdog = Watchdog::read(path)?;
     let previous = watchdog.clone();
-    let expired = watchdog.record(state, ceiling, policy, now);
+    let expired = watchdog.record(state, ceiling, now);
     if watchdog != previous {
         if watchdog == Watchdog::default() {
             std::fs::remove_file(path)?;
@@ -334,15 +271,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn revokes_exclusive_work_and_keeps_one_notice_per_incident() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        let policy = crate::config_engine::machine_policy(
+    fn contention_only_releases_the_quiet_request_holding_the_heavy_queue() {
+        let mut policy = crate::config_engine::machine_policy(
             &Default::default(),
             &Default::default(),
             "machine",
             "machine",
         );
+        policy.quiet_patience_secs = 60;
+        let first = entry("first", WindowKind::Quiet);
+        let second = entry("second", WindowKind::Quiet);
+        let heavy = entry("heavy", WindowKind::Heavy);
+        let now = heavy.since_ms + 60_000;
+        let mut state = WindowState {
+            pending: vec![first.clone(), second.clone(), heavy],
+            ..Default::default()
+        };
+
+        assert!(contended_wait(&state, &second, &policy, now, "sampling").is_none());
+        assert!(contended_wait(&state, &first, &policy, now, "sampling").is_some());
+        state.grants.push(state.pending.remove(0));
+        assert!(contended_wait(&state, &second, &policy, now, "sampling").is_none());
+        state.grants.clear();
+        assert!(contended_wait(&state, &second, &policy, now, "sampling").is_some());
+    }
+
+    #[test]
+    fn revokes_exclusive_work_and_only_reports_expired_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
         let mut workload = Command::new("sleep")
             .arg("60")
             .process_group(0)
@@ -368,21 +325,20 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            maintain_gated(&path, &mut state, 300_000, &policy, 300_999)
+            maintain_gated(&path, &mut state, 300_000, 300_999)
                 .unwrap()
                 .is_empty()
         );
-        let notices = maintain_gated(&path, &mut state, 300_000, &policy, 301_000).unwrap();
-        assert_eq!(notices.len(), 3);
+        let notices = maintain_gated(&path, &mut state, 300_000, 301_000).unwrap();
+        assert_eq!(notices.len(), 2);
+        assert!(notices.iter().all(|(key, _)| key.starts_with("expired:")));
         assert_eq!(workload.wait().unwrap().signal(), Some(libc::SIGKILL));
         let mut watchdog = Watchdog::read(&path).unwrap();
-        let wait = watchdog.notices.get_mut("waiting:profiling").unwrap();
-        assert!(wait.message.contains("pty retention"));
-        wait.sent = true;
+        watchdog.notices.get_mut("expired:held").unwrap().sent = true;
         watchdog.write(&path).unwrap();
 
-        let pending = maintain_gated(&path, &mut state, 300_000, &policy, 320_000).unwrap();
-        assert_eq!(pending.len(), 2);
+        let pending = maintain_gated(&path, &mut state, 300_000, 320_000).unwrap();
+        assert_eq!(pending.len(), 1);
         assert_eq!(state.grants.len(), 1);
         assert_eq!(state.grants[0].id, "maintenance");
     }

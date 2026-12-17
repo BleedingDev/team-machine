@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::config_engine::SourceStamps;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -298,14 +299,14 @@ pub(crate) fn diff(before: &Value, after: &Value) -> Option<Value> {
 }
 
 pub(crate) fn global() -> Result<Arc<Document>> {
-    load_tree(&crate::paths::config_dir()?, FRESH)
+    load_tree(&crate::paths::config_dir()?, None)
 }
 
-pub(crate) fn load_tree(root: &Path, max_age: Duration) -> Result<Arc<Document>> {
+pub(crate) fn load_tree(root: &Path, sources: Option<&mut SourceStamps>) -> Result<Arc<Document>> {
     load(
         &[crate::scripts::defaults_dir()?, root.to_path_buf()],
         Kind::Fleet { local: true },
-        max_age,
+        sources,
     )
 }
 
@@ -313,15 +314,15 @@ pub(crate) fn fleet_base() -> Result<Arc<Document>> {
     load(
         &[crate::scripts::defaults_dir()?, crate::paths::config_dir()?],
         Kind::Fleet { local: false },
-        FRESH,
+        None,
     )
 }
 
 /// A project's own tree (`<project>/.team-machine`), compiled alone: a
 /// repository adds agents, commands, events and tool-call guards, never fleet
 /// rules, models or schedules.
-pub(crate) fn project(root: &Path, max_age: Duration) -> Result<Arc<Document>> {
-    load(&[root.to_path_buf()], Kind::Project, max_age)
+pub(crate) fn project(root: &Path, sources: Option<&mut SourceStamps>) -> Result<Arc<Document>> {
+    load(&[root.to_path_buf()], Kind::Project, sources)
 }
 
 pub(crate) fn project_root_for(cwd: &Path) -> Option<PathBuf> {
@@ -342,7 +343,7 @@ pub(crate) fn policy_layers(cwd: &Path) -> Result<tm_policy::Layers> {
     let mut documents = vec![fleet];
     let mut broken = None;
     if let Some(root) = project_root_for(cwd) {
-        match project(&root, FRESH) {
+        match project(&root, None) {
             Ok(document) => documents.push(document),
             Err(error) => {
                 tracing::warn!("tree: {}: {error:#}; its guards are off", root.display());
@@ -425,15 +426,11 @@ fn last_good(roots: &[PathBuf]) -> Option<Arc<Document>> {
         .cloned()
 }
 
-/// every file and folder of the tree at `root`: what a load that failed
-/// watches, so repairing any of them retries it
-pub(crate) fn inputs(root: &Path) -> Vec<PathBuf> {
-    crate::scripts::package_dir()
-        .map(|package| Inputs::collect(&[root.to_path_buf()], &package).watched())
-        .unwrap_or_default()
-}
-
-fn load(roots: &[PathBuf], kind: Kind, max_age: Duration) -> Result<Arc<Document>> {
+fn load(
+    roots: &[PathBuf],
+    kind: Kind,
+    sources: Option<&mut SourceStamps>,
+) -> Result<Arc<Document>> {
     #[cfg(test)]
     if matches!(kind, Kind::Fleet { .. }) {
         let package = crate::scripts::package_dir()?;
@@ -449,7 +446,8 @@ fn load(roots: &[PathBuf], kind: Kind, max_age: Duration) -> Result<Arc<Document
         .clone();
     let mut cached = entry.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, document, checked)) = cached.as_ref()
-        && checked.elapsed() < max_age
+        && sources.is_none()
+        && checked.elapsed() < FRESH
     {
         return Ok(document.clone());
     }
@@ -459,7 +457,7 @@ fn load(roots: &[PathBuf], kind: Kind, max_age: Duration) -> Result<Arc<Document
         Kind::Fleet { local: true } => Some(local_settings_path()?),
         _ => None,
     };
-    let inputs = Inputs::collect(roots, &package);
+    let inputs = Inputs::collect(roots, &package, sources);
     // a machine overlay is chosen by label, so a relabel recompiles
     let identity = format!("{}\0{}", machine.id(), machine.label());
     let stamp = inputs.fingerprint(settings.as_deref(), &package, &identity, kind);
@@ -517,13 +515,18 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn collect(roots: &[PathBuf], package: &Path) -> Self {
+    fn collect(roots: &[PathBuf], package: &Path, mut sources: Option<&mut SourceStamps>) -> Self {
         let mut files = Vec::new();
         let mut dirs = Vec::new();
         for (index, root) in roots.iter().enumerate() {
             let shipped = root.starts_with(package);
             let mut pending = vec![root.clone()];
             while let Some(directory) = pending.pop() {
+                // a deploy can replace inputs while bun compiles. keep the observations
+                // that selected the staged tree even when compilation fails.
+                if let Some(watch) = sources.as_deref_mut() {
+                    watch.record_dir(&directory);
+                }
                 dirs.push(directory.clone());
                 let Ok(entries) = fs::read_dir(&directory) else {
                     continue;
@@ -543,6 +546,9 @@ impl Inputs {
                             if !shipped
                                 && TREE_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) =>
                         {
+                            if let Some(watch) = sources.as_deref_mut() {
+                                watch.record_file(&path, &metadata);
+                            }
                             files.push((index, path, metadata))
                         }
                         _ => {}
@@ -710,7 +716,7 @@ fn compile(
     )
     .with_context(|| {
         format!(
-            "could not start Bun ({}) to load the Team Machine tree. Install Bun from https://bun.com/docs/installation",
+            "could not start {} to load the Team Machine tree",
             bun.display()
         )
     })?;

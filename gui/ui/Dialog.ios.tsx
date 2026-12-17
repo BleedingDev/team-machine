@@ -19,14 +19,13 @@ export function Dialog(props: DialogProps) {
   const { nativeSheet, primary } = props
   if (!nativeSheet || !primary) return <SheetDialog {...props} />
   const { open, onOpenChange, children, closeLabel, title } = props
-  const { titleMenu, compact } = nativeSheet
+  const { titleMenu } = nativeSheet
   const confirm = { label: primary.label, disabled: !!primary.disabled, onPress: primary.onPress }
   return (
     <NativeFormSheet
       open={open}
       onOpenChange={onOpenChange}
       title={title}
-      size={compact ? 'compact' : undefined}
       closeLabel={closeLabel}
       confirm={confirm}
       principal={

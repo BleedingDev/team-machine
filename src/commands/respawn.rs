@@ -22,6 +22,7 @@ pub struct RespawnRequest {
     pub account_authority: Option<String>,
     pub confirm_model_change: bool,
     pub session: String,
+    pub retry_request: Option<String>,
     pub resume: bool,
     /// An optional handoff file the fresh replacement reads after its brief.
     pub handoff: Option<String>,
@@ -70,10 +71,16 @@ pub enum ResumeMode {
 pub(crate) fn check_resume(record: &SessionRecord, account: Option<&str>) -> Result<ResumeCheck> {
     let original = launch_account_name(record);
     let cfg = crate::config::Config::load_for_cwd(session::config_resolution_cwd(record))?;
+    let provider_key = record
+        .launch_account
+        .as_ref()
+        .map(|metadata| metadata.provider.as_str())
+        .unwrap_or_else(|| record.harness.as_str());
+    let confirm_after = cfg.resume.confirm_after_secs_for(Some(provider_key));
     let mut reason = (!session::is_record_live(record))
         .then_some(record.exited_at_ms.unwrap_or(record.last_state_change_ms))
         .filter(|closed| {
-            cfg.resume.confirm_after_secs.is_some_and(|seconds| {
+            confirm_after.is_some_and(|seconds| {
                 session::now_ms().saturating_sub(*closed) >= seconds.saturating_mul(1000)
             })
         })
@@ -409,7 +416,27 @@ fn respawn_resolved(request: &RespawnRequest, record: SessionRecord) -> Result<R
         })
         .transpose()?;
 
-    // the daemon performs respawn so a session can replace itself.
+    let request_id = match &request.retry_request {
+        Some(id) => {
+            let (_, path) = operation_key(&record.id, id)?;
+            let operation = read_respawn_operation(&path).context(
+                "retry the move on its source machine with the original session and request ids",
+            )?;
+            anyhow::ensure!(
+                operation.predecessor == record.id
+                    && operation.request_id == *id
+                    && operation.predecessor_started_at_ms == Some(record.started_at_ms)
+                    && operation.target_machine.is_some()
+                    && operation.launch_phase == Some(RespawnLaunchPhase::MayLaunch)
+                    && operation.result.is_none()
+                    && operation.abandoned.is_none(),
+                "no unconfirmed move for this session and request"
+            );
+            id.clone()
+        }
+        None => session::mint_launch_token(),
+    };
+    // the daemon checks the original request fingerprint before dispatch.
     let result = respawn_record(
         &record,
         RespawnDaemonRequest {
@@ -420,7 +447,7 @@ fn respawn_resolved(request: &RespawnRequest, record: SessionRecord) -> Result<R
             confirm_model_change: request.confirm_model_change,
             confirm_resume: request.launch.account.is_some()
                 && request.launch.account != launch_account_name(&record),
-            request_id: Some(crate::session::mint_launch_token()),
+            request_id: Some(request_id),
             resume: request.resume,
             keep_original: true,
             idle: request.idle,
@@ -1933,9 +1960,8 @@ pub(crate) fn settle_request_with_remote(
     if request_id.is_empty() || request_id.len() > 200 || request_id.bytes().any(|b| b < 0x20) {
         bail!("invalid respawn request id");
     }
-    let identity = crate::federation::sha256_hex(&serde_json::to_vec(&(&record.id, &request_id))?);
-    let dir = crate::paths::state_dir()?.join("respawn-operations");
-    let path = dir.join(format!("{identity}.json"));
+    let (identity, path) = operation_key(&record.id, &request_id)?;
+    let dir = path.parent().context("respawn receipt has no directory")?;
     let predecessor = crate::federation::sha256_hex(record.id.as_bytes());
     let running = || anyhow::anyhow!("respawn executor still holds this request; nothing settled");
     let _predecessor = crate::session_id::FileLock::try_acquire(
@@ -1944,8 +1970,7 @@ pub(crate) fn settle_request_with_remote(
     .ok_or_else(running)?;
     let _request = crate::session_id::FileLock::try_acquire(&path.with_extension("lock"))?
         .ok_or_else(running)?;
-    let mut operation: RespawnOperation =
-        serde_json::from_slice(&std::fs::read(&path).context("read exact respawn receipt")?)?;
+    let mut operation = read_respawn_operation(&path)?;
     if operation.predecessor != record.id
         || operation.request_id != request_id
         || operation.abandoned.is_some()
@@ -2263,7 +2288,17 @@ fn respawn_operation_outcome(
         }
         _ => Outcome::Pending {
             child_token,
-            resolve: "respawn outcome unknown; a successor may exist, do not retry".to_string(),
+            resolve: if operation.target_machine.is_some()
+                && operation.result.is_none()
+                && operation.launch_phase == Some(RespawnLaunchPhase::MayLaunch)
+            {
+                format!(
+                    "on the source machine, repeat the original command with --retry-request {}",
+                    operation.request_id
+                )
+            } else {
+                "respawn outcome unknown; a successor may exist, do not retry".to_string()
+            },
         },
     }
 }
@@ -2363,11 +2398,8 @@ fn abandon_request_with_process_census(
     if reason.is_empty() {
         bail!("abandoning a respawn request needs a reason");
     }
-    let identity = crate::federation::sha256_hex(&serde_json::to_vec(&(&record.id, &request_id))?);
+    let (identity, path) = operation_key(&record.id, &request_id)?;
     let launch_token = format!("respawn-{identity}");
-    let path = crate::paths::state_dir()?
-        .join("respawn-operations")
-        .join(format!("{identity}.json"));
     let operations_dir = path.parent().context("respawn receipt has no directory")?;
     // the same locks, in the same order, as every executor: once both are held
     // no executor of this request or predecessor is running, since a flock
@@ -2997,11 +3029,8 @@ pub(crate) fn respawn_with_placement(
         None => session::mint_launch_token(),
     };
     request.request_id = Some(request_id.clone());
-    let identity = crate::federation::sha256_hex(&serde_json::to_vec(&(&record.id, &request_id))?);
+    let (identity, path) = operation_key(&record.id, &request_id)?;
     let launch_token = format!("respawn-{identity}");
-    let path = crate::paths::state_dir()?
-        .join("respawn-operations")
-        .join(format!("{identity}.json"));
     // one lock per predecessor, always taken before the request lock: two
     // different request ids (a manual respawn and quota healing) for the same
     // predecessor serialize here instead of forking two successors.
@@ -4014,6 +4043,14 @@ fn recorded_replacement(
 
 /// read and parse every receipt, concurrently, returning results in `paths` order.
 type ReceiptRead = Result<RespawnOperation>;
+
+fn operation_key(predecessor: &str, request_id: &str) -> Result<(String, PathBuf)> {
+    let identity = crate::federation::sha256_hex(&serde_json::to_vec(&(predecessor, request_id))?);
+    let path = crate::paths::state_dir()?
+        .join("respawn-operations")
+        .join(format!("{identity}.json"));
+    Ok((identity, path))
+}
 
 fn read_respawn_operation(path: &Path) -> ReceiptRead {
     let bytes =
@@ -7003,10 +7040,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(narrowed.permissions.as_deref(), Some("global:worker"));
-        let named = resolve_with(&reselect("profile:worker", None), &actor).unwrap();
-        let receipt: crate::config_engine::LaunchReceipt =
-            serde_json::from_str(&named.env["TM_LAUNCH_RECEIPT"]).unwrap();
-        assert_eq!(receipt.permission_set.as_deref(), Some("global:test"));
+        let mut grouped = reselect("profile:worker", None);
+        grouped.who.clear();
+        grouped.agent = Some("global:worker".into());
+        grouped.group = Some("same".into());
+        let chosen = resolve_with(&grouped, &actor).unwrap();
+        assert_eq!(chosen.runner.as_deref(), Some("codex"));
+        assert_eq!(chosen.agent, grouped.agent);
+        for launch in [
+            chosen,
+            resolve_with(&reselect("profile:worker", None), &actor).unwrap(),
+        ] {
+            let receipt: crate::config_engine::LaunchReceipt =
+                serde_json::from_str(&launch.env["TM_LAUNCH_RECEIPT"]).unwrap();
+            assert_eq!(receipt.permission_set.as_deref(), Some("global:test"));
+        }
 
         write(
             "accounts/state.json",

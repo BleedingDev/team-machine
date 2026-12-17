@@ -232,6 +232,18 @@ async fn run_participant_session(
     reconnect_backoff: &mut Backoff,
     load_samples: &watch::Receiver<Option<crate::machine::MachineLoad>>,
 ) -> Result<SessionOutcome> {
+    let retained = Arc::clone(&state.retained_peer_shares);
+    let share_digests = tokio::task::spawn_blocking(move || {
+        // a retained list with a running grace period may disappear during the handshake.
+        let expires = disconnected_share_retention_ms().is_some();
+        retained
+            .blocking_read()
+            .iter()
+            .filter(|(_, entry)| !expires || entry.disconnected_at_ms.is_none())
+            .map(|(owner, entry)| (owner.clone(), share_digest(entry.shares.values())))
+            .collect::<ShareDigests>()
+    })
+    .await?;
     // prefer a cached LAN route with a short dial budget; the tailnet URL is the final fallback.
     let mut candidates: Vec<(String, Duration)> = network
         .coordinator_lan_routes()
@@ -297,6 +309,7 @@ async fn run_participant_session(
         signature,
         event_seq_mode: FedEventSeqMode::RawEventLine,
         resume_from: resume,
+        share_digests,
     };
     tx.send(TungMessage::Text(serde_json::to_string(&hello)?.into()))
         .await

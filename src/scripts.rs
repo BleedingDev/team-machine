@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -293,8 +293,9 @@ struct HarnessCacheKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
     len: u64,
-    modified_nanos: u128,
-    ino: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
 }
 
 struct CachedHarnessValue {
@@ -320,25 +321,21 @@ pub(crate) fn harness_invocations_count() -> u64 {
 }
 
 fn stat_file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
-    let modified_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    fs::metadata(path).ok().map(file_stamp)
+}
+
+fn file_stamp(meta: fs::Metadata) -> FileStamp {
     #[cfg(unix)]
-    let ino = {
+    let identity = {
         use std::os::unix::fs::MetadataExt;
-        meta.ino()
+        (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
     };
-    #[cfg(not(unix))]
-    let ino = 0;
-    Some(FileStamp {
+    FileStamp {
         len: meta.len(),
-        modified_nanos,
-        ino,
-    })
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        identity,
+    }
 }
 
 fn snapshot_cache_files(
@@ -1021,15 +1018,8 @@ fn default_tree_digest() -> &'static str {
 /// tests before `TM_HOME` is created), so defaults never land at a predictable
 /// path in shared `/tmp`.
 fn private_fallback_cache_dir() -> Result<&'static Path> {
-    static FALLBACK: OnceLock<tempfile::TempDir> = OnceLock::new();
-    if let Some(dir) = FALLBACK.get() {
-        return Ok(dir.path());
-    }
-    let dir = tempfile::Builder::new()
-        .prefix("tm-default-tree-")
-        .tempdir()
-        .context("create private default scripts cache dir")?;
-    Ok(FALLBACK.get_or_init(|| dir).path())
+    static FALLBACK: OnceLock<PathBuf> = OnceLock::new();
+    crate::paths::process_temp_dir(&FALLBACK, "tm-default-tree-")
 }
 
 fn default_tree_cache_root() -> Result<PathBuf> {
@@ -1084,7 +1074,22 @@ fn cached_defaults_verified(target: &Path) -> bool {
             return false;
         }
     }
-    fs::read_to_string(&ready).is_ok_and(|stamp| stamp.trim() == default_tree_digest())
+    // cache the digest read, never the existence or ownership of the scripts tree.
+    static VERIFIED: Mutex<Option<(PathBuf, FileStamp, Instant)>> = Mutex::new(None);
+    let stamp = file_stamp(ready_meta);
+    if let Ok(guard) = VERIFIED.lock()
+        && let Some((path, cached, at)) = guard.as_ref()
+        && *path == ready
+        && *cached == stamp
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return true;
+    }
+    let valid = fs::read_to_string(&ready).is_ok_and(|text| text.trim() == default_tree_digest());
+    if valid && let Ok(mut guard) = VERIFIED.lock() {
+        *guard = Some((ready, stamp, Instant::now()));
+    }
+    valid
 }
 
 fn restrict_dir_mode(path: &Path) -> Result<()> {

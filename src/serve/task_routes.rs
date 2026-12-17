@@ -537,8 +537,6 @@ async fn mirror_tasks_to_sync(
         .ok()
         .and_then(Result::ok)
         .map(Arc::new);
-    let mut keep: Vec<String> = Vec::new();
-    let mut cloud_keep: Vec<String> = Vec::new();
     let mut scan_complete = true;
     let revoked: std::collections::HashSet<String> =
         tokio::task::spawn_blocking(crate::cloud_fleet::revoked_machine_ids)
@@ -546,8 +544,6 @@ async fn mirror_tasks_to_sync(
             .unwrap_or_default()
             .into_iter()
             .collect();
-    // project only the newest copy per id across lanes; cloud authority stays with the owning lane
-    let mut owns_cloud_row: HashSet<String> = HashSet::new();
     let mut scans = Vec::new();
     for (dir, project, in_inventory) in inventory
         .into_iter()
@@ -588,42 +584,34 @@ async fn mirror_tasks_to_sync(
         .map_or(0, |config| config.tasks.mirror_closed_days);
     let closed_cutoff_ms = (closed_days > 0)
         .then(|| crate::events::now_ms().saturating_sub(closed_days.saturating_mul(86_400_000)));
-    let mut newest: std::collections::HashMap<&str, &Arc<crate::tasks::TaskRecord>> =
-        std::collections::HashMap::new();
+    // project only the newest copy per id across lanes; cloud authority stays with the owning lane
+    let capacity = scans.iter().map(|(_, records)| records.len()).sum();
+    let mut newest = MirroredTasks::with_capacity(capacity);
     for (_, records) in &scans {
         for record in records.iter() {
-            if record.is_cloud_authority() {
-                owns_cloud_row.insert(record.id.clone());
-            }
-            match newest.entry(record.id.as_str()) {
-                std::collections::hash_map::Entry::Occupied(mut held) => {
-                    if record.updated_at > held.get().updated_at {
-                        held.insert(record);
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(record);
-                }
+            let (latest, owned) = newest.entry(record.id.as_str()).or_insert((record, false));
+            *owned |= record.is_cloud_authority();
+            if record.updated_at > latest.updated_at {
+                *latest = record;
             }
         }
     }
     let mut ancestors = HashSet::new();
     for record in newest
         .values()
-        .copied()
+        .map(|&(record, _)| record)
         .filter(|record| !record.status.is_terminal())
     {
         let mut parent = record.parent_id.as_deref();
         while let Some(id) = parent.filter(|id| ancestors.insert(*id)) {
             parent = newest
                 .get(id)
-                .copied()
-                .and_then(|record| record.parent_id.as_deref());
+                .and_then(|&(record, _)| record.parent_id.as_deref());
         }
     }
     let hot = launch_tasks(&newest);
     let mut counts = crate::sync::writer::TaskCounts::default();
-    for record in newest.values() {
+    for &(record, _) in newest.values() {
         match record.status {
             crate::tasks::TaskStatus::Open => counts.open += 1,
             crate::tasks::TaskStatus::InProgress => counts.in_progress += 1,
@@ -640,17 +628,18 @@ async fn mirror_tasks_to_sync(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(counts);
     // keep closed ancestors while open children need their titles
     if let Some(cutoff) = closed_cutoff_ms {
-        newest.retain(|id, record| {
+        newest.retain(|id, (record, _)| {
             !record.status.is_terminal() || record.updated_at >= cutoff || ancestors.contains(id)
         });
     }
     let task_cloud_authority = state.sync_writer.task_cloud_authority();
+    let mut keep = Vec::with_capacity(newest.len());
+    let mut cloud_keep = Vec::with_capacity(newest.len());
     let mut pending = Vec::new();
     {
         let projected = state.task_projection_fingerprints.lock().await;
-        for record in newest.values() {
+        for &(record, owned) in newest.values() {
             keep.push(record.id.clone());
-            let owned = owns_cloud_row.contains(&record.id);
             if owned {
                 cloud_keep.push(record.id.clone());
             }
@@ -667,7 +656,7 @@ async fn mirror_tasks_to_sync(
             }) {
                 continue;
             }
-            pending.push((*record, authoritative, flags));
+            pending.push((record, authoritative, flags));
         }
     }
     for (record, authoritative, flags) in pending {
@@ -725,12 +714,11 @@ async fn mirror_tasks_to_sync(
         }
     }
     if scan_complete {
-        let retained: HashSet<_> = keep.iter().collect();
         state
             .task_projection_fingerprints
             .lock()
             .await
-            .retain(|id, _| retained.contains(id));
+            .retain(|id, _| newest.contains_key(id.as_str()));
         state
             .sync_writer
             .write_tasks_prune(&keep, &cloud_keep)
@@ -1238,23 +1226,25 @@ fn owner_waiting(record: &crate::tasks::TaskRecord) -> bool {
     })
 }
 
+type MirroredTasks<'a> = HashMap<&'a str, (&'a Arc<crate::tasks::TaskRecord>, bool)>;
+
 /// active tasks shown before any list is opened (in-motion work, two-level slot children, and ancestors)
-fn launch_tasks<'a>(
-    newest: &HashMap<&'a str, &'a Arc<crate::tasks::TaskRecord>>,
-) -> HashSet<&'a str> {
+fn launch_tasks<'a>(newest: &MirroredTasks<'a>) -> HashSet<&'a str> {
     let parent_of = |id: &str| {
         newest
             .get(id)
-            .and_then(|record| record.parent_id.as_deref())
+            .and_then(|&(record, _)| record.parent_id.as_deref())
     };
     let lanes: HashSet<&str> = newest
         .values()
+        .map(|&(record, _)| record)
         .filter(|record| !record.status.is_terminal() && record.slot_rule().is_some())
         .map(|record| record.id.as_str())
         .collect();
     let mut hot = HashSet::new();
     for record in newest
         .values()
+        .map(|&(record, _)| record)
         .filter(|record| !record.status.is_terminal())
     {
         let parent = record.parent_id.as_deref();
@@ -1499,9 +1489,7 @@ pub(super) async fn tasks_list_handler(
                     .is_none_or(|label| task.labels.iter().any(|l| l == label))
                 && !(query.open && task.status.is_terminal())
         });
-        all.sort_by(|a: &crate::tasks::TaskRecord, b| {
-            b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id))
-        });
+        all.sort_by(crate::tasks::TaskRecord::cmp_newest_first);
         all
     })
     .await

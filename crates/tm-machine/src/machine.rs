@@ -384,6 +384,12 @@ pub struct WindowSummary {
     /// a quiet window is waiting to start.
     #[serde(default)]
     pub quiet_waiting: bool,
+    /// arrival time of the oldest pending window on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_waiting_since_ms: Option<u64>,
+    /// arrival time of the oldest work window whose command has started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_active_since_ms: Option<u64>,
     /// whether the first live quiet waiter blocks a new ordinary heavy request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_blocks_heavy: Option<bool>,
@@ -404,6 +410,9 @@ pub struct WindowSummary {
     pub quiet_granted_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_lease_ms: Option<u64>,
+    /// expiry of a temporary loan for quiet measurements on this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_loan_until_ms: Option<u64>,
     /// maximum heavy lease currently available while the quiet queue is idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_lend_max_ms: Option<u64>,

@@ -3,10 +3,8 @@
 //! `KeepAlive` and systemd `Restart=always` relaunch the daemon whenever it exits, and
 //! `ThrottleInterval` / `RestartSec` floor the relaunch rate so a crashing build can't tight-loop.
 //!
-//! the plist execs the installed binary (`<checkout>/.deploy/tm`, see `paths::installed_binary`), never
-//! `current_exe()`, which would re-point the live daemon at whatever build ran `install`, including
-//! cargo's `target/release/tm` that the next release build overwrites. `install` bootstraps that path by
-//! promoting the running eligible binary; `scripts/deploy-daemon.sh` is the checked update path.
+//! the supervisor execs the installed binary (`paths::installed_binary`): a bundled release or
+//! `<checkout>/.deploy/tm` for a source install. this keeps cargo's transient output out of launchd.
 
 // the launchd half is macOS-only and the systemd half Linux-only. both stay compiled on every platform so
 // a change to the shared serve-config, promotion and status code cannot break one supervisor unnoticed.
@@ -83,6 +81,7 @@ pub enum DaemonRequest {
     },
     RestartAfterDelay {
         millis: u64,
+        bind: Option<std::net::IpAddr>,
     },
     FinishPeerUpdate {
         expected_sha256: String,
@@ -110,9 +109,12 @@ pub fn run(request: DaemonRequest) -> Result<i32> {
         ),
         DaemonRequest::PromotionPreflight { json } => promotion_preflight_command(json),
         DaemonRequest::Wait { idle_timeout } => wait(idle_timeout),
-        DaemonRequest::RestartAfterDelay { millis } => {
+        DaemonRequest::RestartAfterDelay { millis, bind } => {
             std::thread::sleep(Duration::from_millis(millis));
-            restart(true, None, &|| Ok(()))
+            match bind {
+                Some(bind) => install(None, Some(bind.to_string()), None),
+                None => restart(true, None, &|| Ok(())),
+            }
         }
         DaemonRequest::FinishPeerUpdate {
             expected_sha256,
@@ -543,7 +545,12 @@ fn parse_program_path(plist_text: &str) -> Option<String> {
     } else {
         serve.checked_sub(1)?
     };
-    vals.get(bin_idx).map(|s| s.to_string())
+    vals.get(bin_idx).map(|value| {
+        value
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    })
 }
 
 /// resolve the serve config to install: each explicit arg wins, else the existing plist's value is
@@ -715,6 +722,9 @@ fn codesign_peer_agent(path: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn prepare_release_agent(executable: &Path) -> Result<()> {
+    if crate::paths::mac_app_for_binary(executable).is_some() {
+        return Ok(());
+    }
     let Some(tag) = option_env!("TM_RELEASE_TAG") else {
         return Ok(());
     };
@@ -930,6 +940,8 @@ pub(crate) fn start_peer_update_transfer(
     runtime_sha256: &str,
     runtime_bytes: u64,
 ) -> Result<PeerUpdateTransferProgress> {
+    #[cfg(target_os = "macos")]
+    refuse_app_binary_promotion(&crate::paths::installed_binary()?)?;
     validate_peer_update_transfer_id(transfer_id)?;
     if bytes == 0 || runtime_bytes == 0 {
         bail!("peer update artifacts must not be empty");
@@ -1295,6 +1307,8 @@ fn update_peer_upgrade_state(
 }
 
 fn peer_update_paths(current: &Path) -> Result<(PathBuf, PathBuf)> {
+    #[cfg(target_os = "macos")]
+    refuse_app_binary_promotion(current)?;
     let parent = current
         .parent()
         .context("installed daemon binary has no parent directory")?;
@@ -2196,6 +2210,33 @@ pub fn install(port: Option<u16>, bind: Option<String>, token: Option<String>) -
         &state,
         "install",
     )?;
+    crate::build_info::require_daemon_build()?;
+    let running = std::env::current_exe()
+        .context("resolve current Team Machine binary")?
+        .canonicalize()
+        .context("canonicalize Team Machine binary path")?;
+    let bin = crate::paths::installed_binary()?;
+    #[cfg(target_os = "macos")]
+    let bundled = crate::paths::mac_app_for_binary(&bin).is_some();
+    #[cfg(not(target_os = "macos"))]
+    let bundled = false;
+    #[cfg(target_os = "macos")]
+    let _install_lock = if bundled {
+        let lock = crate::session_id::FileLock::acquire(&state.join("daemon-install.lock"))?;
+        if let Err(error) = super::setup_shell::install_cli_links(&home, &bin) {
+            eprintln!("could not add Team Machine to the command path: {error:#}");
+        }
+        if port.is_none()
+            && bind.is_none()
+            && token.is_none()
+            && let Some(result) = reuse_app_daemon(&bin, &definition)?
+        {
+            return Ok(result);
+        }
+        Some(lock)
+    } else {
+        None
+    };
     #[cfg(target_os = "macos")]
     if let Some(config) = external_launchd()? {
         bail!(
@@ -2203,7 +2244,6 @@ pub fn install(port: Option<u16>, bind: Option<String>, token: Option<String>) -
             config.target
         );
     }
-    crate::build_info::require_daemon_build()?;
     crate::session::require_compatible_wrapper_protocols()?;
     // Linux checks that this machine can supervise a daemon before anything is promoted, linked or written,
     // so a refusal leaves the binary, CLI links and unit as they were. macOS keeps its preflight further
@@ -2217,11 +2257,6 @@ pub fn install(port: Option<u16>, bind: Option<String>, token: Option<String>) -
         eprintln!("{refusal}");
         return Ok(1);
     }
-    let running = std::env::current_exe()
-        .context("resolve current Team Machine binary")?
-        .canonicalize()
-        .context("canonicalize Team Machine binary path")?;
-    let bin = crate::paths::installed_binary()?;
     if super::cloud_writer::RELEASE_RUNTIME.is_some()
         || crate::cloud_outbox::CloudWriterConfig::load_installed()?.is_some()
         || crate::cloud_outbox::is_disabled()?
@@ -2230,7 +2265,9 @@ pub fn install(port: Option<u16>, bind: Option<String>, token: Option<String>) -
         super::cloud_writer::prepare_installed_runtime(&running, &bin)?;
     }
     promote_installed_binary(&running, &bin)?;
-    super::setup_shell::install_cli_links(&home, &bin)?;
+    if !bundled {
+        super::setup_shell::install_cli_links(&home, &bin)?;
+    }
     std::fs::create_dir_all(&state).ok();
 
     let cfg = resolve_serve_config(port, bind, token);
@@ -2270,14 +2307,7 @@ pub fn install(port: Option<u16>, bind: Option<String>, token: Option<String>) -
 
     load_definition(&definition, &state)?;
 
-    // same boot budget as a restart: a fresh bootstrap skips launchd's throttle floor, but the daemon still
-    // needs the full RESTART_READY_SECS to bind and serve /health.
-    let probe_host = health_host(&cfg.bind);
-    if wait_for_health(
-        &probe_host,
-        cfg.port,
-        Duration::from_secs(RESTART_READY_SECS as u64),
-    ) {
+    if wait_for_ready("daemon install", is_serving, relaunch_idle_budget()) {
         println!(
             "daemon running on {}:{} ({reach}, {}, binary {})",
             cfg.bind,
@@ -2288,11 +2318,61 @@ pub fn install(port: Option<u16>, bind: Option<String>, token: Option<String>) -
         print_dev_loop_hint();
         Ok(0)
     } else {
-        eprintln!(
-            "daemon installed but did not become healthy within {RESTART_READY_SECS}s; check `tm daemon logs`"
-        );
+        eprintln!("daemon installed but did not become healthy; check `tm daemon logs`");
         Ok(1)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn reuse_app_daemon(bin: &Path, definition: &Path) -> Result<Option<i32>> {
+    let external = external_launchd()?.is_some();
+    let registered = match std::fs::read_to_string(definition) {
+        Ok(text) => parse_program_path(&text).map(PathBuf::from),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).with_context(|| format!("read {}", definition.display())),
+    };
+    let ours = registered
+        .as_deref()
+        .and_then(crate::paths::mac_app_for_binary)
+        .is_some();
+    if !is_serving() {
+        let standalone = !ours && registered.as_deref().is_some_and(Path::is_file);
+        if standalone && !is_loaded() {
+            bootstrap_launchd_label(definition, LABEL)?;
+        }
+        if external || standalone || (registered.as_deref() == Some(bin) && is_loaded()) {
+            if !wait_for_ready("daemon startup", is_serving, relaunch_idle_budget()) {
+                bail!(
+                    "the registered Team Machine service did not become ready; check `tm daemon logs`"
+                );
+            }
+        } else {
+            return Ok(None);
+        }
+    }
+    if external || !ours || !is_loaded() {
+        return Ok(Some(0));
+    }
+    let addr = crate::serve::ServeInfo::load()?.addr;
+    let expected = crate::build_info::current();
+    let version = http_version(&addr).context("read the running Team Machine build")?;
+    if registered.as_deref() == Some(bin)
+        && version.build.git_sha == expected.git_sha
+        && version.build.build_time == expected.build_time
+    {
+        return Ok(Some(0));
+    }
+    super::cloud_writer::prepare_installed_runtime(bin, bin)?;
+    restart(false, None, &|| Ok(())).map(Some)
+}
+
+#[cfg(target_os = "macos")]
+fn refuse_app_binary_promotion(bin: &Path) -> Result<()> {
+    anyhow::ensure!(
+        crate::paths::mac_app_for_binary(bin).is_none(),
+        "update this daemon through the Team Machine app"
+    );
+    Ok(())
 }
 
 /// bootstrap the plist into the user's launchd domain: bootout any prior load, stop a manual serve,
@@ -2513,6 +2593,10 @@ fn restart(
             crate::paths::installed_binary()?,
         )
     };
+    #[cfg(target_os = "macos")]
+    if destination.is_some() {
+        refuse_app_binary_promotion(&installed_binary)?;
+    }
     if let Some(preflight) = preflight.filter(|p| p.mode == PromotionMode::LocalInstallRequired) {
         print_registration_refresh_help(preflight)?;
         return Ok(1);
@@ -3247,21 +3331,6 @@ fn is_loopback_bind(bind: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// host to probe for `/health` given a bind: wildcard and loopback binds probe loopback, a specific IP
-/// is probed directly, an interface name is resolved with loopback as fallback.
-fn health_host(bind: &str) -> String {
-    if bind == "0.0.0.0" || bind == "::" || bind.is_empty() || is_loopback_bind(bind) {
-        return "127.0.0.1".to_string();
-    }
-    if bind.parse::<std::net::IpAddr>().is_ok() {
-        return bind.to_string();
-    }
-    match crate::netif::interface_addr(bind) {
-        Ok(Some(ip)) => ip.to_string(),
-        _ => "127.0.0.1".to_string(),
-    }
-}
-
 /// the plist rendering of [`serve_argv`]: both supervisors build the argv the same way, so a flag can
 /// never appear in one definition and not the other.
 fn serve_args_xml(bin: &Path, cfg: &ServeConfig) -> String {
@@ -3438,11 +3507,6 @@ fn stop_manual_serve(state: &Path) -> Result<()> {
 fn pid_is_live(pid: i32) -> bool {
     let result = unsafe { libc::kill(pid, 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-fn wait_for_health(host: &str, port: u16, timeout: Duration) -> bool {
-    let addr = format!("{host}:{port}");
-    wait_until(|| http_status(&addr, "/health") == Some(200), timeout)
 }
 
 /// minimal blocking HTTP/1.0 GET returning the status code; raw TCP keeps the daemon manager

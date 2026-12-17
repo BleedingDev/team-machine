@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react'
-import { markChatMilestone } from './perfProbe'
 import { getZeroDiagnostics, recordDiagnosticEvent, secretPresence } from './diagnostics'
 import type { TeamMachineConnection } from './types'
 import type { TeamMachineOverviewRows } from './store'
@@ -70,10 +69,6 @@ export function useSelectedMessageQueryDiagnostics({
     })
     if (lastZeroQueryDiagnosticRef.current === key) return
     lastZeroQueryDiagnosticRef.current = key
-    if (selectedSessionId) {
-      markChatMilestone(selectedSessionId, 'selected')
-      if (selected.type === 'complete') markChatMilestone(selectedSessionId, 'complete')
-    }
     recordDiagnosticEvent('zero.query', {
       overview: overview.type,
       overviewKeys: overview.keys,

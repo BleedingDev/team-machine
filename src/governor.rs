@@ -497,7 +497,6 @@ pub struct LoadGovernorStatus {
 pub struct GovernorSettingsSummary {
     pub enabled: bool,
     pub floor_idle_percent: f64,
-    pub ceiling_peer_idle_percent: f64,
     pub sustained_window_seconds: u64,
     pub cooldown_seconds: u64,
     pub idle_alert_threshold_percent: f64,
@@ -536,14 +535,12 @@ pub struct GovernedJob {
     pub deadline_bound: bool,
     pub warned_at_ms: u64,
     pub paused_at_ms: Option<u64>,
-    pub target_peer_id: Option<String>,
-    pub target_peer_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct GovernorHistoryEntry {
     pub ts_ms: u64,
-    /// "pause", "resume", "job_exited"
+    /// "warn", "pause", "resume", "job_exited"
     pub action: String,
     pub pid: u32,
     pub comm: String,
@@ -667,6 +664,8 @@ struct GovernorInnerState {
     recovered: bool,
     pauses: PauseLedger,
     paused_cpu_percent: HashMap<u32, f64>,
+    /// when each session was last warned, so one stretch of pressure warns it once.
+    warned: HashMap<String, u64>,
 }
 
 impl GovernorInnerState {
@@ -830,7 +829,6 @@ impl LoadGovernor {
             governor: GovernorSettingsSummary {
                 enabled: settings.enabled,
                 floor_idle_percent: inner.thresholds.idle_floor_percent,
-                ceiling_peer_idle_percent: inner.thresholds.peer_idle_floor_percent,
                 sustained_window_seconds: inner.thresholds.sustained_window_seconds,
                 cooldown_seconds: inner.thresholds.sustained_window_seconds,
                 idle_alert_threshold_percent: inner.idle_thresholds.idle_alert_threshold_percent,
@@ -871,13 +869,12 @@ impl LoadGovernor {
                 inner.recovered = true;
             }
         }
-        let machine = state.machine.clone();
-        match tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(|| {
             #[cfg(target_os = "macos")]
             if let Err(error) = quiet_priority::recover() {
                 tracing::warn!(%error, "cannot recover quiet window priorities");
             }
-            crate::windows::watchdog::maintain(&machine)
+            crate::windows::watchdog::maintain()
         })
         .await
         {
@@ -962,11 +959,11 @@ impl LoadGovernor {
             return;
         }
 
-        let machines = match observed_machines {
-            Some(machines) => machines,
-            None => crate::serve::build_machines(state).await,
-        };
         if state.coordinator && !state.participant {
+            let machines = match observed_machines {
+                Some(machines) => machines,
+                None => crate::serve::build_machines(state).await,
+            };
             let quota_healthy = tokio::task::spawn_blocking(|| {
                 let Ok(cfg) = crate::config_engine::runtime_global_snapshot() else {
                     return false;
@@ -1074,15 +1071,16 @@ impl LoadGovernor {
             }
         }
         let quiet_held = load.windows.as_ref().is_some_and(|windows| windows.quiet);
-        let mut inner = self.state.lock().await;
-        if cfg!(target_os = "macos")
-            && quiet_held
+        // such a host runs outside work at background priority during a quiet grant instead of
+        // pausing it.
+        let quiet_background = cfg!(target_os = "macos")
             && engine.as_ref().is_some_and(|engine| {
                 engine
                     .machine_policy(state.machine.id(), state.machine.label())
                     .quiet_background_jobs
-            })
-        {
+            });
+        let mut inner = self.state.lock().await;
+        if quiet_held && quiet_background {
             let roots: Vec<_> = inner.pauses.jobs.keys().copied().collect();
             for root in roots {
                 if let Err(error) = inner.resume_job(
@@ -1105,23 +1103,17 @@ impl LoadGovernor {
         });
         let observation = policy::Observation {
             observed_at_ms: now_ms,
-            machine_id: state.machine.id().into(),
             local_idle_percent: local_cpu_idle,
             cores: load.cores,
             quiet_held,
+            quiet_waiting: !quiet_background
+                && load
+                    .windows
+                    .as_ref()
+                    .is_some_and(|windows| windows.quiet_waiting),
             builder_only,
             paused_count: inner.pauses.jobs.len(),
             clocks: inner.clocks,
-            machines: machines
-                .into_iter()
-                .map(|machine| policy::Peer {
-                    machine_id: machine.machine_id,
-                    label: machine.label,
-                    online: machine.online,
-                    last_seen_ms: machine.last_seen_ms,
-                    cpu_idle_percent: machine.load.and_then(|load| load.cpu_idle_percent),
-                })
-                .collect(),
             jobs: None,
         };
         let (mut observation, initial) = match policy::evaluate(observation).await {
@@ -1274,6 +1266,19 @@ impl LoadGovernor {
                     shared_lock_holders(&settings.shared_lock_dirs)
                 }
             });
+            let grant_priority: HashMap<u32, i64> = crate::windows::snapshot()
+                .map(|windows| {
+                    windows
+                        .grants
+                        .into_iter()
+                        .filter(|grant| grant.kind == crate::windows::WindowKind::Heavy)
+                        .map(|grant| {
+                            let priority = grant.priority.max(grant.boost.unwrap_or(i32::MIN));
+                            (grant.holder_pid, i64::from(priority))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             heavy_jobs
                 .values()
                 .filter(|job| !inner.pauses.jobs.contains_key(&job.job_root))
@@ -1286,6 +1291,11 @@ impl LoadGovernor {
                         .sum(),
                     deadline_bound: job.deadline_bound,
                     holds_shared_lock: attribution.holds_shared_lock(job.job_root, holders),
+                    priority: attribution
+                        .tree(job.job_root)
+                        .filter_map(|proc| grant_priority.get(&proc.pid).copied())
+                        .max()
+                        .unwrap_or(0),
                 })
                 .collect()
         } else {
@@ -1314,96 +1324,166 @@ impl LoadGovernor {
                 }
             }
         }
-        let Some(action) = plan.pause else { return };
-        let target = &heavy_jobs[&action.root_pid];
-        if !quiet_held
-            && attribution.holds_shared_lock(
-                target.job_root,
-                &shared_lock_holders(&settings.shared_lock_dirs),
-            )
-        {
+        if plan.warn.is_empty() && plan.pause.is_none() {
             return;
         }
-        let target_cpu = observation
-            .jobs
-            .expect("observed jobs")
-            .candidates
-            .into_iter()
-            .find(|job| job.root_pid == target.job_root)
-            .expect("validated policy job")
-            .cpu_percent;
-        let members: Vec<_> = attribution.members(target.job_root).collect();
-        match inner.pauses.pause(target.job_root, &members) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::error!(
-                    "[load-governor] pause job {} failed: {error:#}",
-                    target.job_root
-                );
-                return;
+        inner
+            .warned
+            .retain(|_, at| now_ms.saturating_sub(*at) < WARN_COOLDOWN_MS);
+        // (action, job, journal reason, notice): journaled with the alternative they name.
+        let mut notices = Vec::new();
+        for action in plan.warn {
+            let job = governed(&heavy_jobs[&action.root_pid], now_ms);
+            if inner.warned.contains_key(&job.session_id)
+                || inner
+                    .jobs
+                    .values()
+                    .any(|held| held.session_id == job.session_id && held.paused_at_ms.is_some())
+            {
+                continue;
             }
+            inner.warned.insert(job.session_id.clone(), now_ms);
+            let notice = format!(
+                "[load-governor] Your {} job {} may be paused soon: {}.",
+                job.heavy_kind, job.root_pid, action.reason
+            );
+            notices.push(("warn", job, action.reason, Some(notice)));
         }
-        let best_peer = plan
-            .peer
-            .and_then(|peer| Some((peer.machine_id, peer.label, peer.cpu_idle_percent?)));
-        let best_peer = best_peer.as_ref();
-        let existed = inner.jobs.contains_key(&target.job_root);
-        let job = inner
-            .jobs
-            .entry(target.job_root)
-            .or_insert_with(|| GovernedJob {
-                root_pid: target.job_root,
-                comm: target.comm.clone(),
-                session_id: target.session_id.clone(),
-                session_slug: target.session_slug.clone(),
-                heavy_kind: target.heavy_kind.to_string(),
-                deadline_bound: target.deadline_bound,
-                warned_at_ms: now_ms,
-                paused_at_ms: None,
-                target_peer_id: best_peer.map(|peer| peer.0.clone()),
-                target_peer_label: best_peer.map(|peer| peer.1.clone()),
-            });
-        job.paused_at_ms = Some(now_ms);
-        let job = job.clone();
-        inner.paused_cpu_percent.insert(job.root_pid, target_cpu);
-        let reason = format!("paused {} processes {}", members.len(), action.reason);
-        tracing::warn!(
-            "[load-governor] paused job {} of session {}: {reason}",
-            job.root_pid,
-            job.session_id
-        );
-        inner.clocks.last_action_ms = Some(now_ms);
-        inner.record(history(
-            now_ms,
-            "pause",
-            &job,
-            reason,
-            local_cpu_idle,
-            best_peer,
-        ));
-        if !existed {
+        'pause: {
+            let Some(action) = plan.pause else {
+                break 'pause;
+            };
+            let target = &heavy_jobs[&action.root_pid];
+            if !quiet_held
+                && attribution.holds_shared_lock(
+                    target.job_root,
+                    &shared_lock_holders(&settings.shared_lock_dirs),
+                )
+            {
+                break 'pause;
+            }
+            let target_cpu = observation
+                .jobs
+                .expect("observed jobs")
+                .candidates
+                .into_iter()
+                .find(|job| job.root_pid == target.job_root)
+                .expect("validated policy job")
+                .cpu_percent;
+            let members: Vec<_> = attribution.members(target.job_root).collect();
+            match inner.pauses.pause(target.job_root, &members) {
+                Ok(true) => {}
+                Ok(false) => break 'pause,
+                Err(error) => {
+                    tracing::error!(
+                        "[load-governor] pause job {} failed: {error:#}",
+                        target.job_root
+                    );
+                    break 'pause;
+                }
+            }
+            let existed = inner.jobs.contains_key(&target.job_root);
+            let job = inner
+                .jobs
+                .entry(target.job_root)
+                .or_insert_with(|| governed(target, now_ms));
+            job.paused_at_ms = Some(now_ms);
+            let job = job.clone();
+            inner.paused_cpu_percent.insert(job.root_pid, target_cpu);
+            let reason = format!("paused {} processes {}", members.len(), action.reason);
+            tracing::warn!(
+                "[load-governor] paused job {} of session {}: {reason}",
+                job.root_pid,
+                job.session_id
+            );
+            inner.clocks.last_action_ms = Some(now_ms);
             let cause = if quiet_held {
-                "while a quiet measurement window runs on this machine; run heavy work with `tm run --window heavy` or on another host".to_string()
+                "while a quiet measurement window runs on this machine".to_string()
             } else {
                 format!("on sustained pressure ({local_cpu_idle:.1}% idle)")
             };
-            let mut msg = format!(
-                "[load-governor] Paused your {} job {} {cause}. It resumes when CPU pressure eases.",
-                job.heavy_kind, job.root_pid
-            );
-            drop(inner);
-            let session_id = job.session_id.clone();
-            if let Ok(Some(notice)) = tokio::task::spawn_blocking(move || {
-                crate::execution_target::pressure_offer(&session_id)
-            })
-            .await
-            {
-                msg.push('\n');
-                msg.push_str(&notice);
-            }
-            crate::serve::safe_send_governor_notice(state, &job.session_id, &msg).await;
+            let notice = (!existed).then(|| {
+                format!(
+                    "[load-governor] Paused your {} job {} {cause}. It resumes when CPU pressure eases.",
+                    job.heavy_kind, job.root_pid
+                )
+            });
+            notices.push(("pause", job, reason, notice));
         }
+        if notices.is_empty() {
+            return;
+        }
+        let mac = best_mac(state).await;
+        let peer = mac.as_ref().map(|(peer, _)| peer);
+        let mut sends = Vec::new();
+        for (action, job, reason, notice) in notices {
+            inner.record(history(now_ms, action, &job, reason, local_cpu_idle, peer));
+            sends.extend(notice.map(|notice| (job.session_id, notice)));
+        }
+        drop(inner);
+        for (session_id, mut notice) in sends {
+            let id = session_id.clone();
+            let linux =
+                tokio::task::spawn_blocking(move || crate::execution_target::pressure_offer(&id))
+                    .await
+                    .ok()
+                    .flatten();
+            notice.push('\n');
+            notice.push_str(&move_hint(mac.as_ref(), linux));
+            crate::serve::safe_send_governor_notice(state, &session_id, &notice).await;
+        }
+    }
+}
+
+/// a stretch of pressure warns a session once; flapping around the floor does not repeat it.
+const WARN_COOLDOWN_MS: u64 = 30 * 60_000;
+
+fn governed(target: &HeavyJobCandidate, now_ms: u64) -> GovernedJob {
+    GovernedJob {
+        root_pid: target.job_root,
+        comm: target.comm.clone(),
+        session_id: target.session_id.clone(),
+        session_slug: target.session_slug.clone(),
+        heavy_kind: target.heavy_kind.to_string(),
+        deadline_bound: target.deadline_bound,
+        warned_at_ms: now_ms,
+        paused_at_ms: None,
+    }
+}
+
+/// the Mac where heavy work starts soonest, as `tm machine place` ranks it: (machine id, label,
+/// cpu idle) and the cores it admits now.
+async fn best_mac(state: &crate::serve::AppState) -> Option<((String, String, f64), f64)> {
+    let snapshot = crate::serve::current_fleet_state(state).await.ok()?;
+    let local = state.machine.id().to_string();
+    tokio::task::spawn_blocking(move || {
+        let (label, cores) = crate::commands::window::best_heavy_mac(&snapshot, &local)
+            .inspect_err(|error| {
+                tracing::warn!("[load-governor] placement ranking failed: {error:#}")
+            })
+            .ok()??;
+        let machine = snapshot
+            .machines
+            .into_iter()
+            .find(|machine| machine.label == label)?;
+        let idle = machine.load.and_then(|load| load.cpu_idle_percent)?;
+        Some(((machine.machine_id, label, idle), cores))
+    })
+    .await
+    .ok()?
+}
+
+/// where the work can go: the session's Linux shell target when its tree has one, and the best Mac.
+fn move_hint(mac: Option<&((String, String, f64), f64)>, linux: Option<String>) -> String {
+    let mac = match mac {
+        Some(((_, label, _), cores)) => format!(
+            "For Mac-only work, {label} admits heavy work now ({cores:.0} cores free): `tm run --machine {label} --window heavy -- <command>` runs it in {label}'s checkout of this project, so push first."
+        ),
+        None => "No other Mac admits heavy work right now.".to_string(),
+    };
+    match linux {
+        Some(linux) => format!("{linux} {mac}"),
+        None => mac,
     }
 }
 

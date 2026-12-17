@@ -65,6 +65,7 @@ const NUDGE_PHRASES: &[&str] = &[
 pub fn title_from_prompt(text: &str) -> Option<String> {
     handoff_prompt_title(text)
         .or_else(|| worker_spawn_prompt_title(text))
+        .or_else(|| launch_assignment(text).and_then(title_from_prompt))
         .or_else(|| {
             is_substantive(text)
                 .then(|| nice_title_from_prompt(text))
@@ -231,6 +232,18 @@ fn is_role_persona_prompt(text: &str) -> bool {
     ROLE_PERSONA_OPENERS
         .iter()
         .any(|opener| lower.starts_with(opener))
+}
+
+/// the instruction inside the launch envelope `config/rules/launch-prompt.ts` wraps a first prompt in.
+/// the envelope is system text, so without this a later message names the session.
+fn launch_assignment(text: &str) -> Option<&str> {
+    let rest = text
+        .trim_start()
+        .strip_prefix("[team-machine] You were launched by ")?;
+    let (_, assignment) = rest.split_once(
+        "This is your assignment: start on it now rather than waiting for further confirmation.",
+    )?;
+    Some(assignment.trim_start())
 }
 
 fn handoff_prompt_title(text: &str) -> Option<String> {
@@ -760,6 +773,32 @@ fn smart_truncate(value: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_envelope_names_the_session_and_system_notices_never_do() {
+        let first = "[team-machine] You were launched by a human operator (local `tm run`) to do the work below. This is your assignment: start on it now rather than waiting for further confirmation.\n\nList the files in this folder";
+        let notice = crate::bootstrap_namespace::recovery_message("t002");
+        let events: Vec<Event> = [first, notice.as_str()]
+            .iter()
+            .enumerate()
+            .map(|(i, text)| Event::Activity {
+                ts_ms: i as u64,
+                turn_id: None,
+                source: "test".into(),
+                confidence: crate::events::Confidence::Exact,
+                activity: Activity::UserMessage {
+                    text: text.to_string(),
+                    session_id: None,
+                    message_id: None,
+                },
+            })
+            .collect();
+        assert_eq!(
+            session_title_from_events(&events).as_deref(),
+            Some("List the files in this folder")
+        );
+        assert_eq!(session_title_from_events(&events[1..]), None);
+    }
 
     #[test]
     fn turn_labels_preserve_quoted_human_context() {

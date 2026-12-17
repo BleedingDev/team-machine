@@ -20,7 +20,8 @@ Set up Team Machine on this machine.
 2. Run setup in a terminal so I can answer its questions.
    ~/.local/bin/tm setup
    Let me complete the provider's own sign-in if setup asks. Leave optional choices at their defaults and verify readiness with ~/.local/bin/tm setup check.
-3. Ask me to choose a folder, then show me how to open the app (~/.local/bin/tm app open) or start a chat there with ~/.local/bin/tm run claude or the provider I use.
+3. Ask me which project folder I work in, then add it as a workspace with ~/.local/bin/tm setup workspace <folder>. New chats from the Team Machine apps start in workspaces.
+4. Show me how to open the app (~/.local/bin/tm app open) or start a chat in that folder with ~/.local/bin/tm run claude or the provider I use.
 ```
 
 ## Manual install (macOS Apple silicon and Linux)
@@ -38,8 +39,9 @@ Setup asks questions, so run it in a terminal. In a script, use `tm setup --yes`
 
 1. **Checks Bun and your coding agents.** If you need Bun, setup prints the install command. If no installed agent is signed in, setup offers to run its native login and checks it again afterward.
 2. **Offers to start a local daemon.** Setup uses `launchd` on macOS and user `systemd` on Linux. Undo a background service install with `tm daemon uninstall`.
-3. **Prints your first chat command** once a provider is ready, usually `tm run claude`. Run it from your project folder.
-4. **Offers shell wrappers, Git hooks and phone pairing.** Each defaults to No. Phone pairing can let the daemon accept network connections with a private token. Remove Git hooks with `tm setup git --uninstall` or bypass a wrapper for one command with `TM_NO_WRAP=1 claude`.
+3. **Offers to add this folder as a workspace** when you run setup inside a Git project. The apps start new chats only in workspaces; add more any time with `tm setup workspace <folder>` and remove one with `tm setup workspace --remove <folder>`.
+4. **Prints your first chat command** once a provider is ready, usually `tm run claude`. Run it from your project folder.
+5. **Offers shell wrappers, Git hooks and phone pairing.** Each defaults to No. Phone pairing can let the daemon accept network connections with a private token. Remove Git hooks with `tm setup git --uninstall` or bypass a wrapper for one command with `TM_NO_WRAP=1 claude`.
 
 `tm setup --yes` takes every default without asking. It uses a daemon that is already running or installs the background service. Finish any provider login it asks for, then run `tm setup check`.
 

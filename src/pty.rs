@@ -644,29 +644,7 @@ pub fn run(
         })
         .with_context(|| format!("persist pty attempt start offset for `{}`", record.id))?;
     }
-    // pin `--slug` before SessionStart so federation announces the adopted handle instead of an empty identity.
-    if let Some(raw_slug) = request.slug.as_deref()
-        && let Some(normalized) = crate::title::slugify_explicit(raw_slug)
-    {
-        crate::note!("phase record_slug_claim");
-        let canonical = crate::names::register_launch_slug(&normalized, &record.id)?;
-        record.slug = Some(canonical.clone());
-        if record.title.as_deref().is_none_or(str::is_empty) {
-            record.title = Some(canonical.clone());
-        }
-        record.slug_pinned = true;
-        let title = record.title.clone();
-        crate::note!("phase record_slug_write");
-        session::mutate_record(&record.id, |durable| {
-            durable.slug = Some(canonical.clone());
-            if durable.title.as_deref().is_none_or(str::is_empty) {
-                durable.title = title.clone().or_else(|| Some(canonical.clone()));
-            }
-            durable.slug_pinned = true;
-        })
-        .with_context(|| format!("persist explicit slug for `{}`", record.id))?;
-        crate::note!("phase record_slug_published");
-    }
+    crate::names::pin_launch_slug(&mut record, request.slug.as_deref())?;
     if request.finish_notice_muted {
         record.finish_notice_muted = true;
         session::mutate_record(&record.id, |durable| {
@@ -3004,7 +2982,8 @@ fn window_proc_rows() -> Vec<WindowProc> {
 #[cfg(target_os = "linux")]
 fn window_proc_rows() -> Vec<WindowProc> {
     use std::os::unix::fs::MetadataExt;
-    // a held window runs this census every 400ms over every process on the host, so each pid costs one stat read for ppid, session and start time (start in clock ticks, as process_started_ms reads it).
+    // every held window scans procfs every 400ms. keep the stat buffer across pids.
+    let mut stat = String::new();
     // safety: plain uid query on this process.
     let own_uid = unsafe { libc::getuid() };
     crate::process_env::all_pids()
@@ -3015,16 +2994,17 @@ fn window_proc_rows() -> Vec<WindowProc> {
             if uid != own_uid {
                 return None;
             }
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+            crate::process_env::read_linux_proc_text(pid, "stat", &mut stat).ok()?;
+            // after comm (field 2), take ppid (4), session (6) and starttime (22).
+            let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
             Some(WindowProc {
                 pid,
-                ppid: fields.get(1)?.parse().ok()?,
+                ppid: fields.nth(1)?.parse().ok()?,
                 uid,
-                sid: fields.get(3)?.parse().ok()?,
+                sid: fields.nth(1)?.parse().ok()?,
                 cwd_dev: 0,
                 cwd_ino: 0,
-                start_ms: fields.get(19)?.parse().ok()?,
+                start_ms: fields.nth(15)?.parse().ok()?,
             })
         })
         .collect()

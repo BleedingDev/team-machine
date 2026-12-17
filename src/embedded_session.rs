@@ -169,7 +169,7 @@ fn run_fx(request: RunRequest, contract: Vec<u8>, handshake: bool) -> Result<i32
             request.throttle_interval_ms,
             None,
         )?;
-    apply_explicit_slug(&mut record, request.slug.as_deref())?;
+    crate::names::pin_launch_slug(&mut record, request.slug.as_deref())?;
     apply_launch_token(&mut record, request.launch_token.as_deref())?;
     let transcript = Transcript::create(record.pty_log_path.clone())?;
     let scrollback_bytes = snapshot
@@ -441,7 +441,7 @@ fn run_stdio_acp(request: RunRequest, harness: Harness, handshake: bool) -> Resu
     {
         let _ = std::fs::remove_file(path);
     }
-    apply_explicit_slug(&mut record, request.slug.as_deref())?;
+    crate::names::pin_launch_slug(&mut record, request.slug.as_deref())?;
     apply_launch_token(&mut record, request.launch_token.as_deref())?;
     let transcript = Transcript::create(record.pty_log_path.clone())?;
     let scrollback_bytes = snapshot
@@ -616,28 +616,6 @@ fn embedded_home(session_id: &str) -> Result<PathBuf> {
         .join(session_id);
     std::fs::create_dir_all(&path).with_context(|| format!("create {}", path.display()))?;
     Ok(path)
-}
-
-fn apply_explicit_slug(record: &mut session::SessionRecord, raw: Option<&str>) -> Result<()> {
-    let Some(raw) = raw else { return Ok(()) };
-    let normalized = crate::title::slugify_explicit(raw)
-        .with_context(|| format!("`--slug {raw}` has no usable slug characters"))?;
-    crate::names::validate_explicit_slug(&normalized)?;
-    let canonical = crate::names::register_launch_slug(&normalized, &record.id)?;
-    record.slug = Some(canonical.clone());
-    if record.title.as_deref().is_none_or(str::is_empty) {
-        record.title = Some(canonical.clone());
-    }
-    record.slug_pinned = true;
-    let title = record.title.clone();
-    session::mutate_record(&record.id, |durable| {
-        durable.slug = Some(canonical.clone());
-        if durable.title.as_deref().is_none_or(str::is_empty) {
-            durable.title = title.clone().or_else(|| Some(canonical.clone()));
-        }
-        durable.slug_pinned = true;
-    })?;
-    Ok(())
 }
 
 fn apply_launch_token(record: &mut session::SessionRecord, token: Option<&str>) -> Result<()> {
@@ -1401,7 +1379,7 @@ impl StdioAcp {
         Ok(id)
     }
 
-    fn prompt(&mut self, prompt: &str, ctx: StdioPromptContext<'_>) -> Result<bool> {
+    fn prompt(&mut self, prompt: &str, ctx: StdioPromptContext<'_>) -> Result<()> {
         self.cancel_requested.store(false, Ordering::Release);
         // the turn is open from the moment the loop takes the prompt: until then the session reads as parked, and mail coming due in that gap would land in the prompt channel that doubles as the permission answer channel.
         start_acp_turn(
@@ -1475,11 +1453,22 @@ impl StdioAcp {
                 Some(ctx.turn_id),
             );
         }
-        Ok(cancelled
-            || response
-                .pointer("/result/stopReason")
-                .and_then(Value::as_str)
-                == Some("cancelled"))
+        if cancelled || response["result"]["stopReason"] == "cancelled" {
+            ctx.sink
+                .emit_turn_end(ctx.turn_id, TurnStatus::Interrupted, self.source);
+        } else if self.harness == Harness::Agy
+            && response.pointer("/result/usage").is_none()
+            && answer.tools.is_empty()
+            && let Some(error) = answer.text.trim().strip_prefix("⚠ ")
+            && error == "NOT_FOUND (code 404): Requested entity was not found."
+        {
+            // agy can send the provider refusal as the entire reply with a successful rpc result.
+            ctx.sink.emit_turn_failed(ctx.turn_id, error, self.source);
+        } else {
+            ctx.sink
+                .emit_turn_end(ctx.turn_id, TurnStatus::Completed, self.source);
+        }
+        Ok(())
     }
 }
 
@@ -2012,16 +2001,7 @@ fn stdio_prompt_loop(
                     },
                 );
                 match outcome {
-                    Ok(cancelled) => {
-                        sink.emit_turn_end(
-                            &turn_id,
-                            if cancelled {
-                                TurnStatus::Interrupted
-                            } else {
-                                TurnStatus::Completed
-                            },
-                            acp.source,
-                        );
+                    Ok(()) => {
                         terminal.write_text("\n\n❯ ");
                         crate::state::persist_state_to_record(record, &state_machine.snapshot());
                         session::clear_startup_prompt(&record.id)?;

@@ -321,6 +321,7 @@ export function createDaemonMachineClient(options: {
           case 'spawn':
             return call({
               path: '/api/spawn',
+              pendingSpawn: true,
               requestingDeviceID,
               payload,
               result: true,

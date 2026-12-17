@@ -23,6 +23,7 @@ import {
   TeamMachineHttpError,
   apiErrorDetail,
   isDefinitiveWorktreeLaunchFailure,
+  apiLocalSpawnBody,
   apiRespawnSessionBody,
   apiSpawnBody,
   worktreeSpawnSessionId,
@@ -834,15 +835,14 @@ export function useTeamMachineActions({
       try {
         result = await client.respawnSession(session.id, options);
       } catch (error) {
-        if (
-          selection.resume &&
-          error instanceof TeamMachineHttpError &&
-          (apiErrorDetail(error.body).includes("only a human can restart it") ||
-            apiErrorDetail(error.body).includes("automatic relaunch is refused"))
-        ) {
-          throw new Error("Pair this device with Team Machine, then try again.");
-        }
-        throw error;
+        if (!(error instanceof TeamMachineHttpError) || error.status !== 400) throw error;
+        const reason = apiErrorDetail(error.body);
+        if (!reason.includes("only a human can restart it") &&
+            !reason.includes("automatic relaunch is refused")) throw error;
+        if (!IS_MOBILE) throw new Error("Pair this device with Team Machine, then try again.");
+        const { completeDirectPairing } = await import("~/interface/tm/mobile/cloudDevicePairing");
+        if (!await completeDirectPairing(client)) throw new Error("Scan the pairing code on your computer.");
+        result = await client.respawnSession(session.id, options);
       }
     }
     if (selection.resumeMode === 'check') return result;
@@ -1178,12 +1178,7 @@ export function useTeamMachineActions({
           await sendActiveCloudMachineCommand({
             machineID,
             kind: "spawn",
-            payload: cloudCommandJSON(apiSpawnBody({
-              ...spawnOptions,
-              cwd: cwd!,
-              parentId,
-              requestId: undefined,
-            })),
+            payload: cloudCommandJSON(apiLocalSpawnBody({ ...spawnOptions, cwd: cwd!, parentId })),
             commandID: nextCloudCommandID(session.id, "sibling-spawn"),
           }),
           "session_id",

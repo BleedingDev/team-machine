@@ -2,6 +2,7 @@ import '../../../theme/one-ui.css'
 import './jump-to-latest-button.css'
 import { memo } from 'react'
 import { useSystemScheme } from 'one'
+import type { Value } from 'one/values'
 import { Skinned } from 'one/skin'
 import { IS_WEB } from '~/features/tm/platform'
 import { ChevronDown } from '~/interface/icons/lucide'
@@ -12,25 +13,21 @@ import { COMPOSER_PILL_BORDER, composerFill, hairline, useShadowScheme } from '.
 import { jumpToLatestButton } from './jumpToLatestButtonContract'
 import { JumpToLatestFrame } from './sessionFeedMotion'
 
-export const JUMP_TO_LATEST_DISTANCE = 72
+const { id, label } = jumpToLatestButton
 
 export const JumpToLatest = memo(function JumpToLatest({
-  visible,
+  atBottom,
   bottom,
   onPress,
-  id = jumpToLatestButton.id,
-  label = jumpToLatestButton.label,
 }: {
-  visible: boolean
+  atBottom: Value<boolean>
   bottom: number
   onPress: () => void
-  id?: string
-  label?: string
 }) {
   const hardware = useAppSkinId() === 'hardware'
   const dark = useSystemScheme() === 'dark'
   return (
-    <JumpToLatestFrame visible={visible} bottom={bottom}>
+    <JumpToLatestFrame atBottom={atBottom} bottom={bottom}>
       {hardware ? (
         <Skinned skin="composer.keywell" style={{ borderRadius: 9, padding: 2 }}>
           <HardwareKeycap
@@ -44,18 +41,14 @@ export const JumpToLatest = memo(function JumpToLatest({
         </Skinned>
       ) : (
         <WorkspaceGlassButton testID={id} label={label} systemImage="chevron.down" onPress={onPress}>
-          <JumpToLatestButton id={id} label={label} onPress={onPress} />
+          <JumpToLatestButton onPress={onPress} />
         </WorkspaceGlassButton>
       )}
     </JumpToLatestFrame>
   )
 })
 
-function JumpToLatestButton({ id, label, onPress }: {
-  id: string
-  label: string
-  onPress: () => void
-}) {
+function JumpToLatestButton({ onPress }: { onPress: () => void }) {
   const scheme = useShadowScheme()
   const surface = IS_WEB ? {
     background: scheme === 'light' ? composerFill(scheme) : 'var(--color4)',

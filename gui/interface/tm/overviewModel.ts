@@ -639,8 +639,12 @@ function overviewWorkspaceLabel(projectName?: string, treeName?: string) {
 }
 
 export function profileSessionTitle(session: SessionRow, agents: OverviewAgentPresentations): string {
-  const profile = session.agent ? agents.get(session.agent) : undefined
-  return profile?.pinned ? profile.label : sessionDisplaySlug(session)
+  if (session.agent) {
+    const profile = agents.get(session.agent)
+    const profileSlug = session.agent.slice(session.agent.indexOf(':') + 1)
+    if (profile?.pinned && (!session.slug || session.slug === profileSlug)) return profile.label
+  }
+  return sessionDisplaySlug(session)
 }
 
 export function sessionHeaderIdentity(

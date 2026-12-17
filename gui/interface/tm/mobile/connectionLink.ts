@@ -1,7 +1,6 @@
 import { Alert } from '~/interface/platform/alert'
 import {
   connectionFailureMessage,
-  loadConnectionProfile,
   resolveConnectionEndpointDetailed,
   saveConnectionProfile,
 } from '~/features/tm/connectionProfile'
@@ -24,13 +23,8 @@ export async function openConnectionLink(
       startCloudPairing: async (profile) => {
         saveConnectionProfile(await pairNativeCloudProfile(profile, host.isCancelled))
       },
-      startDirectDevicePairing: async (profile, endpoint, pairingNonce) => {
-        const paired = await pairNativeDirectDevice(profile, endpoint, host.isCancelled, pairingNonce)
-        if (paired.deviceID) {
-          const current = loadConnectionProfile()
-          saveConnectionProfile({ ...(current ?? paired), deviceID: paired.deviceID })
-        }
-      },
+      startDirectDevicePairing: (profile, endpoint, nonce) =>
+        pairNativeDirectDevice(profile, endpoint, host.isCancelled, nonce),
       resolveCloudBootstrap: (payload, _profile, endpoint) => resolveCloudConnectBootstrap(payload, endpoint),
       onCloudPairingError: (message) => Alert.alert('Cloud pairing failed', message),
       onDirectDevicePairingError: (message) => Alert.alert('Device key pairing failed', message),

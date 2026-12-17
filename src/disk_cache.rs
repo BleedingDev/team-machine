@@ -78,7 +78,7 @@ const MAX_PROGRESS_BYTES: u64 =
 /// configuration inventories no static roots.
 pub(crate) fn configured_cache_relatives() -> Vec<String> {
     crate::config_engine::runtime_global_engine()
-        .map(|engine| engine.disk.cache_roots)
+        .map(|engine| engine.disk.cache_roots.clone())
         .unwrap_or_default()
 }
 
@@ -87,6 +87,7 @@ fn configured_inventory() -> Option<crate::config_engine::DiskInventorySettings>
         .ok()?
         .disk
         .inventory
+        .clone()
 }
 
 /// absent rests two minutes so incomplete inventories cannot run continuously.
@@ -914,17 +915,14 @@ fn read_at(path: &Path) -> Result<DiskReport> {
 
 impl DiskReport {
     pub fn freshness(&self, now: u64) -> &'static str {
-        match self.generated_at_ms {
-            Some(at)
-                if at <= now
-                    && configured_inventory().is_some_and(|policy| {
-                        now - at <= u64::from(policy.freshness_secs.get()) * 1000
-                    }) =>
-            {
-                "fresh"
-            }
-            Some(_) => "stale",
+        let Some(at) = self.generated_at_ms else {
+            return "unknown";
+        };
+        match configured_inventory() {
+            _ if at > now => "stale",
             None => "unknown",
+            Some(policy) if now - at <= u64::from(policy.freshness_secs.get()) * 1000 => "fresh",
+            Some(_) => "stale",
         }
     }
 }
@@ -1070,7 +1068,8 @@ pub(crate) fn background_command() -> Command {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let mut command = Command::new("nice");
+        // an absolute program keeps std on posix_spawn when callers also set PATH.
+        let mut command = Command::new("/usr/bin/nice");
         command.args(["-n", "20", "ionice", "-c", "3"]);
         command
     }

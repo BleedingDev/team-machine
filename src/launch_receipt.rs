@@ -181,7 +181,7 @@ pub fn session_id_from_lookup(value: &Value) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchVerdict {
     Session(String),
-    Pending,
+    Pending(Option<String>),
     Failed(String),
     SettledAbsent,
     Unknown,
@@ -193,7 +193,12 @@ impl LaunchVerdict {
             return Self::Session(session_id);
         }
         if value.get("pending").and_then(Value::as_bool) == Some(true) {
-            return Self::Pending;
+            return Self::Pending(
+                value
+                    .pointer("/progress/detail")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            );
         }
         if let Some(error) = value.get("failed").and_then(Value::as_str) {
             return Self::Failed(error.to_string());
@@ -370,8 +375,79 @@ fn retention_ms() -> u64 {
         .unwrap_or(RESOLVED_RETENTION.as_millis() as u64)
 }
 
-pub(crate) fn prune_orphan_locks(scan: &mut Option<fs::ReadDir>) {
-    const ENTRIES_PER_SWEEP: usize = 1024;
+/// expired receipts move into one of 256 shard files under `expired/`, so the directory stays small while
+/// an old token still reads as expired: a replayed token keeps its first resolution instead of launching again.
+fn expired_shard(dir: &std::path::Path, token: &str) -> PathBuf {
+    // fnv-1a: a stable spread across releases, unlike the std hasher
+    let hash = token.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    dir.join("expired")
+        .join(format!("{:02x}.jsonl", hash as u8))
+}
+
+fn read_expired(token: &str) -> Result<Option<PendingLaunchReceipt>> {
+    let path = expired_shard(&paths::require_state_dir()?.join("launch-receipts"), token);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let needle = format!("\"launch_token\":{}", serde_json::to_string(token)?);
+    let needle = needle.as_bytes();
+    // a torn line from an interrupted append, even one cut inside a utf-8 character, never parses;
+    // each record decodes on its own, so the intact copy written after it still reads
+    let Some(mut receipt) = bytes
+        .split(|byte| *byte == b'\n')
+        .rev()
+        .filter(|line| line.windows(needle.len()).any(|window| window == needle))
+        .find_map(|line| serde_json::from_slice::<PendingLaunchReceipt>(line).ok())
+    else {
+        return Ok(None);
+    };
+    receipt.status = "expired".to_string();
+    if let Some(execution) = &mut receipt.execution {
+        execution.expired = true;
+    }
+    Ok(Some(receipt))
+}
+
+/// appends one whole line to a private shard and syncs it before the caller drops the original receipt;
+/// a tail left unterminated by an earlier failed write is closed first so the two records never merge.
+fn append_record(shard: &std::path::Path, line: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+    if let Some(parent) = shard.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .open(shard)?;
+    let len = file.metadata()?.len();
+    let mut record = Vec::with_capacity(line.len() + 1);
+    let mut last = [0u8];
+    if len > 0 {
+        file.read_exact_at(&mut last, len - 1)?;
+        if last[0] != b'\n' {
+            record.push(b'\n');
+        }
+    }
+    record.extend_from_slice(line);
+    file.write_all(&record)?;
+    file.sync_data()
+}
+
+/// one bounded step of receipt retention: removes stale locks and moves settled receipts past retention into
+/// their expired shard. the exclusive prune guard proves no holder or waiter exists, so a removed lock is
+/// recreated by its next user; pending receipts stay until they settle.
+pub(crate) fn prune(scan: &mut Option<fs::ReadDir>) {
+    const ENTRIES_PER_SWEEP: usize = 4096;
     let Ok(dir) = paths::require_state_dir().map(|dir| dir.join("launch-receipts")) else {
         return;
     };
@@ -396,18 +472,40 @@ pub(crate) fn prune_orphan_locks(scan: &mut Option<fs::ReadDir>) {
         };
         let Ok(entry) = entry else { continue };
         let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "lock") {
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
             continue;
-        }
-        let receipt = path.with_extension("json");
-        if receipt.exists() || !stale(&path) {
+        };
+        if !matches!(ext, "lock" | "json") || !stale(&path) {
             continue;
         }
         let Ok(Some(_guard)) = crate::launch_attempt::lock_pruning(&dir) else {
             continue;
         };
-        if !receipt.exists() && stale(&path) {
-            let _ = fs::remove_file(path);
+        // a writer may have refreshed it between the first look and the guard
+        if !stale(&path) {
+            continue;
+        }
+        if ext == "lock" {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        let Some(token) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(receipt) = serde_json::from_slice::<PendingLaunchReceipt>(&bytes) else {
+            continue;
+        };
+        if receipt.pending || receipt.launch_token != token {
+            continue;
+        }
+        let Ok(mut line) = serde_json::to_vec(&receipt) else {
+            continue;
+        };
+        line.push(b'\n');
+        let appended = append_record(&expired_shard(&dir, token), &line);
+        if appended.is_ok() {
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -431,7 +529,7 @@ fn read_receipt(token: &str, apply_expiry: bool) -> Result<Option<PendingLaunchR
     let path = receipt_path(token)?;
     let mut file = match fs::File::open(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return read_expired(token),
         Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
     };
     let mut bytes = Vec::new();
@@ -505,7 +603,6 @@ mod tests {
         let orphan_path = receipt_path("lt-orphan").unwrap();
         let lock = crate::launch_attempt::lock_receipt(&orphan_path).unwrap();
         let lock_path = orphan_path.with_extension("lock");
-        let stored = fs::read(&path).unwrap();
         let mut scan = None;
         for file in [&path, &lock_path] {
             fs::File::options()
@@ -538,7 +635,7 @@ mod tests {
             line.clear();
             assert_ne!(output.read_line(&mut line).unwrap(), 0);
         }
-        prune_orphan_locks(&mut scan);
+        prune(&mut scan);
         assert_eq!(fs::metadata(&lock_path).unwrap().ino(), inode);
         assert_eq!(recall("lt-prune-race").unwrap().unwrap().exit_code, Some(7));
         drop(lock);
@@ -546,7 +643,7 @@ mod tests {
             line.clear();
             assert_ne!(output.read_line(&mut line).unwrap(), 0);
         }
-        prune_orphan_locks(&mut scan);
+        prune(&mut scan);
         assert_eq!(fs::metadata(&lock_path).unwrap().ino(), inode);
         let contender = fs::File::options()
             .read(true)
@@ -561,11 +658,22 @@ mod tests {
         assert_eq!(recall("lt-prune-race").unwrap().unwrap().exit_code, Some(7));
         child.stdin.take().unwrap().write_all(b"x").unwrap();
         assert!(child.wait().unwrap().success());
-        prune_orphan_locks(&mut scan);
+        // an earlier append cut short by a full disk leaves an unterminated tail
+        let shard = expired_shard(path.parent().unwrap(), "lt-prune-race");
+        fs::create_dir_all(shard.parent().unwrap()).unwrap();
+        fs::write(
+            &shard,
+            b"{\"status\":\"finished\",\"pending\":false,\"launch_token\":\"lt-prune-race\",\"worktree\":\"\xe2",
+        )
+        .unwrap();
+        prune(&mut scan);
         assert!(!lock_path.exists());
-        assert_eq!(fs::read(&path).unwrap(), stored);
+        assert!(!path.exists());
+        resolve("lt-prune-race", "local", "s2").unwrap();
+        assert!(!path.exists());
         let expired = recall("lt-prune-race").unwrap().unwrap();
         assert_eq!(expired.status, "expired");
+        assert_eq!(expired.session_id.as_deref(), Some("s1"));
         assert_eq!(expired.exit_code, Some(7));
     }
 

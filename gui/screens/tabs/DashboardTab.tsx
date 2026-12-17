@@ -1,9 +1,10 @@
 import { useWorkspaceInsets } from '~/interface/tm/workspace/insets'
+import { WorkspaceTabCommand } from '~/interface/tm/workspace/WorkspaceTabCommand'
 import type { SectionProps } from '~/interface/tm/workspace/sections'
 import { IS_MACOS } from '~/features/tm/platform'
 import { Loader } from '~/interface/Loader'
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link, systemColor, useCommand, type Href } from 'one'
+import { Link, systemColor, type Href } from 'one'
 import { useTeamMachineCommands, useTeamMachineMachineRows } from '~/features/tm/store'
 import { useMachineConfigCatalogGlobals } from '~/features/workspace/useWorkspace'
 import { useWorkspaceRoute } from '~/interface/tm/workspace/useWorkspaceRoute'
@@ -58,7 +59,7 @@ import { ActionButton, Section, Select as ShellSelect, Switch as ShellSwitch } f
 import { useShellOverviewCards, useShellOverviewCardsSource } from '~/interface/tm/useShellOverviewCards'
 import { style } from 'one'
 import * as UI from 'one/ui'
-import { column, fill, quietScroll, row, scrollY, singleLine, smallButton, textSize } from '~/interface/layout'
+import { clearingTabBar, column, fill, quietScroll, row, scrollY, singleLine, smallButton, textSize } from '~/interface/layout'
 import { ink } from '~/interface/ink'
 
 const sidebarScroll = style(scrollY, quietScroll, fill, { minHeight: 0 })
@@ -74,7 +75,7 @@ const scopeBackText = style(textSize[2], { fontWeight: '500', color: 'var(--colo
 
 const panelBackground = 'light-dark(rgba(0, 0, 0, 0.035), rgba(255, 255, 255, 0.055))'
 
-const dashboardScrollContent = style(column, { alignItems: 'center', paddingBottom: 48 })
+const dashboardScrollContent = style(column, { alignItems: 'center', paddingBottom: clearingTabBar(48) })
 
 const dashboard = style(column, {
   width: '100%',
@@ -314,8 +315,8 @@ export function DashboardSidebar({ selection }: Pick<SectionProps, 'selection'>)
       })
     }
   }, [orderedScopes, scope, selectScope])
-  useCommand('chat.previous', () => stepScope(-1), { enabled: tabActive && orderedScopes.length > 1 })
-  useCommand('chat.next', () => stepScope(1), { enabled: tabActive && orderedScopes.length > 1 })
+  const prevScope = useCallback(() => stepScope(-1), [stepScope])
+  const nextScope = useCallback(() => stepScope(1), [stepScope])
   const handleSidebarKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     const { key } = event
     if (key === 'ArrowDown') {
@@ -345,6 +346,8 @@ export function DashboardSidebar({ selection }: Pick<SectionProps, 'selection'>)
   )
   return (
     <div {...sidebarScroll} ref={sidebarElRef} data-testid="dashboard-sidebar" onKeyDown={handleSidebarKeyDown}>
+      <WorkspaceTabCommand tab="dashboard" id="chat.previous" onRun={prevScope} enabled={orderedScopes.length > 1} />
+      <WorkspaceTabCommand tab="dashboard" id="chat.next" onRun={nextScope} enabled={orderedScopes.length > 1} />
       <div {...sidebarBody} style={top ? { paddingTop: top } : undefined}>
         <SidebarRow
           testID="dashboard-scope-overview"

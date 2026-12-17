@@ -29,6 +29,7 @@ import type {
   AgentSpawnKind,
 } from "~/features/tm/types";
 import { MOBILE_CREATE_SHEET } from "./createSheetPresentation";
+import { FolderBrowser } from "./FolderBrowser";
 import {
   NativeActionRow,
   NativeChoice,
@@ -172,6 +173,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   smartRoutingResetKey,
   launchContext = "fresh",
   hasSource = false,
+  presetProvider = false,
   sourceSlug,
   child = false,
   onLaunchContextChange,
@@ -230,6 +232,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   selectedProfileId?: string;
   workspaceId?: string;
   workspaces?: WorkspaceMenuItem[];
+  // no workspace exists yet, so the phone explains how to add one instead of offering a launch.
   onWorkspaceSelect?: (id: string) => void;
   createTree?: boolean;
   canCreateTree?: boolean;
@@ -239,6 +242,8 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   smartRoutingResetKey?: string;
   launchContext?: "fresh" | ApiHandoffFidelity;
   hasSource?: boolean;
+  // the sheet opens on a chosen provider, so the remembered Group mode does not apply
+  presetProvider?: boolean;
   sourceSlug?: string;
   // a child launches under its source chat rather than handing it off
   child?: boolean;
@@ -317,13 +322,15 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   const rememberedWhoMode = useLaunchWhoModePref();
   const [whoModeOverride, setWhoModeOverride] = useState<WhoMode | undefined>(undefined);
   const [message, setMessage] = useState("");
+  const [browsingFolder, setBrowsingFolder] = useState(false);
   const advancedOpen = useNewChatAdvancedPref();
   const customSelected = !!selectedLaunchTarget?.customAgent;
   const groupSelected = selectedLaunchTarget?.kind === "group";
   const runnerSelected = selectedLaunchTarget?.kind === "runner";
   const hasGroups = groupLaunchTargets.length > 0;
   const hasAgents = profiles.length > 0;
-  const defaultWhoMode: WhoMode = !hasSource && rememberedWhoMode === "group" && hasGroups ? "group" : "model";
+  const whoPreset = hasSource || presetProvider;
+  const defaultWhoMode: WhoMode = !whoPreset && rememberedWhoMode === "group" && hasGroups ? "group" : "model";
   const activeWhoMode: WhoMode = whoModeOverride ?? (groupSelected && hasGroups ? "group" : defaultWhoMode);
   const inFallbackMode = fallbacks.length > 1;
   const hasHandoff = launchContext !== "fresh";
@@ -384,11 +391,11 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   // align the underlying spawn target with the device's remembered Who mode
   // on fresh New Chat opens when no explicit override was set yet.
   useEffect(() => {
-    if (!open || hasSource || whoModeOverride || inFallbackMode) return;
+    if (!open || whoPreset || whoModeOverride || inFallbackMode) return;
     if (defaultWhoMode === "group" && hasGroups && !groupSelected) {
       selectLaunchTarget(groupLaunchTargets[0]);
     }
-  }, [open, hasSource, whoModeOverride, inFallbackMode, defaultWhoMode, hasGroups, groupSelected]);
+  }, [open, whoPreset, whoModeOverride, inFallbackMode, defaultWhoMode, hasGroups, groupSelected]);
 
   // discard an account choice when switching machines resets smart routing.
   useEffect(() => {
@@ -655,6 +662,26 @@ const NewSessionDialogView = memo(function NewSessionDialog({
       onChange={(next) => onCreateTreeChange?.(next)}
     />
   );
+  // a chosen folder runs on this machine, so the browser lists its folders
+  const selfMachineId = machines?.find((machine) => machine.isSelf)?.id;
+  const folderRow = checkout?.folder !== undefined ? (
+    <NativeActionRow
+      label={checkout.folder === '~' ? 'Home' : checkout.folder.split('/').filter(Boolean).pop() || 'Choose Folder…'}
+      systemImage="folder"
+      onPress={() => setBrowsingFolder(true)}
+    />
+  ) : null;
+  const folderBrowser = browsingFolder && checkout && selfMachineId ? (
+    <FolderBrowser
+      machineId={selfMachineId}
+      initialPath={checkout.folder?.trim() || checkout.defaultTree?.path}
+      onChoose={(folder) => {
+        setBrowsingFolder(false);
+        checkout.useFolder(folder);
+      }}
+      onCancel={() => setBrowsingFolder(false)}
+    />
+  ) : null;
   const whereRows = checkout?.defaultTree ? (
     <>
       {showShellRow ? (
@@ -671,7 +698,10 @@ const NewSessionDialogView = memo(function NewSessionDialog({
         options={checkoutChoices({ checkout, canCreateTree, machines, selectedMachineId })
           .map((item) => ({ value: item.id, label: item.title, disabled: item.disabled }))}
         selection={checkoutSelection({ checkout, createTree })}
-        onSelect={(id) => chooseCheckout({ checkout, onCreateTreeChange }, id)}
+        onSelect={(id) => {
+          if (id === 'folder') setBrowsingFolder(true)
+          else chooseCheckout({ checkout, onCreateTreeChange }, id)
+        }}
         menu
       />
       {createTree ? (
@@ -685,9 +715,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
           />
           <NativeTextField prompt="Branch" text={branch} onChange={(next) => onBranchChange?.(next)} />
         </>
-      ) : checkout.folder !== undefined ? (
-        <NativeTextField prompt="/path/to/folder" text={checkout.folder} onChange={checkout.onFolderChange} />
-      ) : null}
+      ) : folderRow}
     </>
   ) : (
     <>
@@ -708,7 +736,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
           <NativeTextField prompt="Branch" text={branch} onChange={(next) => onBranchChange?.(next)} />
           <NativeTextField prompt="Path (optional)" text={path} onChange={(next) => onPathChange?.(next)} />
         </>
-      ) : null}
+      ) : folderRow}
     </>
   );
   // where and who share one untitled group; only an ordered fallback list needs its own titled group.
@@ -1080,6 +1108,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   );
 
   return (
+    <>
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
@@ -1097,6 +1126,8 @@ const NewSessionDialogView = memo(function NewSessionDialog({
     >
       {MOBILE_CREATE_SHEET ? nativeBody : desktopBody}
     </Dialog>
+    {folderBrowser}
+    </>
   );
 }, sameWhileClosed)
 

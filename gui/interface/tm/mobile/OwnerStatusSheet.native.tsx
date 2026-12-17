@@ -149,13 +149,13 @@ const OwnerStatusSheetBody = memo(function OwnerStatusSheetBody({
   }
 
   const canSave = draftReady && !voice.isBusy
-  const voiceLabel = voice.phase === 'recording'
-    ? 'Stop dictation'
-    : voice.phase === 'stopping'
-      ? 'Transcribing…'
-      : voice.isBusy
-        ? 'Starting mic…'
-        : 'Dictate'
+  const voiceLabel = {
+    idle: 'Dictate',
+    starting: 'Starting mic…',
+    loading: 'Listening · Loading model…',
+    recording: 'Stop dictation',
+    stopping: 'Transcribing…',
+  }[voice.phase]
 
   const handleSaveRef = useRef(handleSave)
   useInsertionEffect(() => {

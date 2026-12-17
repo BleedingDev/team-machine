@@ -2,6 +2,7 @@ import { nowMs } from '~/features/tm/now'
 import { IS_MACOS, IS_MOBILE, IS_WEB } from '~/features/tm/platform'
 import { LoadingSurface, PlaceholderLines } from '~/interface/Loader'
 import { WorkingSpinner } from '../Spinner'
+import { useMacListOverscan } from '../useMacListOverscan'
 import { RunningElapsed } from '../RunningElapsed'
 import { sameSessionMarks } from '../SessionModelChip'
 import { SessionMention } from '../MentionText'
@@ -11,7 +12,7 @@ import { HandoffDividerRow, PendingHandoffRow } from './PendingHandoffRow'
 import { usePredecessorChatRows } from './predecessorChat'
 import { One, useSafeAreaInsets, useSystemScheme, style, systemColor, type Value, type VirtualListHandle, type VirtualListMotion, type VirtualListProps } from 'one'
 import * as UI from 'one/ui'
-import { Values } from 'one/values'
+import { Values, useValue } from 'one/values'
 import { Skinned } from 'one/skin'
 import { useAppSkinId } from '~/interface/skins/skinPref'
 import { Icons } from '~/interface/icons'
@@ -147,12 +148,15 @@ const EVENT_CHEVRON_SIZE = 15
 // an open activity group's line falls under its chevron
 const EVENT_CARD_INSET = EVENT_ICON_HANG + 18 / 2 - 1
 
+// every activity line, a header or a call inside an open group, keeps one height
+const ACTIVITY_ROW = DESKTOP ? 32 : 30
+
 // every activity row's header: notices, a turn's tool burst, finished work and fleet calls
 const activityHeader = style(row, {
   alignItems: 'center',
   gap: 8,
   minWidth: 0,
-  minHeight: IS_MACOS ? 28 : 30,
+  minHeight: ACTIVITY_ROW,
   marginLeft: EVENT_ICON_HANG,
 })
 const pressableActivityHeader = style(activityHeader, { userSelect: 'none', opacity: { default: 1, active: 0.55 } })
@@ -172,9 +176,7 @@ const activityFailure = style({ color: 'var(--red10)', fontWeight: '400' })
 
 const noticeDetail = style(textSize[2], {
   fontFamily: 'system-ui',
-  fontSize: CHAT_TEXT.detail,
-  lineHeight: `${CHAT_TEXT.detailLineHeight}px`,
-  color: 'var(--color10)',
+  ...ACTIVITY_INK,
   padding: '4px 0',
 })
 const noticeSummary = style(noticeDetail, { whiteSpace: 'pre-wrap' })
@@ -271,20 +273,18 @@ function DisclosureDetails({ expanded, children }: { expanded: boolean; children
 
 const firstHiddenCallsLabel = style(textSize[2], {
   fontFamily: 'system-ui',
-  fontSize: CHAT_TEXT.detail,
-  lineHeight: `${CHAT_TEXT.detailLineHeight}px`,
+  fontSize: CHAT_TEXT.label,
+  lineHeight: `${CHAT_TEXT.labelLineHeight}px`,
   fontWeight: '400',
   color: 'var(--color8)',
-  padding: '4px 0',
 })
 
 const EARLIER_REVEAL_PAGE = 20
 
 const earlierRevealButton = style(row, {
   alignItems: 'center',
-  gap: 2,
-  minHeight: 26,
-  padding: '2px 0',
+  gap: 8,
+  minHeight: ACTIVITY_ROW,
   alignSelf: 'flex-start',
   userSelect: 'none',
   opacity: { default: 1, active: 0.55 },
@@ -293,15 +293,14 @@ const earlierRevealButton = style(row, {
 const eventItemRow = style(row, {
   alignItems: 'center',
   gap: 8,
-  minHeight: 27,
-  padding: '4px 0',
+  minHeight: ACTIVITY_ROW,
   userSelect: 'none',
   opacity: { default: 1, active: 0.55 },
 })
 
 const eventItemText = style(textSize[2], fill, singleLine, {
-  fontSize: CHAT_TEXT.detail,
-  lineHeight: `${CHAT_TEXT.detailLineHeight - 1}px`,
+  fontSize: CHAT_TEXT.label,
+  lineHeight: `${CHAT_TEXT.labelLineHeight}px`,
   color: 'var(--color11)',
   fontFamily: 'var(--f-family-mono)',
   minWidth: 0,
@@ -340,11 +339,6 @@ const fleetItemTarget = style(fleetItemLabel, activityAnnotation, {
 
 const fleetItemMention = style(fleetItemTarget, {
   color: systemColor.systemBlue,
-})
-
-const fleetItemMeta = style(fleetItemTarget, {
-  fontSize: CHAT_TEXT.detail,
-  lineHeight: `${CHAT_TEXT.detailLineHeight}px`,
 })
 
 const fleetItemMessageWrap = style(column, {
@@ -464,8 +458,8 @@ const outgoingRetry = style(column, {
 const outgoingNote = style(textSize[1], singleLine, {
   marginTop: 3,
   fontFamily: 'system-ui',
-  fontSize: 12,
-  lineHeight: '16px',
+  fontSize: CHAT_TEXT.detail,
+  lineHeight: `${CHAT_TEXT.detailLineHeight}px`,
   color: 'var(--color10)',
   paddingRight: 6,
   maxWidth: '82%',
@@ -594,7 +588,8 @@ const senderLabelText = style(textSize[1], singleLine, {
 
 const answerQuestion = style(textSize[2], {
   color: 'var(--color10)',
-  lineHeight: '16px',
+  fontSize: CHAT_TEXT.label,
+  lineHeight: `${CHAT_TEXT.labelLineHeight}px`,
   marginBottom: 4,
 })
 
@@ -645,7 +640,8 @@ const questionRow = style(column, {
 const questionPrompt = style(textSize[4], {
   userSelect: 'text',
   color: 'var(--color12)',
-  lineHeight: '21px',
+  fontSize: CHAT_TEXT.body,
+  lineHeight: `${CHAT_TEXT.bodyLineHeight}px`,
   fontWeight: '600',
   minWidth: 0,
 })
@@ -661,6 +657,8 @@ const questionOption = style(column, {
 
 const questionOptionLabel = style(textSize[3], {
   userSelect: 'text',
+  fontSize: CHAT_TEXT.body,
+  lineHeight: `${CHAT_TEXT.bodyLineHeight}px`,
   fontWeight: '600',
   color: 'var(--color12)',
 })
@@ -673,7 +671,8 @@ const answerStatusLabel = style(textSize[2], {
 const questionOptionDescription = style(textSize[2], {
   userSelect: 'text',
   color: 'var(--color10)',
-  lineHeight: '18px',
+  fontSize: CHAT_TEXT.label,
+  lineHeight: `${CHAT_TEXT.labelLineHeight}px`,
 })
 
 // MOBILE_COMPOSER_LIST_GAP is the docking geometry every surface shares (it also
@@ -684,7 +683,7 @@ const questionOptionDescription = style(textSize[2], {
 const CHAT_COMPOSER_BREATHING_ROOM = 27
 const SESSION_FEED_INITIAL_ROWS = 18
 const MOBILE_SESSION_FEED_INITIAL_ROWS = 15
-const MAC_SESSION_FEED_INITIAL_ROWS = 12
+const MAC_SESSION_FEED_INITIAL_ROWS = 8
 const MAC_SESSION_FEED_ESTIMATED_ROW_HEIGHT = 96
 const MAC_SESSION_FEED_OVERSCAN = 1.0
 const MAC_SESSION_FEED_PREFETCH_LOOKAHEAD = 10
@@ -721,15 +720,24 @@ const stillMotion: VirtualListMotion = { append: null, insert: null, move: null,
 const tailThreshold = { threshold: '5%' }
 type FeedScrollEvent = Parameters<NonNullable<VirtualListProps<ChatRow>['onScroll']>>[0]
 
-function TranscriptList({ reserve, restingReserve, topInset, footer, ...props }: VirtualListProps<ChatRow> & {
+function TranscriptList({ reserve, restingReserve, topInset, footer, prefetchLookahead, ...props }: VirtualListProps<ChatRow> & {
   reserve: Value<number>
   restingReserve: number
   topInset: number
 }) {
   const { bottom, spacer } = useFeedTail(reserve, restingReserve)
+  const overscan = useMacListOverscan(MAC_SESSION_FEED_OVERSCAN)
   const contentInset = useMemo(() => ({ top: topInset, bottom }), [bottom, topInset])
   const listFooter = useMemo(() => (spacer ? <>{footer}{spacer}</> : footer), [footer, spacer])
-  return <UI.VirtualList {...props} overscan={IS_MACOS ? MAC_SESSION_FEED_OVERSCAN : undefined} contentInset={contentInset} footer={listFooter} />
+  return (
+    <UI.VirtualList
+      {...props}
+      overscan={IS_MACOS ? overscan : undefined}
+      prefetchLookahead={IS_MACOS ? (overscan ? prefetchLookahead : 0) : prefetchLookahead}
+      contentInset={contentInset}
+      footer={listFooter}
+    />
+  )
 }
 
 type FeedRowFlagsSnapshot = {
@@ -1054,8 +1062,7 @@ const SessionFeedBody = memo(function SessionFeedBody({
       })
     }, 320)
   })
-  const [atBottom, setAtBottom] = useState(true)
-  const atBottomRef = useRef(true)
+  const atBottom = useValue(true)
   const draggingRef = useRef(false)
   const momentumRef = useRef(false)
   const feedContentHeightRef = useRef(0)
@@ -1112,10 +1119,7 @@ const SessionFeedBody = memo(function SessionFeedBody({
   // remain deferred until the scroll settles.
   const trackZeroScroll = useZeroScrollActivity(active)
   const updateFeedPosition = (y: number, followingEnd: boolean) => {
-    if (followingEnd !== atBottomRef.current) {
-      atBottomRef.current = followingEnd
-      startTransition(() => setAtBottom(followingEnd))
-    }
+    atBottom.set(followingEnd)
     if (y > 128) canRequestOlderRef.current = true
     if (y <= 96 && !followingEnd) requestOlder()
   }
@@ -1173,17 +1177,14 @@ const SessionFeedBody = memo(function SessionFeedBody({
     if (!listRef.current) return
     onMomentumScrollEnd()
     canRequestOlderRef.current = false
-    if (!atBottomRef.current) {
-      atBottomRef.current = true
-      setAtBottom(true)
-    }
+    atBottom.set(true)
     listRef.current.scrollToEnd({ animated: true })
   })
   // sending a message while scrolled up jumps to the bottom just like tapping the scroll-to-bottom button.
   useEffect(() => onSessionSend((sentSessionId) => {
     if (sentSessionId !== sessionId) return
-    if (!atBottomRef.current) jumpToLatest()
-  }), [jumpToLatest, sessionId])
+    if (!atBottom.get()) jumpToLatest()
+  }), [atBottom, jumpToLatest, sessionId])
   const reportPreparedLayout = useStableCallback(() => {
     if (feedViewportHeightRef.current > 0 && feedContentHeightRef.current > 0) onPreparedLayout?.()
   })
@@ -1405,7 +1406,7 @@ const SessionFeedBody = memo(function SessionFeedBody({
             footer={listFooter}
           />
           <JumpToLatest
-            visible={!atBottom}
+            atBottom={atBottom}
             bottom={composerHeight + occupiedExtra + JUMP_TO_LATEST_GAP}
             onPress={jumpToLatest}
           />
@@ -2632,7 +2633,7 @@ const FleetRowContent = memo(function FleetRowContent({
                     {display.prefix}
                   </span>
                   {subject}
-                  {display.marks ? null : display.meta ? <span {...fleetItemMeta} aria-hidden="true">{display.meta}</span> : null}
+                  {display.marks ? null : display.meta ? <span {...fleetItemTarget} aria-hidden="true">{display.meta}</span> : null}
                 </div>
               </UI.Button>
               {messageBody ? (
@@ -2640,7 +2641,7 @@ const FleetRowContent = memo(function FleetRowContent({
                   <div {...fleetItemMessageWrap}>
                     <MessageMenu text={messageBody}>
                       <ClampedDetail text={messageBody}>
-                        {(shown) => <AssistantMarkdown text={shown} sessionId={sessionId} compact />}
+                        {(shown) => <AssistantMarkdown text={shown} sessionId={sessionId} />}
                       </ClampedDetail>
                     </MessageMenu>
                   </div>

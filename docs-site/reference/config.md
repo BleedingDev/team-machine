@@ -83,9 +83,11 @@ Model and environment used by `tm session resume` query matching.
 | Key | Type | Notes |
 | --- | --- | --- |
 | `command` | string[] | Executable and arguments before the model-specific matcher flags. |
-| `confirm_after_secs` | integer |  |
+| `confirm_after_secs` | integer | Optional age limit (in seconds since exit) after which resuming a closed session asks for confirmation. Unset (the default) never requires confirmation based on age. |
+| `confirm_after_secs_by_provider` | map<string, integer> | Optional per-provider override for `confirm_after_secs` (keyed by provider or harness name, e.g. `codex` or `claude`). A `null` entry disables age confirmation for that provider even when `confirm_after_secs` is set. |
 | `env` | map<string, string> | Extra environment handed to the spawned matcher CLI. The common case is selecting a specific account: a custom `claude` setup uses `CLAUDE_CONFIG_DIR` (work vs personal); codex uses `CODEX_HOME`; an `api://` model reads `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / etc. Without this, resume runs the bare CLI under whatever config is the default, which may have stale/absent credentials. Values expand a leading `~` and `$HOME`. Merged over the inherited environment. |
 | `model` | string | Model URI for the matcher: "sidecar:<cli>[/<model>]" \| "api://<provider>/<model>". `sidecar:pi/deepseek/deepseek-v4` runs `pi -p` headless against deepseek-v4. Unset turns the matcher off. |
+| `refuse_finished_relaunch` | boolean | When true, non-human actors are refused when relaunching or respawning a finished session. Defaults to false (opt-in). |
 
 ### `session`
 
@@ -163,6 +165,7 @@ Managed worktree idle windows, setup hooks and retirement cleanup.
 | Key | Type | Notes |
 | --- | --- | --- |
 | `archive_expire_hours` | integer | Hours a released tree's edits, untracked work and ignored evidence stay in `~/.worktrees/.archive` before the sweep purges them. Regenerable ignored output is staged at retirement for background deletion. |
+| `base_branch` | string | Branch a new tree starts from, freshly fetched, when no base is given; absent uses main. A repository whose work lands on a queue branch ahead of main names that branch. |
 | `clean_idle` | string | Idle grace before a clean published managed tree is removed. |
 | `cleanup_batch_size` | integer | Maximum background deletion commands per sweep, including strip batches. (default: `32`) |
 | `default_for_run` | boolean | When true, `tm run` creates a worktree unless `--in-place` is set. (default: `false`) |

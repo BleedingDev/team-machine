@@ -1,9 +1,10 @@
 import { Loader } from '~/interface/Loader'
-import { One, useCommand, useGlobalSearchParams, useParams, usePathname, useRouter, type Href } from 'one'
+import { One, useLocalSearchParams, useParams, usePathname, useRouter, type Href } from 'one'
 import { inferLanguageFromPath } from 'one/code'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useCodeStore, useCodeWorkspace } from '~/interface/tm/workspace/codeStore'
 import { useWorkspaceInsets } from '~/interface/tm/workspace/insets'
+import { WorkspaceTabCommand } from '~/interface/tm/workspace/WorkspaceTabCommand'
 import type { SectionProps } from '~/interface/tm/workspace/sections'
 import { style } from 'one'
 import * as UI from 'one/ui'
@@ -26,12 +27,8 @@ import { fetchWorkspaceSource, fetchWorkspaceTree, type WorkspaceEntry } from '~
 import {
   ArrowLeft,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   FileDiff,
-  FileText,
-  Folder,
-  Image as ImageIcon,
   MessageCircle,
   RefreshCw,
 } from '~/interface/icons/lucide'
@@ -42,12 +39,11 @@ import {
   splitPatchForNativeDiff,
 } from '~/interface/tm/diffPatch'
 import { Segmented, Select } from '~/interface/tm/shellParts'
-import { SidebarControlBand, SIDEBAR_ROW_INSET, SIDEBAR_ROW_PADDING, SIDEBAR_ROW_RADIUS, SIDEBAR_TEXT_INSET } from '~/interface/tm/sidebarParts'
-import { SIDEBAR_SELECTED_BACKGROUND } from '~/interface/tm/workspace/appearance'
+import { SidebarControlBand, SIDEBAR_TEXT_INSET } from '~/interface/tm/sidebarParts'
 import { useShadowScheme } from '~/interface/tm/style'
+import { EmptyState } from '~/interface/tm/EmptyState'
 import { paceSummary, type PaceWindow } from '~/interface/tm/codePace'
 import { OverviewCard, OverviewHeadline, OverviewStat, OverviewStats } from '~/interface/tm/OverviewCard'
-import { formatByteCount } from '~/interface/tm/overviewModel'
 import { clockTime, dayHeading, dayKey, hourLabel } from '~/interface/tm/textUtils'
 import {
   codeFolder,
@@ -70,9 +66,10 @@ import {
   type DiffState,
   type Read,
 } from '~/interface/tm/codeState'
-import { clamp, clearingTabBar, column, fill, quietScroll, row, scrollY, singleLine, textSize } from '~/interface/layout'
+import { clearingTabBar, column, fill, quietScroll, row, scrollY, singleLine, textSize } from '~/interface/layout'
 import { useMountAsScrolled } from '~/interface/useMountAsScrolled'
 import { ink } from '~/interface/ink'
+import { codeDetailSubtitle, FolderRows, PressRow, StatusLine, type Tone } from '~/interface/tm/codeRows'
 
 const codeSidebar = style(column, {
   flexShrink: 0, height: '100%', minHeight: 0, overflow: 'hidden', backgroundColor: 'var(--color1)',
@@ -93,30 +90,6 @@ const codeCompactTitle = style(textSize[2], fill, singleLine, {
   color: ink.label,
 })
 const embeddedCodeFrame = { borderWidth: 0, borderRadius: 0 } as const
-const pressableRow = style(row, {
-  marginLeft: SIDEBAR_ROW_INSET,
-  marginRight: SIDEBAR_ROW_INSET,
-  paddingLeft: SIDEBAR_ROW_PADDING,
-  paddingRight: SIDEBAR_ROW_PADDING,
-  paddingTop: 5,
-  paddingBottom: 5,
-  minHeight: 34,
-  borderRadius: SIDEBAR_ROW_RADIUS,
-  alignItems: 'center',
-  gap: 'var(--c-space-2)',
-  backgroundColor: {
-    default: 'transparent',
-    hover: ink.hover,
-    active: ink.pressed,
-  },
-})
-const selectedRow = style(pressableRow, {
-  backgroundColor: {
-    default: SIDEBAR_SELECTED_BACKGROUND,
-    hover: SIDEBAR_SELECTED_BACKGROUND,
-    active: SIDEBAR_SELECTED_BACKGROUND,
-  },
-})
 const iconButton = style(column, {
   width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center',
   backgroundColor: {
@@ -200,8 +173,6 @@ const codeDetailColumn = style(column, fill, {
 
 const codeDetailText = style(textSize[5], singleLine, { fontWeight: '600' })
 
-const codeDetailSubtitle = style(textSize[2], singleLine, { color: 'var(--color10)' })
-
 const emptyDetailColumn = style(column, fill, {
   alignItems: 'center',
   justifyContent: 'center',
@@ -210,9 +181,6 @@ const emptyDetailColumn = style(column, fill, {
   paddingRight: 'var(--c-space-4)',
 })
 
-const emptyDetailText = style(textSize[5], { fontWeight: '600' })
-
-const emptyDetailHint = style(textSize[3], { color: 'var(--color10)', textAlign: 'center' })
 
 const commitBodyColumn = style(column, {})
 
@@ -249,11 +217,6 @@ const pickerRowFrame = style(row, {
 })
 const pickerLabel = style(textSize[2], { color: 'var(--color10)', width: 76, flexShrink: 0 })
 
-const pressRowLabel = style(textSize[3], clamp, { fontWeight: '500' })
-const singleLinePressRowLabel = style(textSize[3], singleLine, { fontWeight: '500' })
-
-const pressRowColumn = style(column, fill, { minWidth: 0 })
-
 const sectionLabelText = style(textSize[2], {
   fontWeight: '700',
   color: 'var(--color10)',
@@ -261,13 +224,6 @@ const sectionLabelText = style(textSize[2], {
   paddingRight: SIDEBAR_TEXT_INSET,
   paddingTop: 'var(--c-space-3)',
   paddingBottom: 'var(--c-space-1)',
-})
-
-const statusLineText = style(textSize[3], {
-  paddingTop: 'var(--c-space-3)',
-  paddingBottom: 'var(--c-space-3)',
-  paddingLeft: SIDEBAR_TEXT_INSET,
-  paddingRight: SIDEBAR_TEXT_INSET,
 })
 
 const deltaRow = style(row, { gap: 'var(--c-space-2)', flexShrink: 0 })
@@ -314,7 +270,7 @@ const NO_WORKTREES: WorktreeRow[] = []
 
 type Selection = CodeSelection
 type CodeMode = 'files' | 'commits'
-type Tone = 'muted' | 'danger'
+
 
 // the last read of a folder, file, or commit stays up on a revisit while the next read replaces it.
 
@@ -345,10 +301,6 @@ function commitGroups(commits: readonly ApiGitCommitSummary[]) {
   return groups
 }
 
-function sortedEntries(entries: readonly WorkspaceEntry[]) {
-  return entries.slice().sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name))
-}
-
 function joinPath(folder: string, name: string) {
   return folder ? `${folder}/${name}` : name
 }
@@ -362,9 +314,6 @@ function baseName(path: string) {
   const index = path.lastIndexOf('/')
   return index === -1 ? path : path.slice(index + 1)
 }
-
-const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic'])
-const isImageName = (name: string) => IMAGE_EXT.has(name.split('.').pop()?.toLowerCase() ?? '')
 
 type CodePaneRoute = {
   folder?: string
@@ -497,7 +446,7 @@ export type CodeWorkspace = ReturnType<typeof useCodePaneState>
 function ActiveCodeWorkspaceState({ wide, routed }: { wide: boolean; routed: boolean }) {
   const store = useCodeStore()
   const pathname = usePathname()
-  const { projectId, path, sha, change } = useGlobalSearchParams<{ projectId?: string; path?: string; sha?: string; change?: string }>()
+  const { projectId, path, sha, change } = useLocalSearchParams<{ projectId?: string; path?: string; sha?: string; change?: string }>()
   const selection: Selection = pathname.startsWith('/commit/') && sha
     ? { kind: 'commit', sha }
     : pathname === '/code/file' && path
@@ -505,6 +454,7 @@ function ActiveCodeWorkspaceState({ wide, routed }: { wide: boolean; routed: boo
       : null
   const folder = pathname === '/code/folder' ? path : selection?.kind === 'file' ? parentPath(selection.path) : undefined
   const state = useCodePaneState(wide, true, true, routed ? { folder, selection, projectId } : undefined)
+  store.seed(state)
   useLayoutEffect(() => { store.set(state) }, [state, store])
   return null
 }
@@ -790,8 +740,8 @@ function CodeList({
     next.click()
     if (focusRow) next.focus?.()
   }, [stepCommitSelection])
-  useCommand('chat.previous', () => stepCodeRow(-1), { enabled: inWorkspaceSidebar && codeActive })
-  useCommand('chat.next', () => stepCodeRow(1), { enabled: inWorkspaceSidebar && codeActive })
+  const prevCodeRow = useCallback(() => stepCodeRow(-1), [stepCodeRow])
+  const nextCodeRow = useCallback(() => stepCodeRow(1), [stepCodeRow])
   const handleCodeListKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (target?.matches('input, textarea, select, [contenteditable="true"]')) return
@@ -916,7 +866,12 @@ function CodeList({
             }
       }
     >
-      {inWorkspaceSidebar ? null : listControls}
+      {inWorkspaceSidebar ? (
+        <>
+          <WorkspaceTabCommand tab="code" id="chat.previous" onRun={prevCodeRow} />
+          <WorkspaceTabCommand tab="code" id="chat.next" onRun={nextCodeRow} />
+        </>
+      ) : listControls}
       <div {...codeListContent}>
         <div {...codeSidebarScroll}>
           {inWorkspaceSidebar ? listControls : null}
@@ -979,51 +934,19 @@ function FileRows({
     projectId ? fetchWorkspaceTree(client, projectId, folder) : Promise.resolve<WorkspaceEntry[]>([]),
   )
   const parent = parentPath(folder)
-  const up = folder ? (
-    <PressRow
-      label={parent ? baseName(parent) : repositoryName || 'Files'}
-      detail="Up"
-      icon={<ArrowLeft size={16} color="color11" />}
-      onPress={onBack ?? (() => onFolder(parent))}
-    />
-  ) : null
   if (!projectId) return <StatusLine text={synced ? 'Repositories appear when a project has a checkout.' : 'Loading…'} />
-  if (tree.status === 'loading') {
-    return (
-      <>
-        {up}
-        <StatusLine text="Loading…" />
-      </>
-    )
-  }
-  if (tree.status === 'error') {
-    return (
-      <>
-        {up}
-        <StatusLine text={tree.message} tone="danger" />
-      </>
-    )
-  }
-  const entries = sortedEntries(tree.value)
   return (
-    <>
-      {up}
-      {entries.length === 0 ? <StatusLine text={folder ? 'Empty folder' : 'No files'} /> : null}
-      {entries.map((entry) => {
+    <FolderRows
+      up={folder ? { label: parent ? baseName(parent) : repositoryName || 'Files', onPress: onBack ?? (() => onFolder(parent)) } : undefined}
+      read={tree}
+      empty={folder ? 'Empty folder' : 'No files'}
+      selectedName={selectedPath && parentPath(selectedPath) === folder ? baseName(selectedPath) : undefined}
+      onEntry={(entry) => {
         const path = joinPath(folder, entry.name)
-        return (
-          <PressRow
-            key={entry.name}
-            label={entry.name}
-            detail={entry.dir ? undefined : formatByteCount(entry.size) || undefined}
-            icon={entry.dir ? <Folder size={16} color="color11" /> : isImageName(entry.name) ? <ImageIcon size={16} color="color11" /> : <FileText size={16} color="color11" />}
-            trailing={entry.dir ? <ChevronRight size={16} color="color10" /> : undefined}
-            selected={!entry.dir && selectedPath === path}
-            onPress={() => (entry.dir ? onFolder(path) : onSelect({ kind: 'file', path }))}
-          />
-        )
-      })}
-    </>
+        if (entry.dir) onFolder(path)
+        else onSelect({ kind: 'file', path })
+      }}
+    />
   )
 }
 
@@ -1275,12 +1198,11 @@ function detailSubtitle(
 function EmptyDetail({ mode }: { mode: CodeMode }) {
   return (
     <div {...emptyDetailColumn}>
-      <span {...emptyDetailText}>
-        {mode === 'files' ? 'No file open' : 'No commit open'}
-      </span>
-      <span {...emptyDetailHint}>
-        {mode === 'files' ? 'Pick a file from the list.' : 'Pick a commit to see what changed.'}
-      </span>
+      <EmptyState
+        art="code"
+        title={mode === 'files' ? 'No file open' : 'No commit open'}
+        message={mode === 'files' ? 'Pick a file from the list.' : 'Pick a commit to see what changed.'}
+      />
     </div>
   )
 }
@@ -1456,62 +1378,6 @@ function EmptyDiff({ reason }: { reason?: 'binary' | 'large' } = {}) {
   )
 }
 
-const selectedPressRowLabel = style(pressRowLabel, {
-  color: ink.label,
-})
-const selectedSingleLinePressRowLabel = style(singleLinePressRowLabel, {
-  color: ink.label,
-})
-const selectedCodeDetailSubtitle = style(codeDetailSubtitle, {
-  color: ink.secondary,
-})
-
-function PressRow({
-  label,
-  detail,
-  icon,
-  trailing,
-  selected = false,
-  onPress,
-  lines = 1,
-}: {
-  label: string
-  detail?: string
-  icon?: ReactNode
-  trailing?: ReactNode
-  selected?: boolean
-  onPress: () => void
-  lines?: number
-}) {
-  return (
-    <UI.Button
-      {...(selected ? selectedRow : pressableRow)}
-      data-code-row=""
-      aria-label={detail ? `${label}, ${detail}` : label}
-      aria-pressed={selected}
-      onClick={onPress}
-    >
-      {icon}
-      <div {...pressRowColumn}>
-        <span
-          {...(lines === 1
-            ? (selected ? selectedSingleLinePressRowLabel : singleLinePressRowLabel)
-            : (selected ? selectedPressRowLabel : pressRowLabel))}
-          style={lines === 1 ? undefined : { WebkitLineClamp: lines }}
-        >
-          {label}
-        </span>
-        {detail ? (
-          <span {...(selected ? selectedCodeDetailSubtitle : codeDetailSubtitle)}>
-            {detail}
-          </span>
-        ) : null}
-      </div>
-      {trailing}
-    </UI.Button>
-  )
-}
-
 function IconButton({
   label,
   onPress,
@@ -1542,17 +1408,6 @@ function SectionLabel({ children }: { children: string }) {
   return (
     <span {...sectionLabelText}>
       {children}
-    </span>
-  )
-}
-
-function StatusLine({ text, tone = 'muted' }: { text: string; tone?: Tone }) {
-  return (
-    <span
-      {...statusLineText}
-      style={{ color: tone === 'danger' ? 'var(--red10)' : 'var(--color10)' }}
-    >
-      {text}
     </span>
   )
 }

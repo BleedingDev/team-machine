@@ -27,7 +27,19 @@ export default {
       })
     }
 
-
+    if (url.pathname.startsWith('/macos/v3/')) {
+      const name = url.pathname.slice('/macos/v3/'.length)
+      if (name !== 'appcast.xml' && !/^TeamMachine-v3-\d+\.\d+\.\d+-\d+\.dmg$/.test(name))
+        return new Response('not found', { status: 404 })
+      if (request.method !== 'GET' && request.method !== 'HEAD')
+        return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
+      const headers = new Headers()
+      for (const key of ['range', 'if-range', 'if-none-match', 'if-modified-since']) {
+        const value = request.headers.get(key)
+        if (value !== null) headers.set(key, value)
+      }
+      return fetch(`https://r2.sootsim.com/${PREFIX}${url.pathname}`, { method: request.method, headers })
+    }
     const parts = url.pathname.slice(1).split('/')
     const isManifest = parts.length === 3 && parts[2] === 'manifest.json'
     const isAsset = parts.length === 4 && parts[2] === 'assets'

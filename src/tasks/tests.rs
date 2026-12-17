@@ -1375,6 +1375,30 @@ fn archive_fence_rejects_a_claim_when_the_archive_moves_during_push() {
 }
 
 #[test]
+fn ownership_hydrates_promised_archive_blobs_only() {
+    let (_guard, _home) = crate::test_env::EnvGuard::isolated_home();
+    let temp = tempfile::tempdir().unwrap();
+    let (_, remote, clone) = archive_test_lanes(temp.path());
+    let (dir, lane) = lane_target(&clone);
+    let lane = lane.unwrap();
+    let task = sample();
+    let path = temp.path().join("task.md");
+    fs::write(&path, to_file_string(&task).unwrap()).unwrap();
+    let oid = git(&remote, &["hash-object", "-w", path.to_str().unwrap()]);
+    git(
+        &remote,
+        &["update-ref", &format!("{TASK_REF_PREFIX}{}", task.id), &oid],
+    );
+    let entry = format!("100644 blob {oid}\t{}.md\n", task.id);
+    let tree = git_input(&lane, &["mktree", "--missing"], entry.as_bytes()).unwrap();
+    git(&clone, &["update-ref", TASK_ARCHIVE_REF, &tree]);
+    let census = || ownership_lane_records(&dir, &lane, &TaskFilter::everything());
+    assert!(census().is_err());
+    git(&clone, &["config", "remote.origin.promisor", "true"]);
+    assert_eq!(census().unwrap()[0].id, task.id);
+}
+
+#[test]
 fn task_fetch_is_independent_of_unrelated_refs_and_fetch_head() {
     let (_guard, _home) = crate::test_env::EnvGuard::isolated_home();
     let temp = tempfile::tempdir().unwrap();

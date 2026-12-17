@@ -34,7 +34,6 @@ export type PipTrashController = {
     cornerRadiusPts: number,
     seed: number,
   ) => void
-  hasCardSnapshot: () => boolean
   updateCardDrag: (state: PipTrashCardDragState, onCardPresented?: () => void) => void
   cancelCardDrag: (onUnfolded?: () => void) => void
   launchThrow: (request: PipTrashThrowRequest) => void
@@ -182,10 +181,6 @@ export function usePipTrashOverlay(screen: Screen, dockInsets: Insets, warm = fa
     [ensureWorld],
   )
 
-  const hasCardSnapshot = useCallback(() => {
-    return worldRef.current?.hasCardSnapshot() ?? false
-  }, [])
-
   const updateCardDrag = useCallback(
     (state: PipTrashCardDragState, onCardPresented?: () => void) => {
       if (throwingRef.current) return
@@ -244,12 +239,11 @@ export function usePipTrashOverlay(screen: Screen, dockInsets: Insets, warm = fa
     () => ({
       prepare,
       setCardSnapshot,
-      hasCardSnapshot,
       updateCardDrag,
       cancelCardDrag,
       launchThrow,
     }),
-    [cancelCardDrag, hasCardSnapshot, launchThrow, prepare, setCardSnapshot, updateCardDrag],
+    [cancelCardDrag, launchThrow, prepare, setCardSnapshot, updateCardDrag],
   )
 
   const mounted = (visible || warm) && sceneWorld !== null

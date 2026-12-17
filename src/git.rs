@@ -99,6 +99,24 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     git_observed(repo, args, &mut |_| {})
 }
 
+fn has_repository(repo: &Path) -> bool {
+    crate::scope::in_git_project(repo) || repo.join("HEAD").is_file()
+}
+
+pub(crate) fn common_dir(repo: &Path) -> Result<PathBuf> {
+    if !has_repository(repo) {
+        bail!("not a git repository: {}", repo.display());
+    }
+    let dir = git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if dir.is_empty() {
+        bail!("empty git common directory for {}", repo.display());
+    }
+    Ok(PathBuf::from(dir))
+}
+
 fn git_observed(
     repo: &Path,
     args: &[&str],
@@ -190,6 +208,7 @@ pub(crate) fn toplevel_observed(
         format!("toplevel\0{}", path.display()),
         CHECKOUT_TTL,
         || {
+            crate::scope::git_toplevel(path)?;
             git_observed(path, &["rev-parse", "--show-toplevel"], observe)
                 .ok()
                 .filter(|s| !s.is_empty())
@@ -439,6 +458,9 @@ pub fn branch(repo: &Path) -> Option<String> {
 /// to decide what may see a repository's contents, so a stale answer would clear the wrong repo.
 pub fn origin_url(repo: &Path) -> Option<String> {
     let read = || {
+        if !has_repository(repo) {
+            return None;
+        }
         git(repo, &["remote", "get-url", "origin"])
             .ok()
             .filter(|url| !url.is_empty())

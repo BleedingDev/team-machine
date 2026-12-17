@@ -1181,6 +1181,13 @@
             "null"
           ]
         },
+        "exec_refusals": {
+          "description": "regular expressions on inline command arguments joined by spaces, mapped to refusal messages.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "simulators": {
           "description": "concurrent simulators; 0 means this machine runs none.",
           "type": [
@@ -2179,7 +2186,6 @@
           "type": "string"
         },
         "repository_project_id": {
-          "description": "receiver-owned Git identity, independent of the grant's project resource.",
           "type": "string"
         },
         "source_repository": {
@@ -3516,7 +3522,6 @@
       }
     },
     "HookFile": {
-      "description": "The TOML document shape: `[[rule]]` tables.",
       "type": "object",
       "properties": {
         "hooks": {
@@ -4512,22 +4517,22 @@
           ]
         },
         {
-          "description": "a configured probe goes to automatic execution for heavy admission\nand stays local for quiet timing measurement.",
+          "description": "goes to automatic execution for heavy admission; stays local for quiet timing.",
           "type": "string",
           "const": "probe"
         },
         {
-          "description": "needs macOS developer tools and builds from the checkout alone, so any\neligible Mac can run it from a copy of the checkout.",
+          "description": "needs macOS developer tools from checkout alone; any eligible Mac can run it.",
           "type": "string",
           "const": "mac"
         },
         {
-          "description": "a narrow probe (one tiny bounded command): runs here under\nresource-sized admission, beside full heavy slots, instead of\nqueueing like a full build.",
+          "description": "narrow bounded probe: runs locally under resource admission beside heavy slots.",
           "type": "string",
           "const": "narrow"
         },
         {
-          "description": "a bounded utility (copy, mkdir, a status read): runs in place with no\nwindow, so it never queues behind held quiet or heavy work.",
+          "description": "bounded utility: runs in place without a quiet or heavy window.",
           "type": "string",
           "const": "exempt"
         }
@@ -4879,12 +4884,29 @@
       "type": "object",
       "properties": {
         "confirm_after_secs": {
+          "description": "Optional age limit (in seconds since exit) after which resuming a closed\nsession asks for confirmation. Unset (the default) never requires\nconfirmation based on age.",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "confirm_after_secs_by_provider": {
+          "description": "Optional per-provider override for `confirm_after_secs` (keyed by\nprovider or harness name, e.g. `codex` or `claude`). A `null` entry\ndisables age confirmation for that provider even when\n`confirm_after_secs` is set.",
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "refuse_finished_relaunch": {
+          "description": "When true, non-human actors are refused when relaunching or respawning a\nfinished session. Defaults to false (opt-in).",
+          "type": "boolean"
         },
         "model": {
           "description": "Model URI for the matcher:\n  \"sidecar:<cli>[/<model>]\" | \"api://<provider>/<model>\".\n`sidecar:pi/deepseek/deepseek-v4` runs `pi -p` headless against\ndeepseek-v4. Unset turns the matcher off.",
@@ -5073,6 +5095,13 @@
           "description": "When true, `tm run` creates a worktree unless `--in-place` is set.",
           "type": "boolean",
           "default": false
+        },
+        "base_branch": {
+          "description": "Branch a new tree starts from, freshly fetched, when no base is given;\nabsent uses main. A repository whose work lands on a queue branch ahead\nof main names that branch.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "evidence_globs": {
           "description": "Path patterns of ignored files (e.g. proof files) that force retention\nunder `.archive` rather than being treated as purgeable caches in `.trash`.",

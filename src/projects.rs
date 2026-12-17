@@ -228,11 +228,20 @@ pub struct MappedCheckout {
 
 impl ProjectIdentity {
     pub fn derive(cwd: &Path) -> Option<Self> {
+        Self::for_launch(cwd, false)
+    }
+
+    pub(crate) fn for_launch(cwd: &Path, fresh_worktree: bool) -> Option<Self> {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         let toplevel = crate::git::toplevel(&canonical)?;
-        let root_commit = crate::git::root_commit(&toplevel)?;
-        let from_worktree =
-            crate::git::primary_worktree(&toplevel).is_some_and(|primary| primary != toplevel);
+        let primary = crate::git::primary_worktree(&toplevel).filter(|path| *path != toplevel);
+        // a linked checkout can still hold the previous history after a rewrite.
+        let root_commit = primary
+            .as_deref()
+            .filter(|_| fresh_worktree)
+            .and_then(crate::git::root_commit)
+            .or_else(|| crate::git::root_commit(&toplevel))?;
+        let from_worktree = primary.is_some();
         let relpath = if from_worktree {
             String::new()
         } else {
@@ -700,7 +709,7 @@ pub(crate) fn configured_project_for_path(
         .context("load configured projects")?
         .projects
         .roots
-        .into_iter()
+        .iter()
         .map(|root| {
             let path = crate::paths::expand_home(&root.to_string_lossy());
             ProjectRecord::derive_for_inventory(Path::new(&path), machine_id)
@@ -745,7 +754,7 @@ fn configured_project_roots() -> Result<Vec<String>> {
         .context("load configured projects")?
         .projects
         .roots
-        .into_iter()
+        .iter()
         .map(|root| root.to_string_lossy().into_owned())
         .collect())
 }
@@ -1141,14 +1150,19 @@ mod tests {
         init_repo(&repo);
         git(&repo, &["worktree", "add", "../linked"]);
         let linked = dir.path().join("linked");
+        git(&repo, &["checkout", "--orphan", "rewritten"]);
+        git(&repo, &["commit", "-qm", "new root"]);
 
         let identity = ProjectIdentity::derive(&linked).expect("identity inside worktree");
         assert!(identity.from_worktree);
         assert_eq!(identity.relpath, "");
 
         let primary_project = ProjectRecord::derive_for_inventory(&linked, Some("mc-peer"));
-        let mapped = identity
-            .map_checkout(std::slice::from_ref(&primary_project))
+        let projects = std::slice::from_ref(&primary_project);
+        assert!(identity.map_checkout(projects).is_none());
+        let fresh = ProjectIdentity::for_launch(&linked, true).unwrap();
+        let mapped = fresh
+            .map_checkout(projects)
             .expect("worktree maps to primary");
         assert_eq!(
             mapped.cwd,

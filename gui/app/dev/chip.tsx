@@ -34,7 +34,7 @@ export default function ChipDesignRoute() {
           <div key={entry.id} {...frame} data-testid={entry.id}>
             <SessionRowMeta
               card={{ ...card, startedAtMs: now - entry.total * MINUTE, statusSinceMs: now - entry.active * MINUTE }}
-              showMachineStatus
+              hideDuration
             />
           </div>
         )

@@ -68,7 +68,8 @@ pub(crate) use federation_server::{
     MACHINE_LOOKUP_TIMEOUT, REMOTE_SPAWN_ANSWER_WORST_CASE, SPAWN_NEVER_REACHED,
 };
 pub(crate) use fleet_reads::{
-    MachineInfo, build_machines, current_machine_load, safe_send_governor_notice,
+    MachineInfo, build_machines, current_fleet_state, current_machine_load,
+    safe_send_governor_notice,
 };
 pub(crate) use machine_control::{
     PEER_UPDATE_TRANSFER_INTERRUPTED, resume_moved_session, run_session_move_step,
@@ -223,13 +224,18 @@ pub(crate) fn run(request: ServeRequest, inherited: Option<InheritedListeners>) 
     if let Some(path) = crate::headless_cli::path_with_login_tools() {
         unsafe { std::env::set_var("PATH", path) };
     }
-    for (name, value) in path_with_direct_git().into_iter().flatten() {
+    for (name, value) in path_with_direct_git(true).into_iter().flatten() {
         unsafe { std::env::set_var(name, value) };
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     bound_glibc_heap();
     let pidfile = pidfile_path()?;
     let _pid_guard = PidfileGuard::acquire(&pidfile, inherited.is_some())?;
+    if !request.isolated
+        && let Err(error) = crate::commands::setup::install_principals()
+    {
+        eprintln!("[tm serve] could not write the local app principals: {error:#}");
+    }
     let info_guard = ServeInfoGuard {
         path: paths::serve_info_path()?,
     };
@@ -252,7 +258,13 @@ pub(crate) fn run(request: ServeRequest, inherited: Option<InheritedListeners>) 
         },
     );
     loop {
+        // async tasks are i/o-bound while blocking work uses spawn_blocking; capping poll
+        // workers avoids spawning 96-128 threads and glibc malloc arenas on large linux builders.
+        let worker_threads = std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .clamp(2, 16);
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(worker_threads)
             .enable_all()
             .build()
             .context("build tokio runtime")?;
@@ -281,12 +293,14 @@ pub(crate) fn run(request: ServeRequest, inherited: Option<InheritedListeners>) 
 }
 
 /// `/usr/bin/git` is the macOS xcrun shim (~6ms per call), so a command whose git resolves there runs the real binary through the link made at start. xcrun follows `DEVELOPER_DIR`, which the link does not, so that keeps the shim.
-pub(crate) fn path_with_existing_direct_git() -> Option<Vec<(&'static str, std::ffi::OsString)>> {
+pub(crate) fn path_with_direct_git(
+    prepare: bool,
+) -> Option<Vec<(&'static str, std::ffi::OsString)>> {
     if !cfg!(target_os = "macos") || std::env::var_os("DEVELOPER_DIR").is_some() {
         return None;
     }
     let path = std::env::var_os("PATH")?;
-    let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let mut entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
     let resolving = entries.iter().position(|entry| {
         entry.file_name().and_then(|name| name.to_str()) != Some("git-guard")
             && entry.join("git").is_file()
@@ -295,18 +309,24 @@ pub(crate) fn path_with_existing_direct_git() -> Option<Vec<(&'static str, std::
         return None;
     }
     let dir = crate::paths::state_dir().ok()?.join("direct-git");
-    if !dir.join("git").is_file() {
-        return None;
+    if prepare {
+        // launching /usr/bin/git offers to install the developer tools on a clean Mac.
+        let selected = std::process::Command::new("/usr/bin/xcode-select")
+            .arg("-p")
+            .output()
+            .ok()?;
+        if !selected.status.success() {
+            return None;
+        }
+        let developer = String::from_utf8(selected.stdout).ok()?;
+        let real = std::fs::canonicalize(FsPath::new(developer.trim()).join("usr/bin/git")).ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let staged = dir.join(format!(".git.{}", std::process::id()));
+        let _ = std::fs::remove_file(&staged);
+        std::os::unix::fs::symlink(&real, &staged).ok()?;
+        std::fs::rename(&staged, dir.join("git")).ok()?;
     }
-    direct_git_env(entries, resolving, dir)
-}
-
-/// an Xcode git has its helpers and templates compiled in as `/Applications/Xcode.app`, so under any other bundle name https remotes and `git init` templates are missing unless named.
-fn direct_git_env(
-    mut entries: Vec<PathBuf>,
-    resolving: usize,
-    dir: PathBuf,
-) -> Option<Vec<(&'static str, std::ffi::OsString)>> {
+    // xcode bundles under a different name need explicit git helpers and templates
     let usr = std::fs::canonicalize(dir.join("git"))
         .ok()?
         .parent()?
@@ -325,32 +345,6 @@ fn direct_git_env(
             usr.join("share/git-core/templates").into(),
         ),
     ])
-}
-
-/// the shim nearly doubles the cost of each git read. a directory holding only a link to git's `--exec-path` binary goes just before the entry that resolved git, so other tools resolve as before. `None` when git already resolves to its real binary.
-fn path_with_direct_git() -> Option<Vec<(&'static str, std::ffi::OsString)>> {
-    let path = std::env::var_os("PATH")?;
-    let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    let resolving = entries.iter().position(|entry| {
-        entry.file_name().and_then(|name| name.to_str()) != Some("git-guard")
-            && entry.join("git").is_file()
-    })?;
-    let output = std::process::Command::new("git")
-        .arg("--exec-path")
-        .output()
-        .ok()?;
-    let exec_path = String::from_utf8(output.stdout).ok()?;
-    let real = std::fs::canonicalize(FsPath::new(exec_path.trim()).join("git")).ok()?;
-    if std::fs::canonicalize(entries[resolving].join("git")).ok()? == real {
-        return None;
-    }
-    let dir = crate::paths::state_dir().ok()?.join("direct-git");
-    std::fs::create_dir_all(&dir).ok()?;
-    let staged = dir.join(format!(".git.{}", std::process::id()));
-    let _ = std::fs::remove_file(&staged);
-    std::os::unix::fs::symlink(&real, &staged).ok()?;
-    std::fs::rename(&staged, dir.join("git")).ok()?;
-    direct_git_env(entries, resolving, dir)
 }
 
 pub fn require_serve_build(request: &ServeRequest) -> Result<()> {
@@ -487,7 +481,7 @@ pub(crate) struct AppState {
     /// survives disconnects and restarts (`peers/*.shares.json`) so the share list does not flap with the link; a participant files the coordinator's pushed rows here too.
     retained_peer_shares: Arc<RwLock<HashMap<String, RetainedPeerShares>>>,
     share_generation: Arc<std::sync::atomic::AtomicU64>,
-    share_snapshot_pending: Arc<tokio::sync::Mutex<HashSet<String>>>,
+    share_snapshot_pending: Arc<tokio::sync::Mutex<HashMap<String, ShareDigests>>>,
     share_uplink_machine: Arc<StdMutex<Option<String>>>,
     peer_update_sources: Arc<StdMutex<HashMap<String, PeerUpdateSource>>>,
     /// serializes durable record changes per peer without holding the live-peer registry across filesystem I/O.
@@ -970,7 +964,11 @@ fn routed_app(state: &AppState) -> RoutedApp {
         .route("/api/version", get(version))
         .route("/api/endpoints", get(endpoints_handler))
         .route("/api/fleet/endpoints", get(fleet_endpoints_handler))
-        .route("/api/connect-profile", get(connect_profile_handler))
+        .route(
+            "/api/connect-profile",
+            get(connect_profile_handler).post(phone_pairing_handler),
+        )
+        .route("/api/tunnel", post(tunnel_start_handler))
         .route(
             "/api/cloud/connect-profile",
             post(connect_profile_refresh_handler).layer(DefaultBodyLimit::max(8 * 1024)),
@@ -1077,7 +1075,7 @@ fn routed_app(state: &AppState) -> RoutedApp {
         )
         .route(
             "/api/cloud/trusted-devices/requests/{request_id}",
-            get(cloud_trusted_device_status_handler),
+            get(cloud_trusted_device_status_handler).post(cloud_approve_trusted_device_handler),
         )
         .route(
             "/api/cloud/fleet-membership",
@@ -1683,7 +1681,7 @@ async fn run_async(
             crate::session::now_ms(),
         ))),
         share_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        share_snapshot_pending: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
+        share_snapshot_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         share_uplink_machine: Arc::new(StdMutex::new(None)),
         peer_update_sources: Arc::new(StdMutex::new(HashMap::new())),
         peer_record_locks: Arc::new(StdMutex::new(HashMap::new())),

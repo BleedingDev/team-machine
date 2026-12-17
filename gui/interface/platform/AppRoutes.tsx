@@ -8,7 +8,9 @@ import { RETRO_SETTINGS_GROUND } from '~/interface/skins/skinTokens'
 import { useRetroNavigationAppearance } from '~/interface/tm/useRetroUIKit'
 import { FeedProvider } from '~/features/tm/feed/useFeed'
 import { usePendingSessionLaunch } from '~/features/tm/pendingSessionLaunch'
-import { TeamMachineProvider } from '~/features/tm/store'
+import { TeamMachineProvider, useTeamMachineSpeechConfig } from '~/features/tm/store'
+import { loadModel } from '~/features/voice/fluidSpeech'
+import { isOnDeviceSttEngine, normalizeSttEngine } from '~/interface/tm/sttTypes'
 import { oneV3Diagnostics } from '~/features/tm/oneV3Diagnostics'
 import { FloatingPipProvider } from '~/interface/tm/FloatingPip'
 import { NativeConnectionLinkGate } from '~/interface/tm/mobile/NativeConnectionLinkGate'
@@ -29,7 +31,7 @@ import { initialTaskBoardQueries } from '~/features/tasks/useTasks'
 import { machineAccounts, machineDashboards, machineTaskSlots } from '~/features/tm/data/machine/queries'
 import { projectGitOverviews } from '~/features/tm/data/project/queries'
 import { preloadLiveQueryView, useZeroLiveRuntime } from '~/features/tm/zeroClient'
-import { DesktopAppRoutes } from './DesktopAppRoutes'
+import { DesktopAppRoutes, SETTINGS_PAGES } from './DesktopAppRoutes'
 import { IS_ANDROID, IS_MOBILE } from '~/features/tm/platform'
 
 const iosTabQueries = [
@@ -48,7 +50,9 @@ function MobileAppRoutes() {
   const pathname = usePathname()
   const zero = useZeroLiveRuntime()
   const globalHref = useUnstableGlobalHref()
-  const sessionOnTop = One.platform === 'ios' && globalHref.startsWith('/session/')
+  const sessionOnTop =
+    One.platform === 'ios' &&
+    (globalHref.startsWith('/session/') || globalHref.startsWith('/duo-chat/'))
   const restoredByRouter = useIsRestored()
   const { horizontal } = useSizeClass()
   const coverDisplay = useCoverDisplay()
@@ -101,6 +105,20 @@ function MobileAppRoutes() {
 
 type ChatsStartupState = 'deferred' | 'warming' | 'ready'
 
+function SpeechModelWarmup() {
+  const model = normalizeSttEngine(useTeamMachineSpeechConfig().stt_engine)
+  useEffect(() => {
+    if (!isOnDeviceSttEngine(model)) return
+    const warm = (state: ReturnType<typeof One.AppState.current>) => {
+      // settings may arrive before the model is downloaded. recording retries with visible errors.
+      if (state === 'active') void loadModel(model).catch(() => {})
+    }
+    warm(One.AppState.current())
+    return One.AppState.subscribe(warm)
+  }, [model])
+  return null
+}
+
 const AppRouteStack = memo(function AppRouteStack({ chatsStartup }: { chatsStartup: ChatsStartupState }) {
   const routes = (
     <TeamMachineProvider deferInitialLoad>
@@ -116,6 +134,7 @@ const AppRouteStack = memo(function AppRouteStack({ chatsStartup }: { chatsStart
           </SharedMobileComposerProvider>
         </NativeConnectionLinkGate>
       </FeedProvider>
+      {One.platform === 'ios' && chatsStartup !== 'deferred' && <SpeechModelWarmup />}
     </TeamMachineProvider>
   )
   return (
@@ -207,7 +226,7 @@ function RootRouteStack() {
             headerBackTitle: 'Inbox',
           }}
         />,
-        ...['about', 'appearance', 'automations', 'chats', 'cloud', 'connection', 'custom-dictionary', 'diagnostics', 'models', 'passwords', 'storage', 'support', 'telegram', 'voice'].map((name) => (
+        ...SETTINGS_PAGES.map((name) => (
           <Stack.Screen key={name} name={`settings/${name}`} options={settingsOptions} />
         )),
       ]}

@@ -1,10 +1,10 @@
-import { One } from 'one'
+import { One, useKeyboardValues } from 'one'
 import { useLatestRef, useStableCallback } from './useStableCallback'
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { dismissKeyboard, onMobileKeyboardEvent } from '~/interface/tm/mobile/keyboardControl'
 import './floating-pip.css'
 import { style, useSafeAreaInsets, useWindowSize } from 'one'
-import { Values, useKeyboardValues, useValue } from 'one/values'
+import { Values, useValue } from 'one/values'
 import { column, fill, textSize } from '~/interface/layout'
 import { Portal } from '~/interface/platform/overlayPortals'
 import type { Site, ChangedFile, ShareItem } from '~/features/tm/types'
@@ -197,6 +197,16 @@ function samePipAvoidance(current: PipAvoidance | undefined, next: PipAvoidance)
   }
 }
 
+function cardCoverage(id: string, expanded: boolean) {
+  return (prev: Set<string>) => {
+    if (prev.has(id) === expanded) return prev
+    const next = new Set(prev)
+    if (expanded) next.add(id)
+    else next.delete(id)
+    return next
+  }
+}
+
 export function FloatingPipProvider({ children }: { children: ReactNode }) {
   const [avoidanceStore] = useState(() => new SliceStore({ avoidances: {} as Record<string, PipAvoidance> }))
   const readAvoidances = useCallback(() => avoidanceStore.values.avoidances, [avoidanceStore])
@@ -321,13 +331,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
       collapseOtherExpandedDecks('share')
       markInboxRead(feedRef.current.get(id)?.unreadInboxIds ?? [])
     }
-    setExpandedCardIds((prev) => {
-      if (expanded === prev.has(id)) return prev
-      const next = new Set(prev)
-      if (expanded) next.add(id)
-      else next.delete(id)
-      return next
-    })
+    setExpandedCardIds(cardCoverage(id, expanded))
   }, [collapseOtherExpandedDecks, raiseDeck])
 
   const setSavedCardExpanded = useCallback((id: string, expanded: boolean) => {
@@ -336,13 +340,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
       collapseOtherExpandedDecks('saved')
       markInboxRead(feedRef.current.get(id)?.unreadInboxIds ?? [])
     }
-    setSavedExpandedIds((prev) => {
-      if (expanded === prev.has(id)) return prev
-      const next = new Set(prev)
-      if (expanded) next.add(id)
-      else next.delete(id)
-      return next
-    })
+    setSavedExpandedIds(cardCoverage(id, expanded))
   }, [collapseOtherExpandedDecks, raiseDeck])
 
   const { width, height } = useWindowSize()
@@ -713,14 +711,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
       if (snapshot.length < 2) return
       const nextIdx = ((frontIndexRef.current + direction) % snapshot.length + snapshot.length) % snapshot.length
       const nextCard = snapshot[nextIdx]
-      if (nextCard) {
-        setExpandedCardIds((prev) => {
-          if (prev.has(nextCard.id)) return prev
-          const next = new Set(prev)
-          next.add(nextCard.id)
-          return next
-        })
-      }
+      if (nextCard) setExpandedCardIds(cardCoverage(nextCard.id, true))
       setDeck((current) => {
         if (current.items.length < 2) return current
         const resolved = ((current.frontIndex + direction) % current.items.length + current.items.length) % current.items.length
@@ -767,14 +758,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
     if (snapshot.length < 2) return
     const nextIdx = ((savedFrontIndexRef.current + direction) % snapshot.length + snapshot.length) % snapshot.length
     const nextCard = snapshot[nextIdx]
-    if (nextCard) {
-      setSavedExpandedIds((prev) => {
-        if (prev.has(nextCard.id)) return prev
-        const next = new Set(prev)
-        next.add(nextCard.id)
-        return next
-      })
-    }
+    if (nextCard) setSavedExpandedIds(cardCoverage(nextCard.id, true))
     setSavedDeckState((current) => {
       if (current.items.length < 2) return current
       const resolved = ((current.frontIndex + direction) % current.items.length + current.items.length) % current.items.length
@@ -926,12 +910,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
       dismissKeyboard()
       raiseSaved()
       collapseOtherExpandedDecks('saved')
-      setSavedExpandedIds((prev) => {
-        if (prev.has(target.id)) return prev
-        const next = new Set(prev)
-        next.add(target.id)
-        return next
-      })
+      setSavedExpandedIds(cardCoverage(target.id, true))
       if (existing && targetIndex === savedFrontIndexRef.current) {
         if (savedPos.frontMorph.get() >= 0.5) {
           setSavedExpandTrigger((n) => n + 1)
@@ -1249,6 +1228,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
         dealt.push(next)
       }
       if (dealt.length === 0) return
+      if (!minimized) setExpandedCardIds(cardCoverage(dealt[0]!.id, true))
       // background mounts yield to active scrolling. the updater keeps the
       // current card and its position even when several arrivals are queued.
       const apply = () => {
@@ -1273,6 +1253,8 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
       const card = feedDeckItem(entry, options, nextKey.current++)
       const nonce = ++arrivalCount.current
       if (!minimized) {
+        // transfer coverage with the front card so the shared controls stay mounted.
+        setExpandedCardIds(cardCoverage(card.id, true))
         dismissKeyboard()
         collapseOtherExpandedDecks('share')
       }
@@ -1280,10 +1262,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
         raiseShares()
         setDeck((current) => {
           const existing = current.items.find((candidate) => candidate.id === card.id)
-          const parent = options?.parentCardId
-            ? current.items.find((candidate) => candidate.id === options.parentCardId)
-            : undefined
-          const reuse = existing?.kind === card.kind && !card.initiallyMinimized && !parent
+          const reuse = existing?.kind === card.kind && !card.initiallyMinimized
           const origin = card.initiallyMinimized && existing ? undefined : options?.origin
           const next = {
             ...card,
@@ -1380,6 +1359,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
       origin: undefined,
       initiallyMinimized: false,
     }
+    setExpandedCardIds(cardCoverage(restored.id, true))
     setDeck((current) => placeItem(current, restored, undefined, nextArrival(restored, true)))
   })
 
@@ -1641,7 +1621,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
                 restingZ={sessionRestingZ}
               />
             ) : null}
-            {overlayItems.map(({ item, index: stackIndex, depth: stackDepth }) => {
+            {overlayItems.map(({ item, step }) => {
               const feedKey = feedKeyOf(item)
               const isArriving = item.key === arrival?.key
               return (
@@ -1652,8 +1632,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
                   dockInsets={dockInsets}
                   pos={pos}
                   stackCount={deckStackCount}
-                  stackDepth={stackDepth}
-                  stackActive={stackIndex === frontIndexState}
+                  step={step}
                   onInteract={raiseShares}
                   baseZ={shareBaseZ}
                   minimizeTrigger={shareMinimizeTrigger}
@@ -1691,7 +1670,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
                 cardId={presentedItem.id}
               />
             ) : null}
-            {savedOverlayItems.map(({ item, index: stackIndex, depth: stackDepth }) => {
+            {savedOverlayItems.map(({ item, step }) => {
               const feedKey = feedKeyOf(item)
               const isArriving = item.key === savedArrival?.key
               return (
@@ -1702,8 +1681,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
                   dockInsets={dockInsets}
                   pos={savedPos}
                   stackCount={savedDeckStackCount}
-                  stackDepth={stackDepth}
-                  stackActive={stackIndex === savedFrontIndexState}
+                  step={step}
                   onInteract={raiseSaved}
                   baseZ={savedBaseZ}
                   expandTrigger={savedExpandTrigger}
@@ -1853,20 +1831,20 @@ function commitPipRow(pos: FloatingPipStackPosition, items: readonly FloatingPip
 function windowItemsForDeck(deckItems: readonly FloatingPipItem[], presentedIndex: number, expanded: boolean) {
   const count = deckItems.length
   if (count === 0) return []
-  const window: { item: FloatingPipItem; index: number; depth: number }[] = []
+  const window: { item: FloatingPipItem; step: number }[] = []
   const seen = new Set<number>()
   // keep the next peek ready for a close; expanded cards can also swipe back.
-  const steps = expanded ? [-1, 0, 1, 2] : [0, 1, 2]
+  const steps = expanded ? [0, 1, -1, 2] : [0, 1, 2]
   for (const step of steps) {
     const index = ((presentedIndex + step) % count + count) % count
     if (seen.has(index)) continue
     seen.add(index)
     const item = deckItems[index]
-    if (item) window.push({ item, index, depth: Math.abs(step) })
+    if (item) window.push({ item, step })
   }
   deckItems.forEach((item, index) => {
     if (item.kind === 'screen' && !seen.has(index)) {
-      window.push({ item, index, depth: MAX_VISIBLE_STACK_DEPTH + 1 })
+      window.push({ item, step: MAX_VISIBLE_STACK_DEPTH + 1 })
     }
   })
   // the card's depth controls paint order; keep mounted cards in key order.
@@ -1881,8 +1859,7 @@ const FloatingDeckItem = memo(function FloatingDeckItem({
   dockInsets,
   pos,
   stackCount,
-  stackDepth,
-  stackActive,
+  step,
   onInteract,
   baseZ,
   expandTrigger,
@@ -1909,8 +1886,7 @@ const FloatingDeckItem = memo(function FloatingDeckItem({
   dockInsets: FloatingDeckSlot['dockInsets']
   pos: FloatingPipStackPosition
   stackCount: number
-  stackDepth: number
-  stackActive: boolean
+  step: number
   onInteract: () => void
   baseZ: number
   expandTrigger?: number
@@ -1942,11 +1918,13 @@ const FloatingDeckItem = memo(function FloatingDeckItem({
     dockInsets,
     pos,
     stackCount,
-    stackDepth,
-    stackActive,
+    stackDepth: Math.abs(step),
+    stackActive: step === 0,
     onStackActivate: noop,
     onInteract,
-    baseZ,
+    // in a three-card deck the previous card is also the rear peek during clear.
+    // preload it as a neighbor, but paint it below the advancing next card.
+    baseZ: step === -1 ? baseZ - 1 : baseZ,
     expandTrigger,
     minimizeTrigger,
     stackKey: item.key,

@@ -14,7 +14,9 @@ import { HarnessLogo } from './modelLogos'
 import { HardwareKeycap } from '~/interface/skins/HardwareKeycap'
 import { useIsHardwareSkin } from '~/interface/skins/skinPref'
 import { ChevronDown } from '~/interface/icons/lucide'
-import { RecipeMenu } from './RecipeMenu'
+import { RecipeMenu, type RecipeMenuSetting } from './RecipeMenu'
+import { formatMinutes, throttleMinutes } from './chatControlOptions'
+import { showToast } from '../platform/toast'
 import { confirmSessionSpeed, SessionSpeedMark } from './SessionSpeedMark'
 import { COMPOSER_CHIP_FONT_SIZE, COMPOSER_GLYPH, COMPOSER_PILL_HEIGHT } from './style'
 import { toolbarLabel, toolbarPill, toolbarStaticPill, toolbarValue } from './composerToolbar'
@@ -162,7 +164,19 @@ export const ComposerModelChip = memo(function ComposerModelChip({
           .catch((error) => onError?.(error instanceof Error ? error.message : String(error)))
       } }]
     : []
-  const hasChoice = modelOptions.length > 1 || effortOptions.length > 1 || speedOptions.length > 1 || actions.length > 0
+  const controls = session.chat_controls
+  const settings: RecipeMenuSetting[] = controls ? [{
+    key: 'throttle',
+    label: 'Throttle',
+    options: throttleMinutes.map((minutes) => ({ id: String(minutes), label: formatMinutes(minutes) })),
+    value: controls.next_wake ? undefined : String(controls.throttle_ms / 60_000),
+    onChange: (id) => {
+      void commands.setSessionThrottle(session.id, Number(id)).catch((error) => {
+        showToast('Could not set throttle', { type: 'error', description: error instanceof Error ? error.message : String(error) })
+      })
+    },
+  }] : []
+  const hasChoice = modelOptions.length > 1 || effortOptions.length > 1 || speedOptions.length > 1 || settings.length > 0 || actions.length > 0
   const label = logo ? (
     <span {...logoFace} style={{ width: logo.width, height: logo.height, opacity: updating ? 0.55 : 1 }} data-testid="composer-model-chip">
       <HarnessLogo harness={session.harness} size={18} color={color} />
@@ -195,6 +209,7 @@ export const ComposerModelChip = memo(function ComposerModelChip({
       speeds={speedOptions}
       speed={speed}
       onSpeed={changeSpeed}
+      settings={settings}
       actions={actions}
     />
   )

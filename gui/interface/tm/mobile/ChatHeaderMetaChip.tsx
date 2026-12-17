@@ -41,5 +41,5 @@ export const ChatHeaderMetaChip = memo(function ChatHeaderMetaChip({
     [machine, machineId, machineShortLabel, session, title],
   )
   const connected = useTeamMachineConnected()
-  return <SessionRowMeta card={headerMeta} showMachineStatus offline={!connected} bare={bare} />
+  return <SessionRowMeta card={headerMeta} hideDuration offline={!connected} bare={bare} />
 })

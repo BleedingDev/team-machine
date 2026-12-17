@@ -958,7 +958,16 @@ fn alert_missing_console_aqua(host: &str, aqua: Option<bool>) {
     }
 }
 
+fn quiet_loan_until_ms(machine_id: &str, now_ms: u64) -> Option<u64> {
+    let path = paths::state_dir().ok()?.join("state/quiet-grant-until");
+    let marker = std::fs::read_to_string(path).ok()?;
+    let (host, expiry) = marker.trim().split_once(' ')?;
+    let until = expiry.parse().ok()?;
+    (host == machine_id && until > now_ms).then_some(until)
+}
+
 fn sample_local_windows(
+    machine_id: &str,
     windows: crate::windows::WindowState,
     policy: &crate::config_engine::MachinePolicy,
     windows_config: &crate::config_engine::WindowsSettings,
@@ -975,6 +984,7 @@ fn sample_local_windows(
         paused_jobs,
     );
     let now_ms = events::now_ms();
+    summary.quiet_loan_until_ms = quiet_loan_until_ms(machine_id, now_ms);
     let lent = windows.lent_to_heavy(
         now_ms,
         windows_config.idle_heavy_lend_ms,
@@ -1000,7 +1010,7 @@ pub(super) async fn current_local_windows(
                 let engine = crate::config_engine::runtime_global_engine().ok()?;
                 let policy = engine.machine_policy(machine.id(), &machine.current_label());
                 let windows = crate::windows::snapshot().ok()?;
-                sample_local_windows(windows, &policy, &engine.windows)
+                sample_local_windows(machine.id(), windows, &policy, &engine.windows)
             });
             async move { read.await.ok().flatten() }
         })
@@ -1094,7 +1104,7 @@ pub(super) fn sample_machine_load_for(
     load.routes = Some(crate::routes::sample());
     load.windows = crate::windows::load_snapshot(&policy, &engine.windows)
         .ok()
-        .and_then(|windows| sample_local_windows(windows, &policy, &engine.windows));
+        .and_then(|windows| sample_local_windows(machine.id(), windows, &policy, &engine.windows));
     // debug builds only, so no production path can fake load; the endpoint writer also requires an isolated daemon.
     #[cfg(debug_assertions)]
     if let Some(mock_idle) = _mock_cpu_idle {
@@ -1551,7 +1561,13 @@ async fn refresh_coordinator_placement(state: &AppState) {
 pub(super) async fn update_cached_placement_ranking(state: &AppState) {
     refresh_coordinator_placement(state).await;
     let (policy, machine_pools, machine_policies) = crate::config_engine::runtime_global_engine()
-        .map(|engine| (engine.placement, engine.machine_pools, engine.machines))
+        .map(|engine| {
+            (
+                engine.placement.clone(),
+                engine.machine_pools.clone(),
+                engine.machines.clone(),
+            )
+        })
         .unwrap_or_default();
     let machines: Vec<crate::commands::network::MachineInfo> = build_machines(state)
         .await

@@ -1,10 +1,7 @@
-import type { Session, TeamMachine } from 'team-machine'
-import type { StandingEvent, StandingScript } from 'team-machine'
+import type { Session, StandingEvent, StandingScript, TeamMachine } from 'team-machine'
 
-// example standing script: mails the lead of an agent-started session once per
-// idle stretch when it has sat idle past a threshold, so a stuck child or an
-// unanswered question does not wait silently. a child waiting on its own armed
-// wait is left alone unless it asked a question.
+// a root profile can wait for assignments indefinitely. its original launcher
+// is only a fallback for unanswered questions.
 // enable through schedules/idle-lead-wake.ts; pass the threshold in minutes.
 
 const minute = 60_000
@@ -17,9 +14,10 @@ async function wakeBody(tm: TeamMachine, s: Session, afterMs: number): Promise<s
   if (!lead || !s.local || !s.live || s.state !== 'idle' || s.finished_at_ms || s.lifecycle_managed || s.paused) return
   const idle = Date.now() - idleSince(s)
   if (idle < afterMs) return
+  const asked = s.awaiting_answer || !!s.pending_question
+  if (!asked && s.agent && !s.parent_id) return
   const [turn] = await tm.sessions.turns(s.id, { last: 1 })
   if (turn && !turn.ended_ms) return
-  const asked = s.awaiting_answer || !!s.pending_question
   if (!asked && (await tm.wait.open(s.id)).open) return
   const question = s.pending_question
     ? ` It is waiting on an answer to: "${s.pending_question.prompt}".`

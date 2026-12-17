@@ -110,7 +110,7 @@ const PipDeckHeaderChipInner = memo(function PipDeckHeaderChipInner({
     const labels = session.machine_id && shortLabel ? { [session.machine_id]: shortLabel } : {}
     return sessionMetaCard(session, sessionDisplayTitle(session), map, labels)
   }, [machine, session, shortLabel])
-  return <SessionRowMeta card={card} showMachineStatus />
+  return <SessionRowMeta card={card} hideDuration />
 })
 
 const PipDeckHeaderChip = memo(function PipDeckHeaderChip({ session }: { session: SessionRow }) {

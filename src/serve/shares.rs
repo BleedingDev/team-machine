@@ -386,69 +386,81 @@ pub(super) async fn remote_share_items(state: &AppState) -> Vec<(ShareItem, Stri
     items
 }
 
-/// explicit file/folder/url shares only (the `ShareSync` scope), stamped with the owning machine and sorted for a stable change comparison.
+// the receiver replaces each owner's entire list. keep owners intact and let
+// control traffic preempt catch-up between owners, even on a slow link.
+pub(super) type ShareDigests = HashMap<String, String>;
+
+pub(super) fn share_digest<'a>(items: impl Iterator<Item = &'a ShareItem>) -> String {
+    let mut rows: Vec<_> = items.collect();
+    rows.sort_unstable_by_key(|item| &item.share_id);
+    crate::federation::sha256_hex(&serde_json::to_vec(&rows).expect("serialize share list"))
+}
+
+type ShareSnapshot = HashMap<String, Vec<ShareItem>>;
+
 pub(super) fn share_snapshot_view(
     projection: &[(ShareItem, Option<String>)],
     local_machine_id: &str,
-) -> Vec<ShareItem> {
-    let mut snapshot: Vec<ShareItem> = projection
-        .iter()
-        .filter(|(item, _)| {
-            crate::share::is_explicit_share_id(&item.share_id)
-                && !matches!(item.kind, crate::share::ShareKind::Session)
-        })
-        .map(|(item, owner)| {
-            let mut item = item.clone();
-            if item.machine_id.is_none() {
-                item.machine_id = owner.clone().or_else(|| Some(local_machine_id.to_string()));
-            }
-            item
-        })
-        .collect();
-    snapshot.sort_by(|a, b| a.share_id.cmp(&b.share_id));
+) -> ShareSnapshot {
+    let mut snapshot = ShareSnapshot::new();
+    for (item, owner) in projection {
+        if !crate::share::is_explicit_share_id(&item.share_id)
+            || matches!(item.kind, crate::share::ShareKind::Session)
+        {
+            continue;
+        }
+        let mut item = item.clone();
+        let owner = item.machine_id.get_or_insert_with(|| {
+            owner
+                .clone()
+                .unwrap_or_else(|| local_machine_id.to_string())
+        });
+        snapshot.entry(owner.clone()).or_default().push(item);
+    }
     snapshot
 }
 
 pub(super) async fn push_share_snapshot(
     state: &AppState,
-    snapshot: Vec<ShareItem>,
-    last_snapshot: &mut Option<Vec<ShareItem>>,
-    connecting_peers: &HashSet<String>,
+    snapshot: ShareSnapshot,
+    last_snapshot: &mut ShareSnapshot,
+    connecting_peers: &HashMap<String, ShareDigests>,
 ) {
-    let changed = last_snapshot.as_ref() != Some(&snapshot);
-    if !changed && connecting_peers.is_empty() {
-        return;
-    }
-    let peers: Vec<Arc<PeerFanout>> = state
+    let peers: Vec<_> = state
         .peers
         .read()
         .await
         .values()
-        .filter(|peer| {
-            peer.supports_share_snapshot()
-                && (changed || connecting_peers.contains(&peer.machine_id))
-        })
+        .filter(|peer| peer.supports_share_snapshot())
         .cloned()
         .collect();
-    for peer in peers {
-        if peer
-            .outbound
-            .send(FedServerMsg::ShareSnapshot {
-                machine_id: state.machine.id().to_string(),
-                shares: snapshot.clone(),
-            })
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                peer = %peer.machine_id,
-                "federation: failed to queue share snapshot"
-            );
+    for (owner, shares) in &snapshot {
+        let changed = last_snapshot.get(owner) != Some(shares);
+        let mut digest = None;
+        for peer in &peers {
+            if let Some(resume) = connecting_peers.get(&peer.machine_id) {
+                if let Some(known) = resume.get(owner)
+                    && known == digest.get_or_insert_with(|| share_digest(shares.iter()))
+                {
+                    continue;
+                }
+            } else if !changed {
+                continue;
+            }
+            if peer
+                .outbound
+                .send(FedServerMsg::ShareSnapshot {
+                    machine_id: state.machine.id().to_string(),
+                    shares: shares.clone(),
+                })
+                .await
+                .is_err()
+            {
+                tracing::warn!(peer = %peer.machine_id, "federation: failed to queue share snapshot");
+            }
         }
     }
-    if changed {
-        *last_snapshot = Some(snapshot);
-    }
+    *last_snapshot = snapshot;
 }
 
 async fn remote_share_owner(
@@ -867,6 +879,29 @@ async fn share_item_view_response(
                     .into_response();
                 return Ok(attach_share_auth_cookie(resp, state, headers));
             }
+        }
+        let resolved = tokio::task::spawn_blocking({
+            let record = record.clone();
+            let relative_path = relative_path.clone();
+            move || -> anyhow::Result<(PathBuf, &'static str)> {
+                let file_path =
+                    share::resolve_explicit_child_path(&record, relative_path.as_deref())?;
+                if file_path.is_dir() {
+                    anyhow::bail!("share {} path is a folder", record.share_id);
+                }
+                let mime = share::mime_from_extension(&file_path);
+                Ok((file_path, mime))
+            }
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("read share {share_id}: {e}")))?
+        .map_err(|e| ApiError::forbidden(format!("view {share_id}: {e}")))?;
+        let (file_path, mime) = resolved;
+        if !(mime.starts_with("text/") || mime == "application/json") {
+            let response = stream_local_file_response(file_path, mime.to_string(), range_header)
+                .await
+                .map_err(|e| ApiError::forbidden(format!("view {share_id}: {}", e.message)))?;
+            return Ok(attach_share_auth_cookie(response, state, headers));
         }
         let content = tokio::task::spawn_blocking(move || {
             share::read_explicit_file(&record, relative_path.as_deref())
@@ -1556,6 +1591,20 @@ pub(super) async fn share_view_handler(
     axum::extract::Query(query): axum::extract::Query<ShareViewQuery>,
     headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
+    if query.content.as_deref() == Some("folders") {
+        if query.project_id.is_some() || query.worktree_id.is_some() || query.preview {
+            return Err(ApiError::bad_request("folder reads take only a home path"));
+        }
+        require_actor(
+            &actor,
+            crate::authorization::Action::WorkspaceRead,
+            &crate::authorization::Resource::machine(state.machine_id.as_ref()),
+        )?;
+        let listing = tokio::task::spawn_blocking(move || home_folders(&path))
+            .await
+            .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))??;
+        return Ok(axum::Json(listing).into_response());
+    }
     let source_file = query.content.as_deref() == Some("source");
     let tree = query.content.as_deref() == Some("tree");
     if query.preview && !source_file {
@@ -1816,6 +1865,85 @@ fn workspace_tree(dir: &FsPath) -> Result<Vec<serde_json::Value>, ApiError> {
     Ok(entries)
 }
 
+/// the folders inside `path` (`~` or `~/<sub>`), for choosing where a chat runs:
+/// directories only, hidden ones left out, and a checkout carries its branch.
+fn home_folders(path: &str) -> Result<serde_json::Value, ApiError> {
+    let home = std::env::var_os("HOME")
+        .and_then(|home| PathBuf::from(home).canonicalize().ok())
+        .ok_or_else(|| ApiError::internal("HOME is not set"))?;
+    let relative = path
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .ok_or_else(|| ApiError::bad_request("folder path must start at ~"))?;
+    let dir = home
+        .join(relative.trim_start_matches('/'))
+        .canonicalize()
+        .map_err(|e| ApiError::not_found(format!("{path}: {e}")))?;
+    if !dir.starts_with(&home) {
+        return Err(ApiError::forbidden(format!("{path} resolves outside home")));
+    }
+    let read = fs::read_dir(&dir).map_err(|e| ApiError::not_found(format!("{path}: {e}")))?;
+    let mut entries: Vec<(String, Option<String>)> = read
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && !finder_hidden(entry))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
+            // probing inside macOS's privacy-protected folders raises a permission prompt
+            let protected =
+                dir == home && matches!(name.as_str(), "Desktop" | "Documents" | "Downloads");
+            let branch = if protected {
+                None
+            } else {
+                checkout_branch(&entry.path())
+            };
+            Some((name, branch))
+        })
+        .collect();
+    entries.sort_by_key(|(name, _)| name.to_lowercase());
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|(name, branch)| match branch {
+            Some(branch) => serde_json::json!({ "name": name, "dir": true, "branch": branch }),
+            None => serde_json::json!({ "name": name, "dir": true }),
+        })
+        .collect();
+    Ok(serde_json::json!({ "path": dir, "home": home, "entries": entries }))
+}
+
+#[cfg(target_os = "macos")]
+fn finder_hidden(entry: &fs::DirEntry) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const UF_HIDDEN: u32 = 0x8000;
+    entry
+        .metadata()
+        .is_ok_and(|meta| meta.st_flags() & UF_HIDDEN != 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn finder_hidden(_entry: &fs::DirEntry) -> bool {
+    false
+}
+
+/// the branch checked out in `dir`, or the short commit when detached; `None` when `dir` is not a checkout.
+fn checkout_branch(dir: &FsPath) -> Option<String> {
+    let dot_git = dir.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let link = fs::read_to_string(&dot_git).ok()?;
+        dir.join(link.strip_prefix("gitdir:")?.trim())
+    };
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    Some(match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => branch.to_string(),
+        None => head.chars().take(7).collect(),
+    })
+}
+
 const WORKSPACE_PREVIEW_BYTES: u64 = 2048;
 const WORKSPACE_PREVIEW_LINES: usize = 10;
 
@@ -1843,6 +1971,95 @@ fn source_preview(bytes: &[u8]) -> Option<String> {
     Some(crate::redaction::redact_source_file(&text))
 }
 
+async fn stream_local_file_response(
+    file_path: PathBuf,
+    mime_type: String,
+    range_header: Option<String>,
+) -> Result<axum::response::Response, ApiError> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let mut file = tokio::fs::File::open(&file_path)
+        .await
+        .map_err(|e| ApiError::not_found(format!("read {}: {e}", file_path.display())))?;
+    let metadata = file
+        .metadata()
+        .await
+        .map_err(|e| ApiError::not_found(format!("stat {}: {e}", file_path.display())))?;
+    if metadata.is_dir() {
+        return Err(ApiError::not_found(format!(
+            "read {}: Is a directory",
+            file_path.display()
+        )));
+    }
+    let total = metadata.len();
+    if total == 0 {
+        let mut response = axum::response::Response::new(Body::empty());
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(&mime_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+        );
+        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        return Ok(response);
+    }
+    let (status, start, remaining) = match range_header.as_deref() {
+        Some(range_str) => match parse_range_header(range_str, total) {
+            Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+            None => {
+                let headers = [
+                    (header::CONTENT_RANGE, format!("bytes */{total}")),
+                    (header::CONTENT_TYPE, mime_type),
+                ];
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers, Vec::new()).into_response());
+            }
+        },
+        None => (StatusCode::OK, 0, total),
+    };
+    if start > 0 {
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(|e| ApiError::internal(format!("seek {}: {e}", file_path.display())))?;
+    }
+    let stream = futures::stream::unfold(
+        (file.take(remaining), vec![0u8; 64 * 1024]),
+        |(mut reader, mut buf)| async move {
+            match reader.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    let chunk = Bytes::copy_from_slice(&buf[..n]);
+                    Some((Ok::<Bytes, std::io::Error>(chunk), (reader, buf)))
+                }
+                Err(error) => Some((Err(error), (reader, buf))),
+            }
+        },
+    );
+    let mut response = axum::response::Response::new(Body::from_stream(stream));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&remaining.to_string())
+            .unwrap_or_else(|_| HeaderValue::from_static("0")),
+    );
+    if status == StatusCode::PARTIAL_CONTENT {
+        let end = start + remaining - 1;
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+                .unwrap_or_else(|_| HeaderValue::from_static("bytes */0")),
+        );
+    }
+    Ok(response)
+}
+
 async fn share_file_response(
     file_path: PathBuf,
     range_header: Option<String>,
@@ -1853,6 +2070,9 @@ async fn share_file_response(
     let mime = share::mime_from_extension(&file_path);
     if source_file && !file_path.is_file() {
         return Err(ApiError::not_found("source path is not a regular file"));
+    }
+    if !source_file && !(mime.starts_with("text/") || mime == "application/json") {
+        return stream_local_file_response(file_path, mime.to_string(), range_header).await;
     }
     let read_error =
         |e: std::io::Error| ApiError::not_found(format!("read {}: {e}", file_path.display()));
@@ -2609,6 +2829,49 @@ mod site_proxy_tests {
         );
     }
 
+    #[tokio::test]
+    async fn binary_share_response_streams_full_and_ranged_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mov");
+        let payload: Vec<u8> = (0u8..=255).cycle().take(200_000).collect();
+        std::fs::write(&path, &payload).unwrap();
+
+        let full = super::share_file_response(path.clone(), None, false, false)
+            .await
+            .unwrap();
+        assert_eq!(full.status(), super::StatusCode::OK);
+        assert_eq!(full.headers()[super::header::CONTENT_LENGTH], "200000");
+        assert_eq!(
+            full.headers()[super::header::CONTENT_TYPE],
+            "video/quicktime"
+        );
+        let full_body = axum::body::to_bytes(full.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(full_body.as_ref(), payload.as_slice());
+
+        let ranged =
+            super::share_file_response(path.clone(), Some("bytes=1000-70000".into()), false, false)
+                .await
+                .unwrap();
+        assert_eq!(ranged.status(), super::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            ranged.headers()[super::header::CONTENT_RANGE],
+            "bytes 1000-70000/200000"
+        );
+        assert_eq!(ranged.headers()[super::header::CONTENT_LENGTH], "69001");
+        let ranged_body = axum::body::to_bytes(ranged.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(ranged_body.as_ref(), &payload[1000..=70000]);
+
+        let invalid =
+            super::share_file_response(path, Some("bytes=200000-200001".into()), false, false)
+                .await
+                .unwrap();
+        assert_eq!(invalid.status(), super::StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
     #[test]
     fn cloud_site_proxy_confines_routes_and_daemon_credentials() {
         {
@@ -2789,7 +3052,7 @@ pub(super) async fn share_reconcile_loop(state: AppState) {
     let mut next_local_maintenance = Instant::now();
     let mut last_projection: Option<Vec<(ShareItem, Option<String>)>> = None;
     let mut last_remote_generation = None;
-    let mut last_pushed_snapshot: Option<Vec<ShareItem>> = None;
+    let mut last_pushed_snapshot = ShareSnapshot::new();
     let mut retry_at = Instant::now();
     loop {
         let cloud_configured = crate::cloud_outbox::is_configured();
@@ -2809,11 +3072,13 @@ pub(super) async fn share_reconcile_loop(state: AppState) {
             })
             .await
             {
-                Ok(Ok((shares, generation))) => {
+                Ok(Ok((mut shares, generation))) => {
+                    shares.sort_by(|left, right| left.share_id.cmp(&right.share_id));
+                    let local_changed = local_shares.as_ref() != Some(&shares);
                     local_shares = Some(shares);
                     local_generation = generation;
                     next_local_maintenance = now + DERIVED_SOURCE_MAINTENANCE_GAP;
-                    refreshed_local = true;
+                    refreshed_local = local_changed;
                 }
                 Ok(Err(error)) => {
                     crate::tm_eprintln!("share reconcile failed: {error:#}");
@@ -3050,5 +3315,39 @@ pub(super) async fn inbox_reconcile_loop(state: AppState) {
         }
 
         time::sleep(SITES_RECONCILE_GAP).await;
+    }
+}
+
+#[cfg(test)]
+mod home_folder_tests {
+    #[test]
+    fn home_folders_lists_visible_directories_inside_home_only() {
+        let (_env, home) = crate::test_env::EnvGuard::isolated_home();
+        let home = home.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.join("code/app/.git")).unwrap();
+        std::fs::write(home.join("code/app/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(home.join("code/tree")).unwrap();
+        std::fs::write(
+            home.join("code/tree/.git"),
+            format!("gitdir: {}\n", outside.path().display()),
+        )
+        .unwrap();
+        std::fs::write(outside.path().join("HEAD"), "0123456789abcdef\n").unwrap();
+        std::fs::create_dir(home.join("code/.cache")).unwrap();
+        std::fs::write(home.join("code/notes.txt"), "").unwrap();
+        std::os::unix::fs::symlink(outside.path(), home.join("code/out")).unwrap();
+
+        let listing = super::home_folders("~/code").unwrap();
+        assert_eq!(listing["path"], home.join("code").display().to_string());
+        assert_eq!(
+            listing["entries"],
+            serde_json::json!([
+                { "name": "app", "dir": true, "branch": "main" },
+                { "name": "tree", "dir": true, "branch": "0123456" },
+            ])
+        );
+        assert!(super::home_folders("~/code/out").is_err());
+        assert!(super::home_folders("code").is_err());
     }
 }

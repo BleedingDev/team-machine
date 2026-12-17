@@ -265,12 +265,12 @@ export async function compile(roots: string[], machine: { id: string; label: str
   const { files, fleets, schedules, modelLayers } = collect(roots)
   const sources = new Set<string>()
 
-  let fleet: FleetSpec = {}
+  const fleetLayers: FleetSpec[] = []
   for (const file of fleets) {
     sources.add(file)
-    fleet = merge(fleet, await load(file, 'fleet'))
+    fleetLayers.push(await load(file, 'fleet'))
   }
-  const { [KIND as any]: _, ...plainFleet } = fleet as Obj
+  const plainFleet = fleetLayers.reduce<Obj>(merge, {})
 
   const byFolder = (folder: string) => [...files].filter(([id]) => id.startsWith(`${folder}/`)).map(([id, file]) => ({ id, name: id.slice(folder.length + 1), file }))
 
@@ -340,9 +340,13 @@ export async function compile(roots: string[], machine: { id: string; label: str
     ...(Object.keys(effortLevels).length ? { effort_levels: effortLevels } : {}),
     ...(Object.keys(modelSizes).length ? { model_permission_groups: modelSizes } : {}),
   }
-  const settings = Array.isArray(plainFleet.settings) ? plainFleet.settings : [plainFleet.settings ?? {}]
-  // a settings file with nothing left in it (comments only) imports as null
-  for (const part of settings) engine = merge(engine, part ?? {})
+  // settings lists layer documents in order, even when an earlier fleet used one object.
+  const applySettings = (select: (layer: FleetSpec) => FleetSpec['settings']) => {
+    for (const part of fleetLayers.flatMap(layer => select(layer) ?? [])) {
+      if (part) engine = merge(engine, part)
+    }
+  }
+  applySettings(layer => layer.settings)
   // what tm commands write fleet-wide (accounts, the cloud writer default), over fleet.ts
   for (const root of roots) {
     const written = join(root, 'fleet.json')
@@ -358,10 +362,7 @@ export async function compile(roots: string[], machine: { id: string; label: str
       }
     }
   }
-  if (machineKey) {
-    const overlay = (plainFleet.machines![machineKey] as MachineSpec).settings ?? {}
-    for (const part of Array.isArray(overlay) ? overlay : [overlay]) engine = merge(engine, part ?? {})
-  }
+  if (machineKey) applySettings(layer => layer.machines?.[machineKey]?.settings)
 
   // providers become runners, each listing its models
   const runners: Obj = {}

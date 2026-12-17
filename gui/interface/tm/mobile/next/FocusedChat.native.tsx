@@ -26,6 +26,7 @@ import { markChatMilestone } from '~/features/tm/perfProbe'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { useSize } from '~/interface/useSize'
 import { ChatsStartup } from './ChatsStartup'
+import { useCoverDisplay } from '../coverDisplay'
 import { openChat as openChatState, openFocusedChat } from './openFocusedChat'
 import { preparePhoneChatCard, usePhoneChatRead } from '../mobileChatOpenIntent'
 import { uiState } from '../../uiState'
@@ -457,8 +458,11 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
   // yield while a modal sheet (What's New) is up so the dock never presents on
   // top of it and buries it at opacity 0.
   const whatsNewOpen = useOtaWhatsNewOpen()
+  const coverDisplay = useCoverDisplay()
   // the dock stays put under an open pip: the deck stops at its top instead.
-  const dockShown = !sidebar && (startup || dockReady) && isFocused && !whatsNewOpen
+  // on the iPhone Duo's folded cover display, the chat lives inside the tabs
+  // stack where the native side rail already holds every tab.
+  const dockShown = !sidebar && !coverDisplay && (startup || dockReady) && isFocused && !whatsNewOpen
   usePipSheetAvoidance((barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT) + insets.bottom, dockShown)
   const [composerLaidOut, setComposerLaidOut] = useState(false)
   const [dockLaidOut, setDockLaidOut] = useState(false)
@@ -515,7 +519,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
           sidebarWidth={sidebar ? SIDEBAR_WIDTH : undefined}
           siblingSheetRef={siblingSheetRef}
         />
-        {sidebar && siblingSheet}
+        {(sidebar || coverDisplay) && siblingSheet}
       </div>
       {dockShown && isChrome && detent === BOARD_MIN ? (
         <div
@@ -964,6 +968,7 @@ const NextChat = memo(function NextChat({
   siblingSheetRef: RefObject<SiblingSheetHandle | null>
 }) {
   const insets = useSafeAreaInsets()
+  const coverDisplay = useCoverDisplay()
   const window = useWindowSize()
   const dark = useSystemScheme() === 'dark'
   const skinId = useAppSkinId()
@@ -1010,9 +1015,10 @@ const NextChat = memo(function NextChat({
   // a retro or hardware composer rests on the skin's solid dock.
   const barSkin = barSkinOf(skinId)
   const dockHeight = barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT - (hardwareSkin ? 3 : 0)
-  const lift = sidebarWidth === undefined ? dockHeight + insets.bottom : insets.bottom + 10
+  const hasBottomDock = sidebarWidth === undefined && !coverDisplay
+  const lift = hasBottomDock ? dockHeight + insets.bottom : insets.bottom + 10
   useMiniToastBottomOffset(
-    (sidebarWidth === undefined ? dockHeight : 10) + composerOccupiedHeight,
+    (hasBottomDock ? dockHeight : 10) + composerOccupiedHeight,
     isFocused,
   )
 
