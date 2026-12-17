@@ -833,7 +833,7 @@ fn accounted_bytes(
     let mut shared: HashMap<(u64, u64), u64> = HashMap::new();
     for row in rows
         .iter()
-        .filter(|row| row.status == "complete" && roots.contains(&row.path))
+        .filter(|row| row.bytes.is_some() && roots.contains(&row.path))
     {
         let allocation = allocations
             .get(&row.path)
@@ -863,6 +863,8 @@ struct RootAllocation {
 }
 
 impl RootAllocation {
+    /// the proof belongs to the row's size: a complete one, or the last complete size a root
+    /// keeps while a rescan runs, which counts until the rescan replaces it.
     fn matches(&self, row: &DiskRow) -> bool {
         self.observed_at_ms == row.observed_at_ms && self.fits()
     }
@@ -1322,18 +1324,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
     let old = read_progress_at(&progress_path()?);
     let mut allocations = old.allocations;
     let generation_start = old.generation_started_at_ms;
-    // a complete cached size cannot join deduplicated accounting without the inode proof from that
-    // observation: rescan it.
-    for root in &accounting_roots {
-        if prior.get(root).is_some_and(|row| {
-            row.status == "complete"
-                && !allocations
-                    .get(root)
-                    .is_some_and(|proof| proof.matches(row))
-        }) {
-            prior.remove(root);
-        }
-    }
+    drop_unproved_sizes(&mut prior, &allocations, &accounting_roots);
     let old_progress: HashMap<PathBuf, RootProgress> = old
         .roots
         .into_iter()
@@ -1364,7 +1355,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         accounting_roots.contains(path)
             && rows
                 .iter()
-                .any(|row| &row.path == path && row.status == "complete" && proof.matches(row))
+                .any(|row| &row.path == path && row.bytes.is_some() && proof.matches(row))
     });
     let accounted_bytes = accounted_bytes(&rows, &accounting_roots, &allocations);
     for (root, children) in aggregates {
@@ -2833,6 +2824,32 @@ fn measure_plan_resumable(
     (rows.into_iter().flatten().collect(), progress)
 }
 
+/// a cached size cannot join deduplicated accounting without the inode proof from its
+/// observation: a complete root rescans, and a rescanning root keeps its progress but no size.
+fn drop_unproved_sizes(
+    prior: &mut HashMap<PathBuf, DiskRow>,
+    allocations: &HashMap<PathBuf, RootAllocation>,
+    roots: &[PathBuf],
+) {
+    for root in roots {
+        let Some(row) = prior.get_mut(root) else {
+            continue;
+        };
+        if row.bytes.is_none()
+            || allocations
+                .get(root)
+                .is_some_and(|proof| proof.matches(row))
+        {
+            continue;
+        }
+        if row.status == "complete" {
+            prior.remove(root);
+        } else {
+            row.bytes = None;
+        }
+    }
+}
+
 /// a root that was only interrupted keeps its last complete size and that
 /// measurement's time; a root that vanished or failed stays unknown.
 fn carry_last_complete(mut row: DiskRow, earlier: Option<&DiskRow>) -> DiskRow {
@@ -2867,6 +2884,53 @@ mod tests {
             "worktree_id": worktree_id,
         }))
         .expect("test record")
+    }
+
+    #[test]
+    fn accounting_keeps_a_root_rescanning_from_its_last_complete_size() {
+        let row = |path: &str, status: &str, bytes: u64, observed_at_ms: u64| DiskRow {
+            status: status.into(),
+            bytes: Some(bytes),
+            observed_at_ms,
+            ..blank_row(Path::new(path))
+        };
+        let proof = |observed_at_ms: u64| RootAllocation {
+            observed_at_ms,
+            device: 1,
+            files: vec![(7, 40)],
+        };
+        let rows = [
+            row("/a", "complete", 100, 5),
+            carry_last_complete(
+                DiskRow {
+                    status: "incomplete".into(),
+                    ..blank_row(Path::new("/b"))
+                },
+                Some(&row("/b", "complete", 60, 3)),
+            ),
+        ];
+        let roots = [PathBuf::from("/a"), PathBuf::from("/b")];
+        let mut allocations =
+            HashMap::from([(roots[0].clone(), proof(5)), (roots[1].clone(), proof(3))]);
+        // the hard-linked inode 7 is shared by both roots and counts once
+        assert_eq!(accounted_bytes(&rows, &roots, &allocations), Some(120));
+        allocations.insert(roots[1].clone(), proof(4));
+        assert_eq!(
+            accounted_bytes(&rows, &roots, &allocations),
+            None,
+            "a proof from another observation"
+        );
+        // a carried size from before proofs were kept loses its size, not the volume total
+        allocations.remove(&roots[1]);
+        let mut prior = HashMap::from([
+            (roots[0].clone(), rows[0].clone()),
+            (roots[1].clone(), rows[1].clone()),
+        ]);
+        drop_unproved_sizes(&mut prior, &allocations, &roots);
+        assert_eq!(prior[&roots[1]].bytes, None);
+        let carried = carry_last_complete(prior[&roots[1]].clone(), Some(&prior[&roots[1]]));
+        let rows = [prior[&roots[0]].clone(), carried];
+        assert_eq!(accounted_bytes(&rows, &roots, &allocations), Some(100));
     }
 
     #[test]
