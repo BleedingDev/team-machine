@@ -11,10 +11,10 @@ import {
 } from '../overviewSelection'
 
 // opening a chat from the shell. a phone and the Duo's cover display push the
-// full-screen chat (app/session/[id]). a regular-width window, the Duo unfolded,
-// shows the chat beside the list in the chats tab's split view, so opening one
-// selects it there; `history` holds the chats opened before it for the
-// toolbar's last-chat back.
+// chat (app/session/[id]) inside the current tab's stack. a regular-width
+// window, the Duo unfolded, shows the chat beside the list in the chats tab's
+// split view, so opening one selects it there; `history` holds the chats
+// opened before it for the toolbar's last-chat back.
 
 // a reload reopens the last phone chat when the router has no saved route.
 export const openChat = uiState('openChat', '', (stored): stored is string => typeof stored === 'string')
@@ -79,6 +79,49 @@ export function useListOverChat() {
   )
 }
 
+// a page pushed over a tab hides the shell's skin bar, which returns as the
+// page starts closing back to the tab, as the native bar does.
+let barReturning = false
+const barReturningListeners = new Set<() => void>()
+
+function setBarReturning(next: boolean) {
+  if (barReturning === next) return
+  barReturning = next
+  barReturningListeners.forEach((listener) => listener())
+}
+
+export function settleShellBarReturn() {
+  setBarReturning(false)
+}
+
+export function shellBarReturnListeners({ navigation, route }: {
+  navigation: { getState(): { routes: readonly { key: string; name: string }[] } }
+  route: { key: string }
+}) {
+  return {
+    // a page covered by a push also reports closing; only a page still on top
+    // of its tab is being popped.
+    transitionStart(event: { data: { closing: boolean } }) {
+      const { routes } = navigation.getState()
+      if (event.data.closing && routes.at(-1)?.key === route.key && routes.at(-2)?.name === '(tabs)')
+        setBarReturning(true)
+    },
+    gestureCancel: settleShellBarReturn,
+  }
+}
+
+export function useShellBarReturning() {
+  return useSyncExternalStore(
+    (listener) => {
+      barReturningListeners.add(listener)
+      return () => {
+        barReturningListeners.delete(listener)
+      }
+    },
+    () => barReturning,
+  )
+}
+
 // a chat picked from the list starts a fresh history.
 export function selectFocusedChat(sessionId: string) {
   if (!wide) return openFocusedChat(sessionId)
@@ -100,6 +143,8 @@ export async function openFocusedChat(sessionId: string) {
     setMobileOverviewSelectedSessionId(sessionId)
     return
   }
+  // a notification for the chat already showing leaves it in place.
+  if (isFocusedChatVisible(sessionId)) return
   const href = (coverDisplay
     ? `/duo-chat/${encodeURIComponent(sessionId)}`
     : `/session/${encodeURIComponent(sessionId)}`) as Href

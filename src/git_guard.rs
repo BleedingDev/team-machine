@@ -35,10 +35,12 @@ pub(crate) fn install_shims() -> Result<PathBuf> {
     let shims_quoted = crate::process_env::mise_shims_dir()
         .map(|shims| format!("'{}'", shims.to_string_lossy().replace('\'', "'\\''")))
         .unwrap_or_else(|| "''".to_string());
-    install(&dir.join("git"), SHIM, 0o755)?;
-    install(&disk_dir.join("git"), SHIM, 0o755)?;
-    install(&dir.join("du"), include_str!("du_guard.sh"), 0o755)?;
-    install(&disk_dir.join("du"), include_str!("du_guard.sh"), 0o755)?;
+    for target in [&dir, &disk_dir] {
+        install(&target.join("git"), SHIM, 0o755)?;
+        install(&target.join("du"), include_str!("disk_guard.sh"), 0o755)?;
+        #[cfg(target_os = "linux")]
+        install(&target.join("find"), include_str!("disk_guard.sh"), 0o755)?;
+    }
     for name in [
         "sudo",
         "doas",

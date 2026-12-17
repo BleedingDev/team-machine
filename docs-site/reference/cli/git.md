@@ -365,7 +365,6 @@ Options:
       --apply                  Perform removals instead of printing the plan
       --budget-secs <SECONDS>  Bound the entire pass, including discovery and apply (default: 120); later runs resume unfinished work
       --scheduled <SCHEDULED>  Run as a background pass that yields to quiet windows and retry timers: discover queues a fresh sweep, resume only continues queued work [possible values: discover, resume]
-      --drain-width <N>        Retired entries to delete concurrently [default: 1]
       --json
   -h, --help                   Print help
 ```

@@ -1030,6 +1030,7 @@ fn run_in_window_terms(
         }
     };
     let mut queued = handoff.is_some();
+    let mut draining: Option<(String, Instant)> = None;
     // when the gate last turned busy without a decision in between.
     let mut gate_busy_since: Option<Instant> = None;
     let mut last_idle_sample_ms = 0u64;
@@ -1098,6 +1099,19 @@ fn run_in_window_terms(
             eprintln!("[tm window] quiet admission deadline: {effective} ({source})");
             reported_quiet_deadline = Some(admission_timeout);
         }
+        // followers running a policy process and a host census every second
+        // can themselves keep a whole-host request below its idle threshold.
+        if let Some((head, until)) = &draining
+            && Instant::now() < *until
+            && !timed_out()
+            && windows::snapshot().is_ok_and(|s| {
+                s.grants.is_empty() && s.pending.first().is_some_and(|p| &p.id == head)
+            })
+        {
+            std::thread::sleep(time_left().map_or(POLL, |left| POLL.min(left)));
+            continue;
+        }
+        draining = None;
         // a quiet window uses the home volume for disk admission.
         let quiet_policy =
             (kind == WindowKind::Quiet).then(|| crate::config_engine::MachinePolicy {
@@ -1491,6 +1505,23 @@ fn run_in_window_terms(
                 && scope_blocker.is_none()
                 && matches!(decision, Decision::Wait(_))
                 && windows::waits_on_cpu_idle(&view, me, &policy, &measured);
+            if kind == WindowKind::Heavy
+                && !on_cpu_idle
+                && matches!(decision, Decision::Wait(_))
+                && state.grants.is_empty()
+                && let Some(head) = state.pending.first()
+                && head.id != me.id
+                && windows::effective_priority(head, &policy, measured.now_ms)
+                    >= windows::effective_priority(me, &policy, measured.now_ms)
+                && head.kind == WindowKind::Heavy
+                && u64::from(head.cores) == measured.cores
+            {
+                let interval = POLL.saturating_mul(state.pending.len() as u32);
+                draining = Some((
+                    head.id.clone(),
+                    Instant::now() + interval.min(POLICY_REREAD),
+                ));
+            }
             // the outside-noise monitor holds a request decide() already granted.
             let noise_wait = me.kind == WindowKind::Quiet
                 && !quiet_deferred

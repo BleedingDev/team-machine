@@ -762,6 +762,10 @@ pub struct MachinePolicyOverride {
     /// smaller ones that do; absent is 600, zero keeps strict arrival order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_backfill_secs: Option<u64>,
+    /// CPU idle percent a heavy request for every schedulable core needs to
+    /// start once no other grant holds cores; absent allows 10% busy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_host_idle_percent: Option<f64>,
     /// Seconds a quiet drain may hold a later heavy request before declining.
     /// Absent or zero keeps the ordinary quiet admission deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -888,6 +892,7 @@ pub struct MachinePolicy {
     pub browser_admission: Option<BrowserAdmission>,
     pub priority_aging_secs: u64,
     pub heavy_backfill_secs: u64,
+    pub whole_host_idle_percent: Option<f64>,
     pub quiet_patience_secs: u64,
     pub quiet_noise_hold_secs: u64,
     pub quiet_admits_narrow: bool,
@@ -972,6 +977,7 @@ pub fn machine_policy_with_pools(
         browser_admission: None,
         priority_aging_secs: 0,
         heavy_backfill_secs: 600,
+        whole_host_idle_percent: None,
         quiet_patience_secs: 0,
         quiet_noise_hold_secs: 0,
         quiet_admits_narrow: false,
@@ -1074,6 +1080,9 @@ pub fn machine_policy_with_pools(
         }
         if let Some(value) = entry.heavy_backfill_secs {
             policy.heavy_backfill_secs = value;
+        }
+        if entry.whole_host_idle_percent.is_some() {
+            policy.whole_host_idle_percent = entry.whole_host_idle_percent;
         }
         if let Some(value) = entry.quiet_patience_secs {
             policy.quiet_patience_secs = value;

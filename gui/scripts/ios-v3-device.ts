@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { iosDirectBundleId } from '../app.config'
-import { fetchPhoneCommits, isGitAncestor, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads } from './ios-v3-phone-paths'
+import { fetchPhoneCommits, isGitAncestor, macDeviceServiceExitCode, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads, unavailableExitCode } from './ios-v3-phone-paths'
 
 export { iosDirectBundleId }
 const deviceCooldownMs = 20 * 60_000
@@ -40,6 +40,7 @@ export async function installPreparedDevice(
   const status = await job.exited
   if (status === 75) return false
   if (status === phoneUnreachableExitCode) return 'unreachable'
+  if (status === macDeviceServiceExitCode) return 'mac'
   if (status === staleExitCode) return 'stale'
   if (status === cooldownExitCode) return { retryAt: installAfter(device) }
   if (status !== 0) throw new Error('iPhone deployment failed')
@@ -65,9 +66,10 @@ if (import.meta.main) {
     console.log('iPhone deployment is in its 20-minute cooldown')
     process.exit(cooldownExitCode)
   }
-  if (phoneDeviceUnavailable(device)) {
-    console.log('iPhone is unavailable or locked')
-    process.exit(phoneUnreachableExitCode)
+  const unavailable = phoneDeviceUnavailable(device)
+  if (unavailable) {
+    console.log(unavailable === 'mac' ? "This Mac's CoreDeviceService is not answering" : 'iPhone is unavailable or locked')
+    process.exit(unavailableExitCode(unavailable))
   }
 
   if (pins.length) {

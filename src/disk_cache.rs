@@ -68,6 +68,9 @@ const MAX_ROOT_PROGRESS_BYTES: usize = MAX_FRONTIER_BYTES
     + MAX_SEEN_BYTES
     + MAX_ROOT_FIELDS_BYTES
     + 6 * libc::PATH_MAX as usize;
+// the longest live generation walk measured 13 h on pro-128; an older checkpoint's
+// visited bytes may describe content deleted since, so it restarts.
+const MAX_CHECKPOINT_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_PROGRESS_ROOTS: usize = MAX_ROOTS;
 const MAX_PROGRESS_BYTES: u64 =
     (MAX_PROGRESS_ROOTS * MAX_ROOT_PROGRESS_BYTES + PROGRESS_RESERVE_BYTES) as u64;
@@ -598,7 +601,7 @@ fn measure_scoped(
         .into_iter()
         .chain(read_progress_at(&self::progress_path()?).roots)
         .find(|root| root.path == path);
-    yield_to_quiet_while_scanning(crate::windows::quiet_held);
+    yield_while_scanning(crate::windows::quiet_held);
     scoped_phase("filesystem traversal")?;
     let mut budget = ScanBudget {
         // checkpoint reads consume the worker allowance; leave time to serialize a large frontier
@@ -974,20 +977,35 @@ impl MaintenanceLock {
     }
 }
 
-static YIELD_TO_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static YIELD_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn scan_expired(deadline: Instant) -> bool {
-    Instant::now() >= deadline || YIELD_TO_QUIET.load(std::sync::atomic::Ordering::Relaxed)
+    Instant::now() >= deadline || YIELD_SCAN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn yield_to_quiet_while_scanning(quiet: fn() -> bool) {
-    YIELD_TO_QUIET.store(quiet(), std::sync::atomic::Ordering::Relaxed);
+fn yield_while_scanning(should_yield: fn() -> bool) {
+    YIELD_SCAN.store(should_yield(), std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            YIELD_TO_QUIET.store(quiet(), std::sync::atomic::Ordering::Relaxed);
+            YIELD_SCAN.store(should_yield(), std::sync::atomic::Ordering::Relaxed);
         }
     });
+}
+
+// a whole-host reservation needs the background scan to yield before it can start.
+fn inventory_should_yield() -> bool {
+    crate::windows::recover_quiet_pause();
+    crate::windows::snapshot().is_ok_and(|state| {
+        state.has_quiet()
+            || state.pending.iter().chain(&state.grants).any(|entry| {
+                entry.kind == crate::windows::WindowKind::Heavy
+                    && entry.hold_cores
+                    && !entry.unavailable
+                    && entry.cores > 0
+                    && u64::from(entry.cores) == tm_machine::machine::host_cores()
+            })
+    })
 }
 
 pub(crate) fn sampled_idle() -> Option<f64> {
@@ -1000,7 +1018,7 @@ pub fn schedule_explicit_refresh(wait: bool) -> Result<()> {
 
 fn schedule_refresh_inner(force: bool, wait: bool, continuation: bool) -> Result<()> {
     let inventory = configured_inventory();
-    if !force && (inventory.is_none() || crate::windows::quiet_active()) {
+    if !force && (inventory.is_none() || inventory_should_yield()) {
         return Ok(());
     }
     if !continuation && !refresh_is_due(inventory.as_ref(), force) {
@@ -1108,7 +1126,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
             return Ok(());
         }
     }
-    if !force && crate::windows::quiet_active() {
+    if !force && inventory_should_yield() {
         return Ok(());
     }
     let state = crate::paths::state_dir()?;
@@ -1319,7 +1337,11 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
     drop_stalled_volume_roots(&mut plan, home_dev);
     volumes.sort();
     volumes.dedup();
-    yield_to_quiet_while_scanning(crate::windows::quiet_active);
+    yield_while_scanning(if force {
+        crate::windows::quiet_active
+    } else {
+        inventory_should_yield
+    });
     let global_deadline = Instant::now() + scan_budget;
     let old = read_progress_at(&progress_path()?);
     let mut allocations = old.allocations;
@@ -2596,8 +2618,9 @@ fn prune_progress(progress: HashMap<PathBuf, RootProgress>) -> Vec<RootProgress>
 }
 
 /// resume a root from its pause state when the root is still the same
-/// directory; a replaced root, a corrupt frontier or an oversize state
-/// restarts cleanly instead of misattributing bytes.
+/// directory; a replaced or emptied root, a checkpoint too old to trust, a
+/// corrupt frontier or an oversize state restarts cleanly instead of
+/// misattributing bytes.
 fn resume_state(
     path: &Path,
     root: &fs::Metadata,
@@ -2607,7 +2630,16 @@ fn resume_state(
     let Some(resume) = resume else {
         return TraversalState::fresh(path, root.dev(), now_ms);
     };
-    if resume.root_dev != root.dev() || resume.root_ino != root.ino() {
+    let changed_since = root
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|time| time.as_millis() as u64 > resume.started_at_ms);
+    if resume.root_dev != root.dev()
+        || resume.root_ino != root.ino()
+        || now_ms.saturating_sub(resume.started_at_ms) > MAX_CHECKPOINT_AGE_MS
+        || (changed_since && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()))
+    {
         return TraversalState::fresh(path, root.dev(), now_ms);
     }
     if !root_progress_fits(resume) {
@@ -2931,6 +2963,38 @@ mod tests {
         let carried = carry_last_complete(prior[&roots[1]].clone(), Some(&prior[&roots[1]]));
         let rows = [prior[&roots[0]].clone(), carried];
         assert_eq!(accounted_bytes(&rows, &roots, &allocations), Some(100));
+    }
+
+    #[test]
+    fn a_checkpoint_never_resumes_into_an_emptied_or_stale_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::metadata(dir.path()).unwrap();
+        let now = crate::events::now_ms();
+        let checkpoint = |started_at_ms: u64| RootProgress {
+            started_at_ms,
+            path: dir.path().to_path_buf(),
+            root_dev: root.dev(),
+            root_ino: root.ino(),
+            bytes: 103 << 30,
+            unreadable: false,
+            pending: vec![PathBuf::from("gone")],
+            relist: Vec::new(),
+            seen: Vec::new(),
+            updated_at_ms: started_at_ms,
+        };
+        // emptied after the checkpoint began
+        let emptied = resume_state(dir.path(), &root, Some(&checkpoint(now - 60_000)), now);
+        assert_eq!(emptied.bytes, 0);
+        fs::write(dir.path().join("kept"), b"x").unwrap();
+        let root = fs::metadata(dir.path()).unwrap();
+        let fresh = resume_state(dir.path(), &root, Some(&checkpoint(now)), now + 1);
+        assert_eq!(
+            fresh.bytes,
+            103 << 30,
+            "a recent checkpoint of a live root resumes"
+        );
+        let stale = checkpoint(now - MAX_CHECKPOINT_AGE_MS - 1);
+        assert_eq!(resume_state(dir.path(), &root, Some(&stale), now).bytes, 0);
     }
 
     #[test]

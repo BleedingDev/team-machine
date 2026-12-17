@@ -204,7 +204,7 @@ fn is_zero_u64(value: &u64) -> bool {
 }
 
 /// priority plus one step per aging period waited; zero disables aging.
-fn effective_priority(entry: &WindowEntry, policy: &MachinePolicy, now_ms: u64) -> i64 {
+pub(crate) fn effective_priority(entry: &WindowEntry, policy: &MachinePolicy, now_ms: u64) -> i64 {
     let base = i64::from(entry.priority.max(entry.boost.unwrap_or(i32::MIN)));
     let periods = match policy.priority_aging_secs {
         0 => 0,
@@ -2928,6 +2928,7 @@ impl WorktreeDiskGuard {
                 free_disk_gib: floor,
                 home_free_disk_gib: 0.0,
                 available_memory_mib: 0,
+                whole_host_idle_percent: None,
             };
             if let Some(reason) = crate::admission::disk_blocker(reading, floors) {
                 let volume = crate::disk_cache::mount_point(&real, device);

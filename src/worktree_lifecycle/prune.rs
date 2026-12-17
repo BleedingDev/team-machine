@@ -260,7 +260,6 @@ pub(crate) fn run(
     all: bool,
     budget_secs: u64,
     scheduled: Option<ScheduledPass>,
-    drain_width: usize,
 ) -> Result<SweepReport> {
     if scheduled == Some(ScheduledPass::Discover)
         && let Err(error) = crate::execution_target::sweep()
@@ -268,14 +267,7 @@ pub(crate) fn run(
         eprintln!("execution target sweep: {error:#}");
     }
     let full = scheduled != Some(ScheduledPass::Resume);
-    run_mode(
-        apply,
-        all,
-        budget_secs,
-        full,
-        scheduled.is_none(),
-        drain_width,
-    )
+    run_mode(apply, all, budget_secs, full, scheduled.is_none())
 }
 
 fn run_mode(
@@ -284,7 +276,6 @@ fn run_mode(
     budget_secs: u64,
     full: bool,
     manual: bool,
-    drain_width: usize,
 ) -> Result<SweepReport> {
     let deadline = Instant::now() + Duration::from_secs(budget_secs);
     let path = checkpoint_path(apply, all)?;
@@ -402,30 +393,6 @@ fn run_mode(
                 .queue
                 .front()
                 .is_some_and(|work| is_drain_unit(&work.unit));
-        let width = if draining && cleanup_remaining > 0 {
-            drain_width
-        } else {
-            1
-        };
-        if width > 1 {
-            if let Some(front) = state.queue.front().map(|work| work.unit.clone()) {
-                write_progress(&progress_file, &state, &mut progress, Some(&front));
-            }
-            run_drain_batch(
-                &mut state,
-                &mut report,
-                &mut cleanup_remaining,
-                &path,
-                directory.path(),
-                &remote_refs_cache,
-                width,
-                remaining,
-                apply,
-                all,
-                manual,
-            )?;
-            continue;
-        }
         let work = state.queue.front().cloned().expect("front checked");
         if draining {
             if cleanup_remaining == 0 {
@@ -486,21 +453,6 @@ fn unit_priority(unit: &Unit) -> u8 {
     }
 }
 
-fn drain_device(unit: &Unit) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    let path = match unit {
-        Unit::Entry(path) | Unit::CheckTree(path) => path,
-        _ => return None,
-    };
-    fs::symlink_metadata(path)
-        .ok()
-        .or_else(|| {
-            path.parent()
-                .and_then(|parent| fs::symlink_metadata(parent).ok())
-        })
-        .map(|meta| meta.dev())
-}
-
 fn scheduled_drain_budget_exhausted(manual: bool, unit: &Unit, remaining: Duration) -> bool {
     !manual
         && (is_drain_unit(unit) || matches!(unit, Unit::Exit(_)))
@@ -522,25 +474,6 @@ fn step_delete_deadline_secs(request: &Request) -> Option<u64> {
         .saturating_sub(DRAIN_DELETE_HEADROOM_SECS)
         .max(5);
     Some(now_ms() / 1000 + margin)
-}
-
-/// one entry per device, because the deletion hook serializes a volume.
-fn pop_drain_batch(queue: &mut VecDeque<Work>, width: usize) -> Vec<Work> {
-    let mut batch = Vec::new();
-    let mut seen_devices = HashSet::new();
-    let mut index = 0;
-    while batch.len() < width && index < queue.len() {
-        let unit = &queue[index].unit;
-        if !is_drain_unit(unit) {
-            break;
-        }
-        if drain_device(unit).is_some_and(|device| !seen_devices.insert(device)) {
-            index += 1;
-            continue;
-        }
-        batch.push(queue.remove(index).expect("index checked"));
-    }
-    batch
 }
 
 fn absorb_unit_result(
@@ -581,102 +514,6 @@ fn absorb_unit_result(
             });
         }
     }
-}
-
-/// workers share the pass deadline and join in queue order; the checkpoint saves once after the batch.
-#[allow(clippy::too_many_arguments)]
-fn run_drain_batch(
-    state: &mut Checkpoint,
-    report: &mut SweepReport,
-    cleanup_remaining: &mut usize,
-    checkpoint: &Path,
-    directory: &Path,
-    remote_refs_cache: &Path,
-    width: usize,
-    remaining: Duration,
-    apply: bool,
-    all: bool,
-    manual: bool,
-) -> Result<()> {
-    let mut runnable = Vec::new();
-    for work in pop_drain_batch(&mut state.queue, width) {
-        if apply && is_drain_unit(&work.unit) {
-            if *cleanup_remaining == 0 {
-                state.deferred.push(Work {
-                    retry_at_ms: now_ms().saturating_add(30_000),
-                    ..work
-                });
-                continue;
-            }
-            *cleanup_remaining -= 1;
-        }
-        runnable.push(work);
-    }
-    if runnable.is_empty() {
-        return save(checkpoint, state);
-    }
-    struct Job {
-        work: Work,
-        request: Request,
-        budget: Duration,
-    }
-    let mut jobs = Vec::with_capacity(runnable.len());
-    for work in runnable {
-        let quantum = unit_quantum(&work);
-        let budget = remaining.min(quantum);
-        phase(&work.unit.key());
-        jobs.push(Job {
-            request: Request {
-                unit: work.unit.clone(),
-                apply,
-                all,
-                manual,
-                parallel: true,
-                budget_ms: budget.as_millis().try_into()?,
-                remote_refs_cache: Some(remote_refs_cache.to_path_buf()),
-            },
-            budget,
-            work,
-        });
-    }
-    let results: Vec<(Work, Result<Response>)> = if jobs.len() == 1 {
-        let job = jobs.pop().expect("one job");
-        vec![(
-            job.work,
-            execute(directory, &job.request, job.budget, false),
-        )]
-    } else {
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(jobs.len());
-            for (index, job) in jobs.into_iter().enumerate() {
-                let slot = directory.join(format!("slot-{index}"));
-                fs::create_dir_all(&slot)?;
-                let Job {
-                    work,
-                    request,
-                    budget,
-                } = job;
-                handles.push((
-                    work,
-                    scope.spawn(move || execute(&slot, &request, budget, false)),
-                ));
-            }
-            let mut out = Vec::with_capacity(handles.len());
-            for (work, handle) in handles {
-                out.push((
-                    work,
-                    handle
-                        .join()
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("drain worker panicked"))),
-                ));
-            }
-            Ok::<_, anyhow::Error>(out)
-        })?
-    };
-    for (work, result) in results {
-        absorb_unit_result(state, report, work, result);
-    }
-    save(checkpoint, state)
 }
 
 fn execute(directory: &Path, request: &Request, budget: Duration, raw: bool) -> Result<Response> {
@@ -1382,24 +1219,6 @@ mod tests {
             assert!(!first.resume_front);
             assert_eq!(first.attempts, 1);
             assert_eq!(state.queue.pop_front().unwrap().unit.key(), queued.key());
-        }
-
-        {
-            let root = tempfile::tempdir().unwrap();
-            let first = root.path().join("first");
-            let second = root.path().join("second");
-            fs::create_dir_all(&first).unwrap();
-            fs::create_dir_all(&second).unwrap();
-            let mut queue = VecDeque::from([
-                work(Unit::Entry(first.clone())),
-                work(Unit::Entry(second.clone())),
-                work(Unit::Tree(root.path().to_path_buf())),
-            ]);
-            let batch = pop_drain_batch(&mut queue, 4);
-            assert_eq!(batch.len(), 1);
-            assert_eq!(batch[0].unit.key(), Unit::Entry(first).key());
-            assert_eq!(queue.len(), 2);
-            assert_eq!(queue.front().unwrap().unit.key(), Unit::Entry(second).key());
         }
 
         {

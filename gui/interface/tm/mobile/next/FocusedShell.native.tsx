@@ -71,7 +71,7 @@ import { Dashboard, useDashboardMachineSessions } from './Dashboard.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
-import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, useListOverChat } from './openFocusedChat'
+import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, settleShellBarReturn, useListOverChat, useShellBarReturning } from './openFocusedChat'
 import { ChatsTabActive, ShellBottomInset } from './shellListMargin'
 import { usePipBottomAvoidance } from '../../FloatingPip'
 import { BOTTOM_CONTROL_ROW_HEIGHT } from '../bottomControlRow'
@@ -168,7 +168,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   agents: readonly Extract<DockEntry, { sessionId: string }>[]
   renderTabs(config: WorkspaceTabConfig): ReactNode
 }) {
-  const [, group] = useSegments()
+  const [root, group] = useSegments()
   const pathname = usePathname()
   const { top: windowTopInset } = useSafeAreaInsets()
   const chatsStartup = useContext(ChatsStartup)
@@ -176,7 +176,14 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   // a regular-width window (the Duo unfolded) shows the chat beside the list.
   const detailShown = useSizeClass().horizontal === 'regular' && !coverDisplay
   const isFocused = useIsFocused()
-  const shellVisible = isFocused && isTabPath(pathname)
+  // a chat or settings page pushes inside the tab's stack and hides its bar.
+  const tabRoot = isFocused && root === '(tabs)'
+  const barReturning = useShellBarReturning()
+  const tabRouteShown = tabRoot || barReturning
+  useEffect(() => {
+    if (tabRoot) settleShellBarReturn()
+  }, [tabRoot])
+  const shellVisible = tabRouteShown && isTabPath(pathname)
   const chatsSelected = group === '(chats)'
   const restoringChat = chatsStartup !== 'ready'
   const [warmTabs, setWarmTabs] = useState(0)
@@ -330,7 +337,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
           onNewChat={openNewChat}
         />
       ) : null}
-      {barSkin && barShown && isFocused ? (
+      {barSkin && barShown && tabRouteShown ? (
         <ShellTabBar
           skin={barSkin}
           activeGroup={group}

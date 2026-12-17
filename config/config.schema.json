@@ -1253,6 +1253,14 @@
           "format": "uint64",
           "minimum": 0
         },
+        "whole_host_idle_percent": {
+          "description": "CPU idle percent a heavy request for every schedulable core needs to\nstart once no other grant holds cores; absent allows 10% busy.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "quiet_patience_secs": {
           "description": "Seconds a quiet drain may hold a later heavy request before declining.\nAbsent or zero keeps the ordinary quiet admission deadline.",
           "type": [

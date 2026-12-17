@@ -1,8 +1,8 @@
-import { dlopen } from 'bun:ffi'
+import { lock } from '../lib/maintenance'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+  closeSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync,
   rmSync, statfsSync, statSync, writeFileSync,
 } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
@@ -14,7 +14,6 @@ const repoMinutes = 10
 const gib = 1024 ** 3
 const alertAfter = 24 * hour
 const looseBatch = 6700
-const volumeLock = '{state}/maintenance-volume-{device}.lock'
 const stampPrefix = 'team-machine.maintenanceLastRun.'
 const heavyAttempt = 'team-machine.maintenanceLastAttempt.heavy'
 const fetchNegotiation = 'fetch.negotiationAlgorithm'
@@ -22,17 +21,6 @@ const temporaryRefs = 'refs/full-clone-tmp/'
 const repoKeys = ['maintenance.repo', 'team-machine.maintenanceRepo']
 const gitEnv = { ...process.env, GIT_NO_LAZY_FETCH: '1' }
 const falseValue = /^(false|no|off|0)?$/i
-
-const { symbols: { flock } } = dlopen(
-  process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6',
-  { flock: { args: ['i32', 'i32'], returns: 'i32' } },
-)
-
-function lock(path: string, wait = false): number | undefined {
-  const fd = openSync(path, 'a', 0o600)
-  if (flock(fd, wait ? 2 : 2 | 4) === 0) return fd
-  closeSync(fd)
-}
 
 type Result = {
   operations: string[]
@@ -177,21 +165,15 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
     const canCompact = indexEnabled && (existsSync(midx) || partial) && !existsSync(chain)
     const batch = tune('RepackBatchBytes', 1024 ** 3)
     const withVolume = (operation: () => void) => {
-      const template = value('team-machine.maintenanceVolumeLock') ||
-        (recoveryFloor ? volumeLock : undefined)
-      if (!template) return operation()
-      const device = statSync(objects).dev
-      const path = template.replaceAll('{state}', stateDir).replaceAll('{device}', String(device))
+      const path = join(stateDir, 'maintenance-volume.lock')
       let fd = lock(path)
       if (fd === undefined && waitForVolume) {
-        // let the trash drain finish its protected slice before yielding this volume.
-        const marker = template === volumeLock
-          ? join(stateDir, `worktree-delete-${device}.urgent.${process.pid}`) : undefined
-        if (marker) writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+        const marker = join(stateDir, `worktree-delete.urgent.${process.pid}`)
+        writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
         try {
           fd = lock(path, true)
         } finally {
-          if (marker) rmSync(marker, { force: true })
+          rmSync(marker, { force: true })
         }
       }
       waitForVolume = false

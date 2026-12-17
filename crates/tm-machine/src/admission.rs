@@ -43,6 +43,8 @@ pub struct Floors {
     pub free_disk_gib: f64,
     pub home_free_disk_gib: f64,
     pub available_memory_mib: u64,
+    /// CPU idle a request for every schedulable core needs to start, with no other grant holding cores; absent keeps the noise allowance below.
+    pub whole_host_idle_percent: Option<f64>,
 }
 
 /// a missing reading is unknown and does not refuse; callers needing a sample check first. an enabled HOME floor requires its own sample so an older peer cannot bypass it.
@@ -203,6 +205,23 @@ pub fn heavy_blocker(reading: Reading<'_>, floors: Floors, capacity: Capacity) -
     // a request larger than the budget never fits, so it keeps its full size.
     // window admission refuses such a request outright (`max_request_cores`).
     let requested = capacity.requested_cores as f64;
+    if let Some(start) = floors.whole_host_idle_percent
+        && requested >= budget
+        && requested <= budget.ceil()
+    {
+        if capacity.held_cores > 0 {
+            return Some(format!(
+                "{} cores reserved by other work; a whole-host request starts with none",
+                capacity.held_cores
+            ));
+        }
+        if idle < start {
+            return Some(format!(
+                "CPU {idle:.0}% idle, under the {start:.0}% a whole-host request needs to start"
+            ));
+        }
+        return None;
+    }
     let needed = if requested <= budget.ceil() {
         requested.min(budget * (1.0 - WHOLE_BUDGET_NOISE))
     } else {
@@ -233,6 +252,7 @@ mod tests {
             free_disk_gib: 15.0,
             home_free_disk_gib: 15.0,
             available_memory_mib: 0,
+            whole_host_idle_percent: None,
         }
     }
 
@@ -277,5 +297,58 @@ mod tests {
                 "HOME free disk 13 GiB on /System/Volumes/Data is under the 15 GiB floor"
             );
         }
+    }
+
+    #[test]
+    fn a_whole_host_request_starts_on_the_measured_baseline_with_no_other_grant() {
+        // (busy %, cores reserved by others) from the 10-core release gate's refusals on ci-64.
+        let gate = |busy: f64, held: u32, requested: u32, start: Option<f64>, disk: f64| {
+            heavy_blocker(
+                Reading {
+                    cpu_idle_percent: Some(100.0 - busy),
+                    free_disk_gib: Some(disk),
+                    home_free_disk_gib: Some(disk),
+                    memory_pressure: Some(MemoryPressureLevel::Normal),
+                    ..Default::default()
+                },
+                Floors {
+                    whole_host_idle_percent: start,
+                    ..floors()
+                },
+                Capacity {
+                    total_cores: 10,
+                    held_cores: held,
+                    requested_cores: requested,
+                },
+            )
+        };
+        let admitted: Vec<_> = [
+            (74.0, 5),
+            (54.0, 1),
+            (51.0, 0),
+            (39.0, 0),
+            (33.0, 0),
+            (15.0, 0),
+        ]
+        .into_iter()
+        .map(|(busy, held)| gate(busy, held, 10, Some(60.0), 400.0).is_none())
+        .collect();
+        assert_eq!(admitted, [false, false, false, true, true, true]);
+        assert_eq!(
+            gate(5.0, 1, 10, Some(60.0), 400.0).as_deref(),
+            Some("1 cores reserved by other work; a whole-host request starts with none")
+        );
+        assert!(
+            gate(15.0, 0, 10, Some(60.0), 13.0).is_some(),
+            "disk floor still gates"
+        );
+        assert!(
+            gate(15.0, 0, 10, None, 400.0).is_some(),
+            "unconfigured hosts keep the 90% bar"
+        );
+        assert!(
+            gate(33.0, 0, 8, Some(60.0), 400.0).is_some(),
+            "smaller requests keep their size"
+        );
     }
 }

@@ -24,7 +24,7 @@ import { useFeedHistoryLoad } from '~/interface/tm/mobile/feedHistoryPref'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { useCoverDisplay } from '~/interface/tm/mobile/coverDisplay'
 import { ChatsStartup } from '~/interface/tm/mobile/next/ChatsStartup'
-import { openChat, openFocusedChat } from '~/interface/tm/mobile/next/openFocusedChat'
+import { openChat, openFocusedChat, shellBarReturnListeners } from '~/interface/tm/mobile/next/openFocusedChat'
 import { MainChatReturnSelectionContext, mainChatReturnSelection } from '~/interface/tm/mobile/mainChatOrder'
 import { useActiveSelectionId } from '~/interface/tm/selectionStore'
 import { initialTaskBoardQueries } from '~/features/tasks/useTasks'
@@ -183,19 +183,19 @@ function RootRouteStack() {
           inactive: 'keep',
         } : undefined}
       />
-      <Stack.Screen name="settings" options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Settings' }} />
-      <Stack.Screen name="help" options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Help' }} />
+      <Stack.Screen name="settings" listeners={shellBarReturnListeners} options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Settings' }} />
+      <Stack.Screen name="help" listeners={shellBarReturnListeners} options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Help' }} />
       {IS_MOBILE && [
-        <Stack.Screen key="session" name="session/[id]" options={retro && One.platform === 'ios' ? {
+        <Stack.Screen key="session" name="session/[id]" listeners={shellBarReturnListeners} options={retro && One.platform === 'ios' ? {
           ...chatOptions,
           headerShown: true,
           headerTitle: 'Conversation',
           headerTitleAlign: 'center',
           headerTransparent: true,
           ...RETRO_HEADER_OPTIONS,
-        } : chatOptions} />,
-        <Stack.Screen key="diff" name="session/[id]/diff" options={chatOptions} />,
-        <Stack.Screen key="terminal" name="session/[id]/terminal" options={chatOptions} />,
+        } : One.platform === 'ios' ? { ...chatOptions, ...CHAT_BAR } : chatOptions} />,
+        <Stack.Screen key="diff" name="session/[id]/diff" listeners={shellBarReturnListeners} options={chatOptions} />,
+        <Stack.Screen key="terminal" name="session/[id]/terminal" listeners={shellBarReturnListeners} options={chatOptions} />,
         ...(One.platform === 'ios' ? [
           <Stack.Screen key="sessionCommit" name="session/[id]/commit/[sha]" options={PUSHED_DETAIL} />,
           <Stack.Screen key="sessionCodeFolder" name="session/[id]/code/folder/[projectId]/[path]" options={PUSHED_CODE} />,
@@ -213,7 +213,7 @@ function RootRouteStack() {
         <Stack.Screen key="file" name="code/file" options={PUSHED_CODE} />,
       ]}
       {IS_MOBILE && [
-        <Stack.Screen key="draft" name="draft/[id]" options={PUSHED_UTILITY} />,
+        <Stack.Screen key="draft" name="draft/[id]" listeners={shellBarReturnListeners} options={PUSHED_UTILITY} />,
         <Stack.Screen key="shareFolder" name="share/folder" />,
         <Stack.Screen key="shareFile" name="share/file-viewer" options={PUSHED_DETAIL} />,
         <Stack.Screen key="markdown" name="share/markdown-showcase" options={{ ...PUSHED_DETAIL, title: 'Markdown Showcase' }} />,
@@ -227,7 +227,7 @@ function RootRouteStack() {
           }}
         />,
         ...SETTINGS_PAGES.map((name) => (
-          <Stack.Screen key={name} name={`settings/${name}`} options={settingsOptions} />
+          <Stack.Screen key={name} name={`settings/${name}`} listeners={shellBarReturnListeners} options={settingsOptions} />
         )),
       ]}
     </Stack>
@@ -246,6 +246,17 @@ function ChatReturnSelection({ children }: { children: ReactNode }) {
 // navigation bar does, instead of a material band over the list.
 const PUSHED_UTILITY = {
   hidesBottomBarWhenPushed: true,
+} as const
+
+// the chat keeps its tab stack's bar, empty and clear, so popping back to a
+// list with a bar does not rebuild it the way hiding and showing it does.
+const CHAT_BAR = {
+  headerShown: true,
+  headerTransparent: true,
+  headerShadowVisible: false,
+  headerBackVisible: false,
+  headerTitle: '',
+  scrollEdgeEffects: { top: 'hidden', bottom: 'hidden' },
 } as const
 
 const PUSHED_DETAIL = {

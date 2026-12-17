@@ -1,5 +1,29 @@
 #!/bin/sh
-# agent disk scans are refused, including unknown paths and all option forms,
+# a name filter still reads directory metadata across every runner and workspace.
+if [ "${0##*/}" = find ]; then
+  root= depth=
+  for arg do
+    if [ -n "$depth" ]; then
+      case $arg in 0|1|2) exec /usr/bin/find "$@" ;; esac
+      break
+    fi
+    case $arg in
+      -H|-L|-P|-O*|--) ;;
+      -maxdepth) depth=1 ;;
+      -exec|-execdir|-ok|-okdir) break ;;
+      -*|'('|'!') [ -n "$root" ] || break ;;
+      *[!/]*) ;;
+      /*) root=1 ;;
+    esac
+  done
+  if [ -n "$root" ]; then
+    echo 'Team Machine refused a full filesystem search. Start find in the workspace or cache directory, or limit / to -maxdepth 0, 1 or 2.' >&2
+    exit 1
+  fi
+  exec /usr/bin/find "$@"
+fi
+
+# agent du scans are refused, including unknown paths and all option forms,
 # except the bounded one-level form: nice -n 19 du -x -k -d 1 <paths>.
 # the scan is maintenance: it stops for another command's quiet barrier.
 windows="${TM_HOME:-$HOME/.team-machine}/windows/state.json"

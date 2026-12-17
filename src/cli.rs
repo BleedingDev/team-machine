@@ -623,14 +623,6 @@ pub enum WorktreeRequest {
             help = "Run as a background pass that yields to quiet windows and retry timers: discover queues a fresh sweep, resume only continues queued work"
         )]
         scheduled: Option<crate::worktree_lifecycle::prune::ScheduledPass>,
-        #[arg(
-            long,
-            value_name = "N",
-            default_value_t = 1,
-            value_parser = clap::value_parser!(u16).range(1..),
-            help = "Retired entries to delete concurrently"
-        )]
-        drain_width: u16,
         #[arg(long)]
         json: bool,
     },

@@ -40,12 +40,19 @@ export function isGitAncestor(repo: string, tip: string, source: string) {
 }
 
 export const phoneUnreachableExitCode = 69
-export function phoneDeviceUnavailable(device: string) {
+export const macDeviceServiceExitCode = 70
+/** 'mac' when this Mac's CoreDeviceService stopped answering, so the phone is not at fault. */
+export function phoneDeviceUnavailable(device: string): false | 'phone' | 'mac' {
   const readiness = spawnSync('xcrun', [
     'devicectl', 'device', 'info', 'lockState', '--device', device, '--timeout', '8', '--json-output', '-',
   ], { encoding: 'utf8', timeout: 10_000 })
-  return readiness.status !== 0 || JSON.parse(readiness.stdout).result?.passcodeRequired !== false
+  if (readiness.status === 0 && JSON.parse(readiness.stdout).result?.passcodeRequired === false) return false
+  // devicectl bounds its own device wait at 8s, so outliving it means the service itself hung.
+  const hung = readiness.signal !== null || /waiting for CoreDeviceService/.test(readiness.stdout + readiness.stderr)
+  return hung ? 'mac' : 'phone'
 }
+export const unavailableExitCode = (reason: 'phone' | 'mac') =>
+  reason === 'mac' ? macDeviceServiceExitCode : phoneUnreachableExitCode
 
 export async function syncPhoneFramework(
   appRepo: string, appSHA: string, repo: string, branch: string, tip: string,

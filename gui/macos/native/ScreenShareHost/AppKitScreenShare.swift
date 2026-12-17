@@ -76,7 +76,14 @@ final class ScreenShareView: NSView, VNCConnectionDelegate {
           self.onStatus?("locked", error?.localizedDescription)
           return
         }
-        guard let credential = ScreenShareKeychain.read(host: target, context: context) else {
+        let stored: ScreenShareCredential?
+        do {
+          stored = try ScreenShareKeychain.read(host: target, context: context)
+        } catch {
+          self.onStatus?("error", "Could not read the saved login: \(error.localizedDescription)")
+          return
+        }
+        guard let credential = stored else {
           self.onStatus?("needsCredential", nil)
           return
         }

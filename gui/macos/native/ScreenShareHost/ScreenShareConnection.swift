@@ -42,13 +42,20 @@ struct ScreenShareCredential: Codable {
 enum ScreenShareKeychain {
   private static let service = "team-machine.screen-share"
 
-  static func read(host: String, context: LAContext) -> ScreenShareCredential? {
+  // nil only when this host has no saved login; any other keychain failure throws, so it
+  // shows as an error instead of asking for the login again.
+  static func read(host: String, context: LAContext) throws -> ScreenShareCredential? {
     var query = item(for: host)
     query[kSecReturnData as String] = true
     query[kSecUseAuthenticationContext as String] = context
     var result: AnyObject?
-    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-    return try? JSONDecoder().decode(ScreenShareCredential.self, from: data)
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = result as? Data else {
+      let message = SecCopyErrorMessageString(status, nil) as String? ?? "keychain error \(status)"
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [NSLocalizedDescriptionKey: message])
+    }
+    return try JSONDecoder().decode(ScreenShareCredential.self, from: data)
   }
 
   static func save(host: String, credential: ScreenShareCredential) throws {

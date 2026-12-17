@@ -282,10 +282,14 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
     const staged = mkdtempSync(join(stateDir, '.phone-build-'))
     const prepared = join(stateDir, 'prepared', build.number)
     try {
+      // a revoked disk can spin the sender without closing ssh. bound it independently of the receiver.
       const copy = Bun.spawn([
-        'rsync', '-az', '--compress-level=1', '-e', `ssh ${sshOptions.join(' ')}`, '--', `${host.label}:${quote(remote + '/')}`, `${staged}/`,
+        '/usr/bin/timeout', '-k', '5', '315', 'rsync', '-az', '--compress-level=1',
+        '--rsync-path=/usr/bin/timeout -k 5 300 rsync', '-e', `ssh ${sshOptions.join(' ')}`,
+        '--', `${host.label}:${quote(remote + '/')}`, `${staged}/`,
       ], { stdout: log, stderr: log })
-      if (await copy.exited !== 0) throw new Error(`Could not copy the phone build from ${host.label}`)
+      const code = await copy.exited
+      if (code !== 0) throw new Error(`Could not copy the phone build from ${host.label} (rsync exit ${code}, ${seconds(copiedAt)}s)`)
       const pair = `${sources.frameworkSHA} ${sources.appSHA}${build.launchProfile ? ' launch-profile' : ''}`
       if (!readPhoneBuild(staged, pair, build.number, build.otaPublicKey)) throw new Error('Phone build receipt does not match the requested sources')
       execFileSync('codesign', ['--verify', '--deep', '--strict', join(staged, `${iosBundleId}.app`)])

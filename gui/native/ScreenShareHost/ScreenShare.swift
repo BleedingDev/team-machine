@@ -16,6 +16,7 @@ import SwiftUI
 public struct ScreenShare: View {
   let instanceId: String
   let host: String
+  let address: String
   let attempt: Int
   let pointerMode: String
   let onStatus: (String, String?) -> Void
@@ -39,6 +40,7 @@ private struct ScreenSurface: UIViewRepresentable {
     view.onStatus = props.onStatus
     view.onZoom = props.onZoom
     view.setPointerMode(props.pointerMode)
+    view.setAddress(props.address)
     view.setHost(props.host)
     view.setAttempt(props.attempt)
   }

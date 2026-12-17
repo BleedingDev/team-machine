@@ -626,6 +626,7 @@ pub(crate) fn machine_floors(
         free_disk_gib: machine.minimum_free_disk_gib,
         home_free_disk_gib: machine.minimum_home_free_disk_gib,
         available_memory_mib: machine.minimum_available_memory_mib,
+        whole_host_idle_percent: machine.whole_host_idle_percent,
     }
 }
 

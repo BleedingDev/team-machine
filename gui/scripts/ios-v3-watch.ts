@@ -1,11 +1,11 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, closeSync, copyFileSync, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs, promisify } from 'node:util'
 import { checkoutPhoneSource, iosBundleId, placePhoneJob, plistValue, pruneBuildSymbols, readPhoneBuild } from './ios-v3-build.ts'
-import { fetchPhoneCommits, isGitAncestor, phoneDecision, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads, syncPhoneFramework } from './ios-v3-phone-paths.ts'
+import { fetchPhoneCommits, isGitAncestor, macDeviceServiceExitCode, phoneDecision, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads, syncPhoneFramework, unavailableExitCode } from './ios-v3-phone-paths.ts'
 import { readJournal } from './one-diagnostics-journal.ts'
 
 const args = process.argv.slice(2)
@@ -117,7 +117,7 @@ type InstalledOTA = {
 }
 
 type PushClock = { sha: string; observedAt: number; pushedAt?: number }
-type DeliveryProblem = 'refs' | 'framework' | 'build' | 'delivery' | 'stall'
+type DeliveryProblem = 'refs' | 'framework' | 'build' | 'delivery' | 'stall' | 'device-service'
 type State = {
   observed?: string
   observedAt?: number
@@ -138,6 +138,7 @@ type State = {
   pushClock?: PushClock
   deliveryAlerts?: Partial<Record<DeliveryProblem, string>>
   unreachable?: { since: number; native?: true; reported?: true }
+  deviceServiceHungSince?: number
   lastGood?: { build: string; sources: string; installedOTA?: InstalledOTA }
   installCrashes?: number[]
   reportedRenderErrorAt?: number
@@ -164,7 +165,8 @@ function collectProfiler(stateDir: string, udid: string): number {
     ], { stdio: 'inherit', timeout: 12_000 })
     const journal = join(temp, 'journal.jsonl')
     if (copyFromDevice('Documents/team-machine-diagnostics.jsonl', journal).status !== 0) {
-      return phoneDeviceUnavailable(udid) ? phoneUnreachableExitCode : 0
+      const unavailable = phoneDeviceUnavailable(udid)
+      return unavailable ? unavailableExitCode(unavailable) : 0
     }
     const snapshots: string[] = []
     const launches: string[] = []
@@ -330,6 +332,18 @@ function recordReachability(reachable: boolean, pendingNative = false) {
   } else {
     save()
   }
+}
+
+function recordDeviceService(answering: boolean) {
+  if (answering) {
+    if (state.deviceServiceHungSince === undefined) return
+    delete state.deviceServiceHungSince
+    save()
+    return
+  }
+  const since = state.deviceServiceHungSince ??= Date.now()
+  save()
+  reportDeliveryProblem('device-service', String(since), `${hostname()}'s CoreDeviceService stopped answering devicectl at ${new Date(since).toISOString()}, so no build can reach the phone; the phone is not at fault. Restart CoreDeviceService in this Mac's launchctl user domain.`)
 }
 
 function summarizeCrash(raw: string, file: string, savedPath: string, preservedBinary?: string): string | null {
@@ -740,6 +754,8 @@ async function collectDiagnostics() {
     '--collect-profiler', '--state-dir', dir, '--device', device,
   // tm needs a few seconds past --max to stop the collection and report; a tighter bound killed it 312 times
   ], { env: gitEnv, encoding: 'utf8', timeout: 45_000 })
+  if (collection.status === macDeviceServiceExitCode) recordDeviceService(false)
+  else if (collection.status === 0 || collection.status === phoneUnreachableExitCode) recordDeviceService(true)
   if (collection.status === phoneUnreachableExitCode) recordReachability(false)
   else if (collection.status === 0 && !state.unreachable?.native) recordReachability(true)
   else if (collection.status !== 0 && collection.status !== 75)
@@ -988,6 +1004,7 @@ try {
   }
   if (installation !== true) {
     if (installation === 'unreachable') recordReachability(false, true)
+    if (installation === 'mac') recordDeviceService(false)
     state.installAfter = typeof installation === 'object' ? installation.retryAt : Date.now() + retryDelayMs
     save()
     process.exit(0)

@@ -112,7 +112,7 @@ function consentExpiries(text: string): Map<number, number> | undefined {
   return complete ? byPid : undefined
 }
 
-export default (async ({ ctx, events, state }) => {
+export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume[]) => void) => {
   const report = join(ctx.stateDir, 'stalled-volumes.json')
   const temp = `${report}.${process.pid}.tmp`
   const reports = Bun.file(report)
@@ -245,16 +245,28 @@ export default (async ({ ctx, events, state }) => {
       if (probe.elapsed !== undefined) probes.delete(path)
     }
     const blocked = new Set(await blockedMounts(Date.now(), required))
+    const restored: StalledVolume[] = []
     for (const { path, probe } of samples) {
       const late = probe.elapsed === undefined || probe.elapsed > probeLimit
-      if (!late && probe.ok && !blocked.has(path)) stalls.delete(path)
-      else if (blocked.has(path) || !late || !hostSlow) {
+      if (!late && probe.ok && !blocked.has(path)) {
+        const first_seen_ms = stalls.get(path)
+        if (first_seen_ms !== undefined) {
+          stalls.delete(path)
+          restored.push({ path, first_seen_ms })
+        }
+      } else if (blocked.has(path) || !late || !hostSlow) {
         if (!stalls.has(path)) stalls.set(path, probe.started)
       }
     }
     await publish()
 
     const now = Date.now()
+    if (restored.length) {
+      // a pass during an outage omits the missing device from live capacity reads.
+      if (!stalls.size) void command(['tm', 'machine', 'disk', 'refresh']).catch(error =>
+        console.error('Requesting disk inventory after storage recovery', error))
+      recovered?.(restored)
+    }
     const lasting = [...stalls].filter(([, since]) => now - since >= minute)
     if (!stalls.size) state.delete('stall-since')
     if (lasting.length && now >= nextNotice) {

@@ -13,6 +13,8 @@ public final class ScreenShareView: UIView, VNCConnectionDelegate, UIScrollViewD
   public var onZoom: ((Bool) -> Void)?
 
   private var host = ""
+  // where to connect; the host label keys the saved login and names the machine.
+  private var address = ""
   private var attempt = 0
   private var connection: VNCConnection?
   private var credential: ScreenShareCredential?
@@ -104,6 +106,10 @@ public final class ScreenShareView: UIView, VNCConnectionDelegate, UIScrollViewD
     scrollView.zoom(to: CGRect(x: pointer.x - size.width / 2, y: pointer.y - size.height / 2, width: size.width, height: size.height), animated: true)
   }
 
+  public func setAddress(_ next: String) {
+    address = next
+  }
+
   public func setHost(_ next: String) {
     guard next != host else { return }
     host = next
@@ -144,7 +150,14 @@ public final class ScreenShareView: UIView, VNCConnectionDelegate, UIScrollViewD
           self.emit("locked", message: error?.localizedDescription ?? "Face ID did not pass")
           return
         }
-        guard let stored = ScreenShareKeychain.read(host: target, context: context) else {
+        let stored: ScreenShareCredential?
+        do {
+          stored = try ScreenShareKeychain.read(host: target, context: context)
+        } catch {
+          self.emit("error", message: "Could not read the saved login: \(error.localizedDescription)")
+          return
+        }
+        guard let stored else {
           self.emit("needsCredential")
           return
         }
@@ -159,8 +172,9 @@ public final class ScreenShareView: UIView, VNCConnectionDelegate, UIScrollViewD
     // machines go by their short tailnet names. network.framework does not apply
     // dns search domains to a single label, so resolve through getaddrinfo, which
     // does, and hand rfb the address.
+    let name = address.isEmpty ? target : address
     DispatchQueue.global(qos: .userInitiated).async {
-      let address = Self.resolve(target)
+      let address = Self.resolve(name)
       DispatchQueue.main.async {
         guard self.host == target, self.credential != nil else { return }
         guard let address else {
@@ -559,13 +573,20 @@ enum ScreenShareKeychain {
     return query
   }
 
-  static func read(host: String, context: LAContext) -> ScreenShareCredential? {
+  // nil only when this host has no saved login; any other keychain failure throws, so it
+  // shows as an error instead of asking for the login again.
+  static func read(host: String, context: LAContext) throws -> ScreenShareCredential? {
     var query = item(for: host)
     query[kSecReturnData as String] = true
     query[kSecUseAuthenticationContext as String] = context
     var result: AnyObject?
-    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-    return try? JSONDecoder().decode(ScreenShareCredential.self, from: data)
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = result as? Data else {
+      let message = SecCopyErrorMessageString(status, nil) as String? ?? "keychain error \(status)"
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [NSLocalizedDescriptionKey: message])
+    }
+    return try JSONDecoder().decode(ScreenShareCredential.self, from: data)
   }
 
   static func save(host: String, credential: ScreenShareCredential) throws {

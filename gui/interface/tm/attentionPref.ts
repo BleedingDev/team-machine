@@ -5,13 +5,13 @@ import { uiState } from './uiState'
 export type AttentionPlacement = 'section' | 'inline'
 
 export const ATTENTION_PLACEMENT_OPTIONS: readonly { id: AttentionPlacement; label: string }[] = [
-  { id: 'section', label: 'At the top of the list' },
   { id: 'inline', label: 'In place, with a wave' },
+  { id: 'section', label: 'At the top of the list' },
 ]
 
 const placement = uiState<AttentionPlacement>(
   'attentionPlacement',
-  'section',
+  'inline',
   (stored): stored is AttentionPlacement => stored === 'section' || stored === 'inline',
 )
 

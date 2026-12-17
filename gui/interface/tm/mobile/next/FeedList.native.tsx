@@ -15,7 +15,6 @@ import { DECK_HEADER_H, DECK_SHEET_RADIUS, MINI_H, MINI_W, type PipOrigin } from
 import { PIP_BODY_RADIUS, PipDockedHeader, PipSheetGlass, PipSheetShadow } from '../../PipCardChrome.native'
 import { feedDayHeadings, feedShareKindLabel, filterFeedEntries, type FeedFilter as SharedFeedFilter } from '../../feedPip'
 import { PortraitSharePreview, RowExcerpt, rowExcerptOf, ShareRowPreview, shareLook, useShareDetail } from '../../ShareCard.native'
-import { SharePreviewVisibility } from '../../sharePreview'
 import { HostedSymbol } from '../../HostedSymbol.native'
 import { SegmentChoice } from './SegmentChoice.native'
 import { displayPath } from '../../displayPath'
@@ -379,9 +378,7 @@ const FeedListContent = memo(function FeedListContent({
           />
         </div>
       ) : null}
-      <SharePreviewVisibility.Provider value={active}>
-        {list}
-      </SharePreviewVisibility.Provider>
+      {list}
     </div>
   )
   return title ? <TabStack title={title}>{page}</TabStack> : page

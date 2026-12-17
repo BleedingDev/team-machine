@@ -13,6 +13,7 @@ export type ScreenShareStatus = 'authenticating' | 'locked' | 'needsCredential' 
 export const ScreenShareView = forwardRef<ScreenShareViewRef, {
   style?: CSSProperties
   host: string
+  address: string
   attempt: number
   pointerMode: 'trackpad' | 'touch'
   onStatus: (status: ScreenShareStatus, message: string | null) => void

@@ -2,15 +2,13 @@ import type { StandingScript } from 'team-machine'
 import { lstatSync, readdirSync, readFileSync, statfsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
-// schedules/worktree-sweep.ts runs `tm git worktree prune` and widens the
-// retired-entry drain under disk pressure. backlog mail is an opt-in.
+// pressure gives one serial pass more time.
 // args: seconds between discovery passes (default 1800), retired backlog alert
 // age in hours (0 disables), hours between reminders (0 sends once).
 
 const second = 1_000
 const hour = 3_600_000
 const cadence = 30 * second
-const pressureWidth = 2
 const checkTreePrefix = '.tm-retired-check-tree-'
 const bins = ['.trash', '.archive']
 // dry-run custody checks per bin and pass; later overdue entries count as backlog.
@@ -123,8 +121,6 @@ export default (async ({ ctx, args, state, events }) => {
     return { roots: [...new Set(found.filter(isAbsolute))], floorGib: policy.maintenance_free_disk_gib }
   }
 
-  // a root below its free-space floor, or a retired entry past half the alert
-  // age, widens the drain so the alert fires only when widening fell behind.
   function underPressure(found: string[], floorGib: number | null, now: number) {
     for (const root of found) {
       if (floorGib !== null) {
@@ -175,9 +171,9 @@ export default (async ({ ctx, args, state, events }) => {
     const discover = now - (state.get<number>('discovered_at') ?? 0) >= discoverMs
     if (discover || !locations) locations = await roots()
     const { roots: found, floorGib } = locations
-    const width = underPressure(found, floorGib, now) ? pressureWidth : 1
+    const budget = underPressure(found, floorGib, now) ? '480' : '240'
     const run = await tm(['git', 'worktree', 'prune', '--apply', '--scheduled', discover ? 'discover' : 'resume',
-      '--budget-secs', String(width * 240), '--drain-width', String(width), '--json'], 10 * 60 * second)
+      '--budget-secs', budget, '--json'], 10 * 60 * second)
     if (run.code !== 0) throw new Error(`worktree prune failed (${run.code}): ${run.stderr.trim().split('\n').at(-1)}`)
     if (run.stderr.trim()) console.error('worktree sweep:', run.stderr.trim())
     if (!discover) return

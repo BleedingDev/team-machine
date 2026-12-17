@@ -137,7 +137,6 @@ pub fn run(request: WorktreeRequest) -> Result<i32> {
             apply,
             budget_secs,
             scheduled,
-            drain_width,
             json,
         } => prune(
             all,
@@ -145,7 +144,6 @@ pub fn run(request: WorktreeRequest) -> Result<i32> {
             apply,
             budget_secs.unwrap_or(120),
             scheduled,
-            drain_width.into(),
             json,
         ),
         WorktreeRequest::SetupStatus { path, json } => setup_status(&path, json),
@@ -915,7 +913,6 @@ fn prune(
     apply: bool,
     budget_secs: u64,
     scheduled: Option<worktree_lifecycle::prune::ScheduledPass>,
-    drain_width: usize,
     json: bool,
 ) -> Result<i32> {
     static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -930,7 +927,7 @@ fn prune(
         anyhow::ensure!(!all, "--entry cannot be combined with --all");
         worktree_lifecycle::prune_retired_entry(entry, apply)?
     } else {
-        worktree_lifecycle::prune::run(apply, all, budget_secs, scheduled, drain_width)?
+        worktree_lifecycle::prune::run(apply, all, budget_secs, scheduled)?
     };
     eprintln!(
         "worktree: +{:.3}s plan complete ({} rows)",

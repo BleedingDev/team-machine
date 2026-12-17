@@ -2,9 +2,12 @@ import { Loader } from '~/interface/Loader'
 import { style, systemColor } from 'one'
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ScreenShareView, ScreenShareCredentials, type ScreenShareStatus, type ScreenShareViewRef } from 'tm-native'
 import { IS_MACOS } from '~/features/tm/platform'
+import { loadConnectionProfile } from '~/features/tm/connectionProfile'
+import { fleetTailnetAddress } from '~/features/tm/fleetEndpoints'
+import { recordDiagnosticEvent } from '~/features/tm/diagnostics'
 import { GlassIconButton } from '../../GlassIconButton'
 import { uiState } from '../../uiState'
 import { column, cover, row } from '~/interface/layout'
@@ -60,6 +63,12 @@ export function RemoteScreen({ host, onClose }: { host: string; onClose?: () => 
   const [zoomed, setZoomed] = useState(false)
   const [hint, setHint] = useState(false)
   const connected = status === 'connected'
+  const address = useMemo(() => fleetTailnetAddress(loadConnectionProfile()?.fleetEndpoints, host) ?? host, [host])
+  // every status, including a failed save, reaches the device log, so a login loop
+  // shows which step failed without anyone reproducing it.
+  useEffect(() => {
+    recordDiagnosticEvent('screen.status', { host, status, message })
+  }, [host, status, message])
 
   // the gestures differ per mode, so each connect and each switch says them once.
   useEffect(() => {
@@ -101,6 +110,7 @@ export function RemoteScreen({ host, onClose }: { host: string; onClose?: () => 
         ref={viewRef}
         style={overlayAbsoluteFill}
         host={host}
+        address={address}
         attempt={attempt}
         pointerMode={pointerMode}
         onStatus={(status, message) => {

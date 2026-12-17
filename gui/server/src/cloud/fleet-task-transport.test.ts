@@ -65,6 +65,9 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
     maxHeaderLength: CLOUD_WRITER_ZERO_MAX_HEADER_LENGTH,
   })
   const writers = machines.map(openWriter)
+  const query = { project: 'github.com/org/proj-one', since: 0, open: false, after: '', limit: 1 }
+  const openPage = (writer: (typeof writers)[number], params: typeof query) =>
+    writer.materialize(queries.fleetTask.fleetTasksPage(params) as never, { ttl: 0 })
   const [a, b] = writers.map((zero) =>
     createFleetTaskTransport({
       networkID,
@@ -73,7 +76,7 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
       randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
       transport,
       byId: (id) => zero.materialize(queries.fleetTask.fleetTaskById({ id }) as never) as never,
-      page: (query) => zero.materialize(queries.fleetTask.fleetTasksPage(query) as never) as never,
+      page: (query) => openPage(zero, query) as never,
       put: (put) => zero.mutate(mutators.fleet_task.put(put)).server,
     }),
   )
@@ -119,7 +122,6 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
 
     await a.put({ ...write('another task', 0), id: 't-two' })
     await a.put({ ...write('another project', 0), id: 't-elsewhere', project: 'example.org/repo' })
-    const query = { project: 'github.com/org/proj-one', since: 0, open: false, after: '', limit: 1 }
     const listed = await b.list(query, deadline())
     expect(listed.map((task) => [task.id, task.version, task.claimed_by, task.record])).toEqual([
       ['t-one', 2, 'session-a', 'claimed by a'],
@@ -130,8 +132,10 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
 
     const stopped = writers[1]!
     const clientGroupID = await stopped.clientGroupID
+    openPage(stopped, { ...query, after: 't-one' })
+    await transport.flush()
     await stopped.close()
-    const pullTaskIDs = async (clientID: string, page?: typeof query) => {
+    const pullTaskIDs = async (clientID: string) => {
       const response = await edge.realFetch(`${edge.origin}/pull`, {
         method: 'POST',
         headers: { authorization: `Bearer ${tokens[1]}`, 'content-type': 'application/json' },
@@ -139,10 +143,6 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
           clientID,
           clientGroupID,
           cookie: null,
-          queries: page && {
-            version: 1_000,
-            patch: [{ op: 'put', hash: 'orphaned-page', name: 'fleetTask.fleetTasksPage', args: [page] }],
-          },
         }),
       })
       expect(response.status).toBe(200)
@@ -152,8 +152,7 @@ test('task writes compare versions and writer restarts drop abandoned page subsc
       return rowsPatch.filter((row) => row.op === 'put' && row.tableName === 'fleet_task')
         .map((row) => row.value!.id)
     }
-    // a page committed by the last pull before the old writer died.
-    expect(await pullTaskIDs(stopped.clientID, { ...query, after: 't-one' })).toContain('t-two')
+    expect(await pullTaskIDs(stopped.clientID)).toContain('t-two')
 
     const restarted = writers[1] = openWriter(machines[1]!, 1)
     expect(await restarted.clientGroupID).toBe(clientGroupID)

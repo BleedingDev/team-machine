@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSy
 import { dirname, join } from 'node:path'
 import { userInfo } from 'node:os'
 import { promisify } from 'node:util'
+import { requireMaintenanceLock } from '../lib/maintenance'
 import type { HookScriptInput, HookReply, ProcessSample, ScriptContext, StandingScriptInput } from 'team-machine'
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
@@ -19,12 +20,13 @@ export default function resourceSweep({ args, ctx }: Pick<HookScriptInput, 'args
   ctx: Pick<ScriptContext, 'loginHome' | 'platform'>
 }): HookReply {
   const dryRun = args.includes('--dry-run')
+  const reclaim = args.includes('--reclaim-simulator-caches')
+  if (reclaim && !dryRun) requireMaintenanceLock(process.env.TM_HOME || join(ctx.loginHome, '.team-machine'))
   if (!dryRun) run(['tm', 'machine', 'disk', 'refresh'])
   if (ctx.platform !== 'darwin') return {}
 
   const simAge = milliseconds(args, '--sim-age-ms')
   const appIdle = milliseconds(args, '--app-cache-idle-ms')
-  const reclaim = args.includes('--reclaim-simulator-caches')
   if (simAge === undefined && !reclaim) return {}
 
   const devices = [...simulatorDevices().values()].filter(({ state }) =>
