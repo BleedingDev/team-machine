@@ -68,9 +68,9 @@ const MAX_ROOT_PROGRESS_BYTES: usize = MAX_FRONTIER_BYTES
     + MAX_SEEN_BYTES
     + MAX_ROOT_FIELDS_BYTES
     + 6 * libc::PATH_MAX as usize;
-// the longest live generation walk measured 13 h on pro-128; an older checkpoint's
-// visited bytes may describe content deleted since, so it restarts.
-const MAX_CHECKPOINT_AGE_MS: u64 = 24 * 60 * 60 * 1000;
+// a walk sliced across passes can run for days on a large host (beast2), so only a checkpoint
+// no pass has advanced for a day is abandoned: its visited bytes may describe deleted content.
+const MAX_CHECKPOINT_IDLE_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_PROGRESS_ROOTS: usize = MAX_ROOTS;
 const MAX_PROGRESS_BYTES: u64 =
     (MAX_PROGRESS_ROOTS * MAX_ROOT_PROGRESS_BYTES + PROGRESS_RESERVE_BYTES) as u64;
@@ -93,12 +93,38 @@ fn configured_inventory() -> Option<crate::config_engine::DiskInventorySettings>
         .clone()
 }
 
-/// absent rests two minutes so incomplete inventories cannot run continuously.
+/// absent rests two minutes so incomplete inventories cannot run continuously. a machine that
+/// opts into a quiet rest uses it only while its I/O is quiet.
 fn configured_refresh_rest() -> Duration {
-    crate::config_engine::runtime_global_engine()
+    let fleet = crate::config_engine::runtime_global_engine()
         .ok()
         .and_then(|engine| engine.disk.refresh_rest_secs)
-        .map_or(Duration::from_secs(120), Duration::from_secs)
+        .unwrap_or(120);
+    let quiet = crate::windows::configured_local_policy()
+        .ok()
+        .and_then(|policy| policy.inventory_quiet_rest_secs);
+    let io_full = quiet.and_then(|_| io_full_avg60(&fs::read_to_string("/proc/pressure/io").ok()?));
+    Duration::from_secs(inventory_rest_secs(fleet, quiet, io_full))
+}
+
+/// every task stalled on I/O, as a share of the last minute; at 5% the disk is already contended.
+const QUIET_IO_FULL_AVG60: f64 = 5.0;
+
+fn inventory_rest_secs(fleet: u64, quiet: Option<u64>, io_full_avg60: Option<f64>) -> u64 {
+    match (quiet, io_full_avg60) {
+        (Some(quiet), Some(full)) if full < QUIET_IO_FULL_AVG60 => quiet,
+        _ => fleet,
+    }
+}
+
+fn io_full_avg60(psi: &str) -> Option<f64> {
+    psi.lines()
+        .find_map(|line| line.strip_prefix("full "))?
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("avg60="))?
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
 }
 
 #[derive(Debug, Clone, clap::Subcommand)]
@@ -827,10 +853,13 @@ fn used_bytes_at(path: &Path) -> Option<u64> {
         .checked_mul(u64::from(stat.f_frsize))
 }
 
+/// a sized root counts only with its matching inode proof. `strict` (an aggregate's children)
+/// refuses the sum when any proof is missing; the machine total leaves such a root out.
 fn accounted_bytes(
     rows: &[DiskRow],
     roots: &[PathBuf],
     allocations: &HashMap<PathBuf, RootAllocation>,
+    strict: bool,
 ) -> Option<u64> {
     let mut total = 0u64;
     let mut shared: HashMap<(u64, u64), u64> = HashMap::new();
@@ -838,14 +867,23 @@ fn accounted_bytes(
         .iter()
         .filter(|row| row.bytes.is_some() && roots.contains(&row.path))
     {
-        let allocation = allocations
+        let proved = allocations
             .get(&row.path)
-            .filter(|proof| proof.matches(row))?;
-        let linked = allocation
-            .files
-            .iter()
-            .try_fold(0u64, |sum, (_, bytes)| sum.checked_add(*bytes))?;
-        total = total.checked_add(row.bytes?.checked_sub(linked)?)?;
+            .filter(|proof| proof.matches(row))
+            .and_then(|allocation| {
+                let linked = allocation
+                    .files
+                    .iter()
+                    .try_fold(0u64, |sum, (_, bytes)| sum.checked_add(*bytes))?;
+                Some((allocation, row.bytes?.checked_sub(linked)?))
+            });
+        let Some((allocation, own)) = proved else {
+            if strict {
+                return None;
+            }
+            continue;
+        };
+        total = total.checked_add(own)?;
         for (inode, bytes) in &allocation.files {
             shared
                 .entry((allocation.device, *inode))
@@ -1379,7 +1417,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
                 .iter()
                 .any(|row| &row.path == path && row.bytes.is_some() && proof.matches(row))
     });
-    let accounted_bytes = accounted_bytes(&rows, &accounting_roots, &allocations);
+    let accounted_bytes = accounted_bytes(&rows, &accounting_roots, &allocations, false);
     for (root, children) in aggregates {
         let mut aggregate = blank_row(&root);
         let Some(root_metadata) = root_metadata(&root, &mut aggregate) else {
@@ -1404,7 +1442,7 @@ pub fn refresh(force: bool, continuation: bool) -> Result<()> {
         if child_rows.len() == children.len()
             && child_rows.iter().all(|row| row.status == "complete")
         {
-            aggregate.bytes = self::accounted_bytes(&rows, &children, &allocations)
+            aggregate.bytes = self::accounted_bytes(&rows, &children, &allocations, true)
                 .and_then(|bytes| bytes.checked_add(own_bytes));
             aggregate.status = if aggregate.bytes.is_some() {
                 "complete"
@@ -2637,7 +2675,7 @@ fn resume_state(
         .is_some_and(|time| time.as_millis() as u64 > resume.started_at_ms);
     if resume.root_dev != root.dev()
         || resume.root_ino != root.ino()
-        || now_ms.saturating_sub(resume.started_at_ms) > MAX_CHECKPOINT_AGE_MS
+        || now_ms.saturating_sub(resume.updated_at_ms) > MAX_CHECKPOINT_IDLE_MS
         || (changed_since && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()))
     {
         return TraversalState::fresh(path, root.dev(), now_ms);
@@ -2945,13 +2983,35 @@ mod tests {
         let mut allocations =
             HashMap::from([(roots[0].clone(), proof(5)), (roots[1].clone(), proof(3))]);
         // the hard-linked inode 7 is shared by both roots and counts once
-        assert_eq!(accounted_bytes(&rows, &roots, &allocations), Some(120));
+        assert_eq!(
+            accounted_bytes(&rows, &roots, &allocations, true),
+            Some(120)
+        );
         allocations.insert(roots[1].clone(), proof(4));
         assert_eq!(
-            accounted_bytes(&rows, &roots, &allocations),
+            accounted_bytes(&rows, &roots, &allocations, true),
             None,
-            "a proof from another observation"
+            "an aggregate refuses a proof from another observation"
         );
+        assert_eq!(
+            accounted_bytes(&rows, &roots, &allocations, false),
+            Some(100),
+            "the machine total leaves that root out and keeps the proved one"
+        );
+        // a complete walk with more linked inodes than a proof holds has no proof to count with
+        let oversized = RootAllocation {
+            files: (0..=MAX_PROGRESS_SEEN as u64)
+                .map(|inode| (inode + 100, 1))
+                .collect(),
+            ..proof(3)
+        };
+        assert!(!oversized.matches(&rows[1]));
+        allocations.insert(roots[1].clone(), oversized);
+        assert_eq!(
+            accounted_bytes(&rows, &roots, &allocations, false),
+            Some(100)
+        );
+        assert_eq!(accounted_bytes(&rows, &roots, &allocations, true), None);
         // a carried size from before proofs were kept loses its size, not the volume total
         allocations.remove(&roots[1]);
         let mut prior = HashMap::from([
@@ -2962,7 +3022,41 @@ mod tests {
         assert_eq!(prior[&roots[1]].bytes, None);
         let carried = carry_last_complete(prior[&roots[1]].clone(), Some(&prior[&roots[1]]));
         let rows = [prior[&roots[0]].clone(), carried];
-        assert_eq!(accounted_bytes(&rows, &roots, &allocations), Some(100));
+        assert_eq!(
+            accounted_bytes(&rows, &roots, &allocations, true),
+            Some(100)
+        );
+    }
+
+    #[test]
+    fn the_quiet_inventory_rest_needs_an_opted_in_host_with_quiet_io() {
+        let psi = |full: &str| {
+            format!(
+                "some avg10=1.00 avg60=2.00 avg300=1.00 total=1\nfull avg10=0.50 avg60={full} avg300=0.20 total=1\n"
+            )
+        };
+        let beast = io_full_avg60(&psi("2.95"));
+        assert_eq!(beast, Some(2.95));
+        assert_eq!(inventory_rest_secs(120, Some(30), beast), 30);
+        assert_eq!(
+            inventory_rest_secs(120, Some(30), io_full_avg60(&psi("30.00"))),
+            120
+        );
+        assert_eq!(
+            inventory_rest_secs(120, Some(30), io_full_avg60(&psi("5.00"))),
+            120
+        );
+        assert_eq!(
+            inventory_rest_secs(120, Some(30), None),
+            120,
+            "unreadable PSI keeps the fleet rest"
+        );
+        assert_eq!(
+            inventory_rest_secs(120, None, beast),
+            120,
+            "only an opted-in host shortens"
+        );
+        assert_eq!(io_full_avg60("garbage"), None);
     }
 
     #[test]
@@ -2970,7 +3064,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::metadata(dir.path()).unwrap();
         let now = crate::events::now_ms();
-        let checkpoint = |started_at_ms: u64| RootProgress {
+        let checkpoint = |started_at_ms: u64, updated_at_ms: u64| RootProgress {
             started_at_ms,
             path: dir.path().to_path_buf(),
             root_dev: root.dev(),
@@ -2980,21 +3074,38 @@ mod tests {
             pending: vec![PathBuf::from("gone")],
             relist: Vec::new(),
             seen: Vec::new(),
-            updated_at_ms: started_at_ms,
+            updated_at_ms,
         };
         // emptied after the checkpoint began
-        let emptied = resume_state(dir.path(), &root, Some(&checkpoint(now - 60_000)), now);
+        let emptied = resume_state(
+            dir.path(),
+            &root,
+            Some(&checkpoint(now - 60_000, now - 60_000)),
+            now,
+        );
         assert_eq!(emptied.bytes, 0);
         fs::write(dir.path().join("kept"), b"x").unwrap();
         let root = fs::metadata(dir.path()).unwrap();
-        let fresh = resume_state(dir.path(), &root, Some(&checkpoint(now)), now + 1);
+        let fresh = resume_state(dir.path(), &root, Some(&checkpoint(now, now)), now + 1);
         assert_eq!(
             fresh.bytes,
             103 << 30,
             "a recent checkpoint of a live root resumes"
         );
-        let stale = checkpoint(now - MAX_CHECKPOINT_AGE_MS - 1);
-        assert_eq!(resume_state(dir.path(), &root, Some(&stale), now).bytes, 0);
+        let days_long = checkpoint(now - 3 * MAX_CHECKPOINT_IDLE_MS, now - 60_000);
+        assert_eq!(
+            resume_state(dir.path(), &root, Some(&days_long), now).bytes,
+            103 << 30,
+            "a walk still advancing keeps its progress however long it runs"
+        );
+        let abandoned = checkpoint(
+            now - 3 * MAX_CHECKPOINT_IDLE_MS,
+            now - MAX_CHECKPOINT_IDLE_MS - 1,
+        );
+        assert_eq!(
+            resume_state(dir.path(), &root, Some(&abandoned), now).bytes,
+            0
+        );
     }
 
     #[test]

@@ -766,6 +766,10 @@ pub struct MachinePolicyOverride {
     /// start once no other grant holds cores; absent allows 10% busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole_host_idle_percent: Option<f64>,
+    /// seconds the disk inventory rests between passes while this Linux host's I/O is
+    /// quiet (PSI io full avg60 under 5%); otherwise the fleet `disk.refresh_rest_secs` applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_quiet_rest_secs: Option<u64>,
     /// Seconds a quiet drain may hold a later heavy request before declining.
     /// Absent or zero keeps the ordinary quiet admission deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -893,6 +897,7 @@ pub struct MachinePolicy {
     pub priority_aging_secs: u64,
     pub heavy_backfill_secs: u64,
     pub whole_host_idle_percent: Option<f64>,
+    pub inventory_quiet_rest_secs: Option<u64>,
     pub quiet_patience_secs: u64,
     pub quiet_noise_hold_secs: u64,
     pub quiet_admits_narrow: bool,
@@ -978,6 +983,7 @@ pub fn machine_policy_with_pools(
         priority_aging_secs: 0,
         heavy_backfill_secs: 600,
         whole_host_idle_percent: None,
+        inventory_quiet_rest_secs: None,
         quiet_patience_secs: 0,
         quiet_noise_hold_secs: 0,
         quiet_admits_narrow: false,
@@ -1083,6 +1089,9 @@ pub fn machine_policy_with_pools(
         }
         if entry.whole_host_idle_percent.is_some() {
             policy.whole_host_idle_percent = entry.whole_host_idle_percent;
+        }
+        if entry.inventory_quiet_rest_secs.is_some() {
+            policy.inventory_quiet_rest_secs = entry.inventory_quiet_rest_secs;
         }
         if let Some(value) = entry.quiet_patience_secs {
             policy.quiet_patience_secs = value;

@@ -1261,6 +1261,15 @@
           ],
           "format": "double"
         },
+        "inventory_quiet_rest_secs": {
+          "description": "seconds the disk inventory rests between passes while this Linux host's I/O is\nquiet (PSI io full avg60 under 5%); otherwise the fleet `disk.refresh_rest_secs` applies.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "quiet_patience_secs": {
           "description": "Seconds a quiet drain may hold a later heavy request before declining.\nAbsent or zero keeps the ordinary quiet admission deadline.",
           "type": [

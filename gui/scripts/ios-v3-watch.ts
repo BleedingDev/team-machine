@@ -62,6 +62,31 @@ async function readBranch(source: typeof app) {
   const [sha] = await remoteHeads(source.repo, source.branch)
   return sha
 }
+// an unmounted external volume leaves /Volumes/<name> missing or a plain folder on the boot disk;
+// creating the state there fails (or fills the boot disk), so wait quietly, noting each episode once.
+const volume = /^\/Volumes\/[^/]+/.exec(dir)?.[0]
+if (volume) {
+  const unmounted = join(service, 'volume-unmounted')
+  const mounted = (() => {
+    try {
+      return statSync(volume).dev !== statSync('/Volumes').dev
+    } catch {
+      return false
+    }
+  })()
+  if (!mounted) {
+    if (!existsSync(unmounted)) {
+      mkdirSync(service, { recursive: true, mode: 0o700 })
+      writeFileSync(unmounted, `${new Date().toISOString()}\n`)
+      console.error(`${volume} is not mounted; the updater waits for it`)
+    }
+    process.exit(0)
+  }
+  if (existsSync(unmounted)) {
+    rmSync(unmounted)
+    console.error(`${volume} is mounted again; resuming`)
+  }
+}
 mkdirSync(dir, { recursive: true, mode: 0o700 })
 if (values['install-agent']) {
   mkdirSync(service, { recursive: true, mode: 0o700 })
