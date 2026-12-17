@@ -175,6 +175,9 @@ pub struct MessengerPostRequest {
     pub route: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// with `channel`, the parent message ts of a thread in that channel to reply in
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
     pub text: String,
 }
 
@@ -658,7 +661,21 @@ fn prepare_target(
             .trim()
             .to_string();
         crate::commands::messenger::validate_slack_channel(&channel, "post channel")?;
-        (channel, None)
+        let thread = body
+            .thread
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        if let Some(ts) = thread
+            && !ts.split_once('.').is_some_and(|(s, us)| {
+                !s.is_empty()
+                    && !us.is_empty()
+                    && (s.bytes().chain(us.bytes())).all(|b| b.is_ascii_digit())
+            })
+        {
+            bail!("thread must be a Slack message ts (e.g. 1700000000.000100)");
+        }
+        (channel, thread.map(str::to_string))
     };
 
     // only the agent bound to this channel may post in it.
@@ -695,6 +712,7 @@ pub fn prepare_react(
     let target = MessengerPostRequest {
         route: Some(body.route.clone()),
         channel: None,
+        thread: None,
         text: String::new(),
     };
     let (session, token, channel, _) = prepare_target(account_id, machine_id, actor, &target)?;
@@ -860,18 +878,28 @@ pub async fn execute_slack_post(
     }
 }
 
-pub fn post(id: &str, route: Option<&str>, channel: Option<&str>, text: &str) -> Result<i32> {
+pub fn post(
+    id: &str,
+    route: Option<&str>,
+    channel: Option<&str>,
+    thread: Option<&str>,
+    text: &str,
+) -> Result<i32> {
     let client =
         crate::commands::federated::DaemonClient::load().context("connect to local daemon RPC")?;
     let path = format!("/api/messenger/accounts/{id}/post");
     let body = MessengerPostRequest {
         route: route.map(str::to_string),
         channel: channel.map(str::to_string),
+        thread: thread.map(str::to_string),
         text: text.to_string(),
     };
     let response: MessengerPostResponse = client.post_json(&path, &body)?;
     if response.ok {
-        crate::tm_println!("posted message to messenger account {id}");
+        match response.message_id {
+            Some(ts) => crate::tm_println!("posted message to messenger account {id} (ts {ts})"),
+            None => crate::tm_println!("posted message to messenger account {id}"),
+        }
         Ok(0)
     } else {
         bail!("messenger post failed");
@@ -1007,6 +1035,7 @@ mod tests {
                         &MessengerPostRequest {
                             route: Some(route.client_message_id),
                             channel: None,
+                            thread: None,
                             text: "reply".into()
                         }
                     )
@@ -1222,6 +1251,7 @@ mod tests {
             let body = MessengerPostRequest {
                 route: Some(route.client_message_id.clone()),
                 channel: None,
+                thread: None,
                 text: "Alex-approved reply".into(),
             };
             let old_actor =
@@ -1241,6 +1271,7 @@ mod tests {
                     &MessengerPostRequest {
                         route: None,
                         channel: None,
+                        thread: None,
                         text: body.text.clone()
                     }
                 )

@@ -89,6 +89,13 @@ pub enum MessengerRequest {
             help = "Channel for a top-level post (needs allowChannelPosts)"
         )]
         channel: Option<String>,
+        #[arg(
+            long,
+            value_name = "TS",
+            requires = "channel",
+            help = "Reply in the thread whose parent message has this ts (with --channel)"
+        )]
+        thread: Option<String>,
         #[arg(long = "text-stdin", help = "Read post text from stdin")]
         text_stdin: bool,
         #[arg(
@@ -504,6 +511,7 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             id,
             route,
             channel,
+            thread,
             text,
             text_stdin,
         } => {
@@ -546,6 +554,7 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                 &id,
                 route.as_deref(),
                 channel.as_deref(),
+                thread.as_deref(),
                 &body,
             )
         }
