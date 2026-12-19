@@ -140,19 +140,39 @@ pub fn capacity_at(path: &Path) -> Option<(u64, u64)> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn capacity_at(path: &Path) -> Option<(u64, u64)> {
-    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+    if unsafe { libc::statvfs(name.as_ptr(), &mut stat) } != 0 {
         return None;
     }
     let block_size = u64_from(stat.f_frsize);
     if block_size == 0 || stat.f_blocks == 0 {
         return None;
     }
-    Some((
-        u64_from(stat.f_blocks).checked_mul(block_size)?,
-        u64_from(stat.f_bavail).checked_mul(block_size)?,
+    let total = u64_from(stat.f_blocks).checked_mul(block_size)?;
+    let free = u64_from(stat.f_bavail).checked_mul(block_size)?;
+    // a loop device's writes land in its backing file, so a sparse image can
+    // promise more free space than the filesystem holding that file has.
+    #[cfg(target_os = "linux")]
+    if let Some(backing) = loop_backing_file(path) {
+        let (_, backing_free) = capacity_at(backing.parent()?)?;
+        return Some((total, free.min(backing_free)));
+    }
+    Some((total, free))
+}
+
+#[cfg(target_os = "linux")]
+fn loop_backing_file(path: &Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let device = std::fs::metadata(path).ok()?.dev();
+    let file = std::fs::read_to_string(format!(
+        "/sys/dev/block/{}:{}/loop/backing_file",
+        libc::major(device),
+        libc::minor(device)
     ))
+    .ok()?;
+    let file = file.trim_end_matches('\n');
+    Some(file.strip_suffix(" (deleted)").unwrap_or(file).into())
 }
 
 #[cfg(target_os = "macos")]

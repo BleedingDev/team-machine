@@ -12,7 +12,6 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1465,20 +1464,6 @@ fn promote_peer_update_pair(
     Ok(())
 }
 
-fn available_space_bytes(path: &Path) -> Result<u64> {
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .with_context(|| format!("filesystem path contains a NUL byte: {}", path.display()))?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error()).context("read available filesystem space");
-    }
-    let stats = unsafe { stats.assume_init() };
-    #[allow(clippy::useless_conversion)]
-    let available_blocks = u64::from(stats.f_bavail);
-    Ok(available_blocks.saturating_mul(stats.f_frsize))
-}
-
 fn required_peer_update_space(
     candidate_bytes: u64,
     current_bytes: u64,
@@ -1658,11 +1643,12 @@ pub(crate) fn stage_peer_update(
         current_agent.as_ref().map_or(0, std::fs::Metadata::len),
         runtime_bytes.len() as u64,
     );
-    let available_space = available_space_bytes(
+    let available_space = tm_machine::storage::free_bytes_at(
         current
             .parent()
             .context("installed daemon binary has no parent directory")?,
-    )?;
+    )
+    .context("read available filesystem space")?;
     if available_space < required_space {
         bail!(
             "peer update needs {} bytes free beside the installed binary but only {} are available; current daemon was not changed",
