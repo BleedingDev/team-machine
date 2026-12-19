@@ -93,6 +93,12 @@
   font-size: var(--md-block);
   line-height: var(--md-block-lh);
 }
+/* code scrolls sideways only, as One's tables do: a code block that also scrolled
+   vertically would answer a card's pull-down as a scroller already at its top */
+:is(.tm-md, .tm-md-preview) pre {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
 .tm-md li + li {
   margin-top: var(--md-item);
 }
@@ -138,11 +144,14 @@
   font-size: 12.5px;
   line-height: 18px;
 }
+.tm-md-preview pre, .tm-md-code {
+  border: 1px solid light-dark(rgba(120, 120, 128, 0.15), rgba(120, 120, 128, 0.25));
+  border-radius: 8px;
+  background: light-dark(rgba(120, 120, 128, 0.08), rgba(0, 0, 0, 0.3));
+}
 .tm-md-preview pre {
   margin: 6px 0 10px;
   padding: 10px;
-  border: 1px solid light-dark(rgba(120, 120, 128, 0.15), rgba(120, 120, 128, 0.25));
-  background: light-dark(rgba(120, 120, 128, 0.08), rgba(0, 0, 0, 0.3));
   font-family: ui-monospace, monospace;
   font-size: 12px;
   line-height: 17.5px;
@@ -167,6 +176,8 @@
 .tm-md-preview.tm-md-phone pre { margin-bottom: 12px; padding: 12px; font-size: 13.5px; line-height: 19px; }
 .tm-md-preview.tm-md-phone .one-markdown-table { margin-bottom: 12px; }
 .tm-md-preview.tm-md-phone table { font-size: 15px; line-height: 20px; }
+/* a code block with a copy button: its frame draws the block, the code scrolls inside it */
+.tm-md-code .tm-md-preview pre { margin: 0; padding-right: 0; border: 0; border-radius: 0; background: transparent; }
 
 /* the streaming showcase */
 .tm-md-showcase {

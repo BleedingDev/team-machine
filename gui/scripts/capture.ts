@@ -17,6 +17,7 @@ const BOARDS: Record<string, { route: string; ids: string[] }> = {
   chat: { route: '/dev/chat', ids: ['chat-typical'] },
   plan: { route: '/dev/chat', ids: ['rows-plan'] },
   handoff: { route: '/dev/chat', ids: ['rows-handoff'] },
+  markdown: { route: '/dev/markdown', ids: ['markdown-code'] },
   empty: { route: '/dev/empty', ids: ['empty-chats', 'empty-feed', 'empty-search', 'empty-code'] },
 }
 
