@@ -284,8 +284,12 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
   const resolvedOpenId = useResolvedPendingSessionId(openId)
   const { setSelectedSessionId } = useTeamMachineCommands()
   const feedId = pendingLaunch && !pendingLaunch.projected ? undefined : resolvedOpenId
+  // the shown chat owns the store's selection: the overview beneath it can read
+  // as focused (a cold-restored chat), so only this screen releases it.
   useLayoutEffect(() => {
-    if (isFocused) setSelectedSessionId(feedId, One.platform === 'ios')
+    if (!isFocused) return
+    setSelectedSessionId(feedId, One.platform === 'ios')
+    return () => setSelectedSessionId(undefined)
   }, [feedId, isFocused, setSelectedSessionId])
   const byId = useFocusedChatSession(resolvedOpenId)
   const { projectRows, worktreeRows } = useTeamMachineProjectWorktreeRows()

@@ -1,6 +1,9 @@
 'use client'
 
 import { One, style, systemColor } from 'one'
+import { WidgetRows } from './widgetBlocks'
+import { useWidgetValue } from '../widgets/widgetData'
+import type { WidgetRowData } from '~/features/widgets/widgetModel'
 import {
   Children,
   Fragment,
@@ -656,11 +659,19 @@ export function Option({
 
 export function List({
   size = 'list',
+  data,
+  title,
+  collapsed,
   children,
 }: {
   size?: ShareItemSize
+  // a widget's data key holding rows; `title` folds them under a disclosure
+  data?: string
+  title?: string
+  collapsed?: boolean
   children?: ReactNode
 }) {
+  if (data) return <DataRows data={data} title={title} collapsed={collapsed} />
   return (
     <ContainerLayoutProvider size={size}>
       <div {...pickerBlock} data-testid="share-list">
@@ -687,4 +698,9 @@ export function Grid({
       </div>
     </ContainerLayoutProvider>
   )
+}
+
+function DataRows({ data, title, collapsed }: { data: string; title?: string; collapsed?: boolean }) {
+  const rows = useWidgetValue<readonly WidgetRowData[]>(data)
+  return rows ? <WidgetRows rows={rows} title={title} collapsed={collapsed} /> : null
 }

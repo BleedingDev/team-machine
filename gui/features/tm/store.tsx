@@ -1835,6 +1835,21 @@ export function useTeamMachineOverviewRowData(): TeamMachineOverviewRows {
   return useRosterSlice('overviewRows')
 }
 
+export function useTeamMachineOnboardingSyncLoaded(): boolean {
+  const store = useRosterStore()
+  const [subscribe, read] = useMemo(() => [
+    (listener: () => void) => {
+      const stopRuntime = store.subscribe('runtimeRows', listener)
+      const stopOverview = store.subscribe('overviewRows', listener)
+      return () => { stopRuntime(); stopOverview() }
+    },
+    () => store.values.runtimeRows.fleetComplete &&
+      store.values.overviewRows.zeroSessionRowsResult?.type === 'complete' &&
+      store.values.overviewRows.zeroProjectsResult?.type === 'complete',
+  ] as const, [store])
+  return useSyncExternalStore(subscribe, read, read)
+}
+
 export function useTeamMachineBoardRowData(enabled = true): TeamMachineBoardRows {
   return useRosterSlice('boardRows', enabled)
 }

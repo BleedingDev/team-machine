@@ -25,6 +25,7 @@ export function useTeamMachineOverviewRowSources(
 
   const zeroSessionRowsResult = sessions.result
   const zeroSessionRowsCount = sessions.count
+  const zeroProjectsResult = projects.result
   const source = fixtureRows ? ('fixture' as const) : ('zero' as const)
 
   // stable identity: a fresh object here rebuilt overviewData and re-rendered every consumer on each provider render
@@ -37,6 +38,7 @@ export function useTeamMachineOverviewRowSources(
       localServerRows,
       zeroSessionRowsResult,
       zeroSessionRowsCount,
+      zeroProjectsResult,
     }),
     [
       source,
@@ -46,6 +48,7 @@ export function useTeamMachineOverviewRowSources(
       localServerRows,
       zeroSessionRowsResult,
       zeroSessionRowsCount,
+      zeroProjectsResult,
     ]
   )
 }

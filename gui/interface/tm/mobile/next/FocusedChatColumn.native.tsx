@@ -3,7 +3,7 @@ import { resolvedPendingSessionId, usePendingSessionLaunch, useResolvedPendingSe
 import { type Href, One, style, systemColor, useRouter } from 'one'
 import { column, cover, fill } from '~/interface/layout'
 import { CONVERSATION_GUTTER, CONVERSATION_MAX_WIDTH } from '../../style'
-import { Activity, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { Activity, memo, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useWindowSize } from 'one'
 import { useSafeAreaFrame, useSafeAreaInsets } from 'one'
 import * as UI from 'one/ui'
@@ -326,10 +326,11 @@ function FocusedChatPage({
   const lift = tabBar > insets.bottom ? tabBar + 8 : Math.max(insets.bottom - 14, 10)
   const readingMargin = Math.max(0, (frame.width - insets.left - insets.right - READING_COLUMN) / 2)
 
-  // the store streams detail for one selected session; the overview restores
-  // its own selection when it is in front again.
-  useEffect(() => {
+  // the store streams detail for one selected session, while this column shows it.
+  // a layout effect, so a release here lands before a chat mounted in the same commit selects.
+  useLayoutEffect(() => {
     commands.setSelectedSessionId(starting ? undefined : sessionId)
+    return () => commands.setSelectedSessionId(undefined)
   }, [commands, sessionId, starting])
 
   const onSubmit = useCallback(

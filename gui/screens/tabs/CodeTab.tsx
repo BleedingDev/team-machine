@@ -11,7 +11,7 @@ import * as UI from 'one/ui'
 import { useWorkspaceWide } from '~/interface/tm/useWorkspaceWindow'
 import { IS_ANDROID, IS_MACOS, IS_MOBILE, IS_WEB } from '~/features/tm/platform'
 import { useWorkspaceRoute } from '~/interface/tm/workspace/useWorkspaceRoute'
-import { useSession, useSessions } from '~/features/session/useSession'
+import { useSessions } from '~/features/session/useSession'
 import { type ApiChangeSet, type ApiGitCommitSummary, type ApiWorktreeGitOverview } from '~/features/tm/api'
 import { cloudConnectionMode, fetchActiveCloudWorktreeJSON } from '~/features/tm/cloud/cloudConnectionRuntime'
 import { changeSetToFiles } from '~/features/workspace/changeModel'
@@ -26,8 +26,6 @@ import { useMachines, useProjects, useWorktrees } from '~/features/workspace/use
 import { fetchWorkspaceSource, fetchWorkspaceTree, type WorkspaceEntry } from '~/features/workspace/workspaceFiles'
 import {
   ArrowLeft,
-  ChevronDown,
-  ChevronUp,
   FileDiff,
   MessageCircle,
   RefreshCw,
@@ -42,9 +40,8 @@ import { Segmented, Select } from '~/interface/tm/shellParts'
 import { SidebarControlBand, SIDEBAR_TEXT_INSET } from '~/interface/tm/sidebarParts'
 import { useShadowScheme } from '~/interface/tm/style'
 import { EmptyState } from '~/interface/tm/EmptyState'
-import { paceSummary, type PaceWindow } from '~/interface/tm/codePace'
-import { OverviewCard, OverviewHeadline, OverviewStat, OverviewStats } from '~/interface/tm/OverviewCard'
-import { clockTime, dayHeading, dayKey, hourLabel } from '~/interface/tm/textUtils'
+import { WidgetSurfaceView } from '~/interface/tm/widgets/WidgetSurfaceView'
+import { clockTime, dayHeading, dayKey } from '~/interface/tm/textUtils'
 import {
   codeFolder,
   codeMode,
@@ -232,32 +229,6 @@ const additionCount = style(textSize[2], { fontWeight: '700', color: 'var(--gree
 
 const deletionCount = style(textSize[2], { fontWeight: '700', color: 'var(--red10)' })
 
-const paceCardBox = style(column, {
-  paddingLeft: 'var(--c-space-3)',
-  paddingRight: 'var(--c-space-3)',
-  paddingTop: 'var(--c-space-3)',
-  paddingBottom: 'var(--c-space-2)',
-})
-const paceHeaderRow = style(row, { alignItems: 'center', justifyContent: 'space-between', gap: 'var(--c-space-2)' })
-const PACE_WINDOWS = [{ value: 'hour', label: '1h' }, { value: 'day', label: '24h' }] as const
-const paceSectionDivider = style(column, {
-  paddingTop: 'var(--c-space-2)', gap: 'var(--c-space-2)',
-})
-const paceQualityHeading = style(textSize[1], singleLine, { fontWeight: '600', color: 'var(--color10)' })
-const paceAgentsToggle = style(row, {
-  alignItems: 'center', justifyContent: 'space-between',
-  paddingTop: 2, paddingBottom: 2, borderRadius: 'var(--c-radius-2)',
-  backgroundColor: { default: 'transparent', hover: 'var(--color3)' },
-})
-const paceAgentRow = style(column, {
-  gap: 4, paddingTop: 3, paddingBottom: 3, borderRadius: 'var(--c-radius-2)',
-  backgroundColor: { default: 'transparent', hover: 'var(--color3)' },
-})
-const paceAgentHeader = style(row, { alignItems: 'center', justifyContent: 'space-between', gap: 'var(--c-space-2)' })
-const paceAgentName = style(textSize[2], fill, singleLine, { color: 'var(--color12)', fontWeight: '500' })
-const paceAgentCount = style(textSize[1], { color: 'var(--color10)', fontVariant: 'tabular-nums', flexShrink: 0 })
-const paceAgentTrack = style(row, { height: 4, borderRadius: 2, backgroundColor: 'var(--color4)', overflow: 'hidden' })
-const paceAgentFill = style(column, { height: '100%', borderRadius: 2, backgroundColor: 'var(--accent9)' })
 
 // the chats tab uses the same width: the list sits beside the detail, and
 // narrower than this the two take turns.
@@ -876,9 +847,7 @@ function CodeList({
         <div {...codeSidebarScroll}>
           {inWorkspaceSidebar ? listControls : null}
           <div {...scrolledRows}>
-          {!inWorkspaceSidebar && (overview?.pace?.length || overview?.remote) ? (
-            <PaceCard points={overview.pace ?? []} onOpenSession={onOpenSession} />
-          ) : null}
+          {inWorkspaceSidebar ? null : <WidgetSurfaceView surface="code" frame="card" active openSession={onOpenSession} />}
           {mode === 'files' ? (
             <FileRows
               folder={folder}
@@ -1430,97 +1399,3 @@ export function Delta({ additions, deletions }: { additions: number; deletions: 
   )
 }
 
-// how fast the default branch moves over the chosen window, paired with top agents.
-function PaceCard({
-  points,
-  onOpenSession,
-}: {
-  points: readonly NonNullable<ApiWorktreeGitOverview['pace']>[number][]
-  onOpenSession: (sessionId: string) => void
-}) {
-  const [window, setWindow] = useState<PaceWindow>('day')
-  const [agentsShown, setAgentsShown] = useState(false)
-  const now = nowMs()
-  const pace = paceSummary(points, window, now)
-  return (
-    <div {...paceCardBox} data-testid="code-overview-card">
-      <OverviewCard>
-        <div {...paceHeaderRow}>
-          <span {...paceQualityHeading}>
-            {window === 'day' ? 'Commits in 24 hours' : 'Commits in the last hour'}
-          </span>
-          <Segmented
-            accessibilityLabel="Pace window"
-            options={PACE_WINDOWS}
-            value={window}
-            onChange={(value) => setWindow(value as PaceWindow)}
-          />
-        </div>
-        <OverviewHeadline caption="" count={pace.commits} unit={pace.commits === 1 ? 'commit' : 'commits'} bins={pace.bins} />
-        <OverviewStats>
-          <OverviewStat value={String(pace.sessions)} label={pace.sessions === 1 ? 'Agent' : 'Agents'} />
-          <OverviewStat value={pace.perHour >= 10 ? String(Math.round(pace.perHour)) : pace.perHour.toFixed(1)} label="Per hour" />
-          <OverviewStat
-            value={pace.busiest ? (window === 'day' ? hourLabel(pace.busiest.at) : clockTime(pace.busiest.at)) : '–'}
-            label={window === 'day' ? 'Busiest hour' : 'Busiest'}
-          />
-        </OverviewStats>
-        {pace.agents.length ? (
-          <div {...paceSectionDivider}>
-            <UI.Button
-              {...paceAgentsToggle}
-              aria-expanded={agentsShown}
-              onClick={() => setAgentsShown((open) => !open)}
-            >
-              <span {...paceQualityHeading}>Most active</span>
-              {agentsShown ? <ChevronUp size={14} color="color10" /> : <ChevronDown size={14} color="color10" />}
-            </UI.Button>
-            {agentsShown ? (
-              <div {...column} style={{ gap: 6 }}>
-                {pace.agents.slice(0, 5).map((agent) => (
-                  <PaceAgentRow
-                    key={agent.session}
-                    session={agent.session}
-                    commits={agent.commits}
-                    total={pace.agents[0].commits}
-                    onOpen={() => onOpenSession(agent.session)}
-                  />
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </OverviewCard>
-    </div>
-  )
-}
-
-function PaceAgentRow({
-  session,
-  commits,
-  total,
-  onOpen,
-}: {
-  session: string
-  commits: number
-  total: number
-  onOpen: () => void
-}) {
-  const row = useSession(session).session
-  const pct = total > 0 ? Math.max(4, Math.round((commits / total) * 100)) : 0
-  return (
-    <UI.Button
-      {...paceAgentRow}
-      aria-label={`${row?.slug ?? session}, ${commits} ${commits === 1 ? 'commit' : 'commits'}`}
-      onClick={onOpen}
-    >
-      <div {...paceAgentHeader}>
-        <span {...paceAgentName}>{row?.slug ?? session}</span>
-        <span {...paceAgentCount}>{`${commits} ${commits === 1 ? 'commit' : 'commits'}`}</span>
-      </div>
-      <div {...paceAgentTrack}>
-        <div {...paceAgentFill} style={{ width: `${pct}%` }} />
-      </div>
-    </UI.Button>
-  )
-}

@@ -1,0 +1,169 @@
+import { createContext, useContext, useMemo } from 'react'
+import type { WidgetChartData, WidgetMetricData, WidgetOptions, WidgetRowData } from '~/features/widgets/widgetModel'
+import { useConformanceScenario } from '~/features/tm/conformanceScenarioContext'
+import { useTeamMachineBoardMetaRows, useTeamMachineConnectionValue } from '~/features/tm/store'
+import { finishedOverview } from '~/features/tasks/taskView'
+import { useTasksByStatus } from '~/features/tasks/useTasks'
+import { nowMs } from '~/features/tm/now'
+import { groupCodeRepositories, useCodeRepository, useCodeSource, useRepoGitOverview } from '../codeState'
+import { stackedPaceSummary, type PaceSeries, type PaceWindow } from '../codePace'
+import { clockTime, hourLabel } from '../textUtils'
+import { useNowTick } from '../useNowTick'
+import { useTaskCounts } from '../useTaskCounts'
+
+// how a surface draws a widget: on the page's ground under its title, in an
+// inset card, or titled with its own heading (Dashboard and shares)
+export type WidgetFrame = 'ground' | 'card' | 'titled'
+
+// one placed widget: the values its tags read, and its options to change
+export type WidgetInstance = {
+  values: Readonly<Record<string, unknown>>
+  active: boolean
+  frame: WidgetFrame
+  // the page's own way to open a session a row names
+  openSession?: (id: string) => void
+  setOption: (name: string, value: string) => void
+}
+
+export const WidgetInstanceContext = createContext<WidgetInstance | null>(null)
+
+export function useWidgetValue<T>(key: string | undefined): T | undefined {
+  const instance = useContext(WidgetInstanceContext)
+  return key ? (instance?.values[key] as T | undefined) : undefined
+}
+
+export const useWidgetInstance = () => useContext(WidgetInstanceContext)
+
+// a namespace's values for one placement, read from what the app already syncs
+type Provider = (options: WidgetOptions, active: boolean) => Record<string, unknown>
+
+function useTasksData() {
+  const done = useTasksByStatus('done').rows
+  const counts = useTaskCounts()
+  return useMemo(() => {
+    const now = nowMs()
+    const overview = finishedOverview(done, now)
+    const finished: WidgetChartData = {
+      caption: overview.caption,
+      count: overview.finishedLabel,
+      unit: overview.unit,
+      bins: overview.bins,
+      axis: chartAxis(overview.start, now, true),
+    }
+    const metrics: WidgetMetricData[] = [
+      { value: counts ? String(counts.in_progress) : '–', label: 'In progress', tone: counts?.in_progress ? 'accent' : undefined },
+      { value: counts ? String(counts.blocked) : '–', label: 'Blocked', tone: counts?.blocked ? 'warning' : undefined },
+      { value: counts ? String(counts.open) : '–', label: 'Waiting' },
+    ]
+    return { 'tasks.finished': finished, 'tasks.counts': metrics }
+  }, [counts, done])
+}
+
+const PACE_WINDOWS = [
+  { value: 'hour', label: 'the last hour', short: '1h' },
+  { value: 'day', label: '24 hours', short: '24h' },
+]
+const COMMIT_LIMIT = 30
+const rate = (value: number) => (value >= 10 ? String(Math.round(value)) : value.toFixed(1))
+const commitsLabel = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`
+
+function useCodeData(options: WidgetOptions, active: boolean) {
+  const connection = useTeamMachineConnectionValue()
+  const meta = useTeamMachineBoardMetaRows(active)
+  const scenario = useConformanceScenario()
+  const fixtureNow = scenario?.drive?.catalogId === 'X02' ? scenario.nowMs : undefined
+  const repositoryId = useCodeRepository() || undefined
+  const sourceId = useCodeSource() || undefined
+  const repositories = useMemo(
+    () => groupCodeRepositories(meta.projectRows, meta.worktreeRows, meta.machineRows),
+    [meta.projectRows, meta.worktreeRows, meta.machineRows],
+  )
+  // the repository the Code page has picked leads, as it does on the page
+  const repository = repositories.find((row) => row.id === repositoryId) ?? repositories[0]
+  const primary = repository?.copies.find((row) => row.worktree_id === sourceId) ?? repository?.copies[0]
+  const git = useRepoGitOverview({
+    repository,
+    primary,
+    active,
+    warm: true,
+    fixtureNowMs: fixtureNow,
+    connection,
+    limit: COMMIT_LIMIT,
+  })
+  const tick = useNowTick(60_000, active)
+  const at = fixtureNow ?? tick
+  const window: PaceWindow = options.window === 'hour' ? 'hour' : 'day'
+  const overview = git.overview
+  const rows = git.rows
+  return useMemo(() => {
+    const own = repository && (overview?.pace?.length || overview?.remote)
+      ? [{ id: repository.id, name: repository.name, points: overview.pace ?? [] }]
+      : []
+    const freshest = new Map<string, NonNullable<typeof rows>[number]>()
+    for (const row of rows ?? []) {
+      const seen = freshest.get(row.repo_id)
+      if (!seen || row.checked_at_ms > seen.checked_at_ms) freshest.set(row.repo_id, row)
+    }
+    const all = repositories.flatMap((entry) => {
+      const row = freshest.get(entry.id)
+      return row ? [{ id: entry.id, name: entry.name, points: row.pace ?? [] }] : []
+    })
+    const series: PaceSeries[] = fixtureNow !== undefined
+      ? own
+      : own.length && !all.some((entry) => entry.id === own[0].id) ? [...all, ...own] : all
+    if (!series.length) return {}
+    const pace = stackedPaceSummary(series, window, at)
+    const stacked = series.length > 1
+    const commits: WidgetChartData = {
+      caption: 'Commits in',
+      count: pace.commits,
+      unit: pace.commits === 1 ? 'commit' : 'commits',
+      bins: pace.bins,
+      stacks: stacked ? pace.series.map((entry) => ({ color: entry.index, bins: entry.bins })) : undefined,
+      axis: chartAxis(pace.start, at, window === 'day'),
+      range: { option: 'window', options: PACE_WINDOWS, selection: window },
+    }
+    const repos: WidgetRowData[] = stacked
+      ? pace.series
+        .filter((entry) => entry.commits > 0)
+        .sort((a, b) => b.commits - a.commits)
+        .map((entry) => ({ id: entry.id, title: entry.name, trailing: commitsLabel(entry.commits), color: entry.index }))
+      : []
+    const stats: WidgetMetricData[] = [
+      { value: String(pace.sessions), label: pace.sessions === 1 ? 'Agent' : 'Agents' },
+      { value: rate(pace.perHour), label: 'Per hour' },
+      {
+        value: pace.busiest ? (window === 'day' ? hourLabel(pace.busiest.at) : clockTime(pace.busiest.at)) : '–',
+        label: window === 'day' ? 'Busiest hour' : 'Busiest',
+      },
+    ]
+    const top = pace.agents[0]?.commits ?? 0
+    const agents: WidgetRowData[] = pace.agents.slice(0, 5).map((agent) => ({
+      id: agent.session,
+      title: agent.session,
+      session: agent.session,
+      trailing: commitsLabel(agent.commits),
+      progress: top ? agent.commits / top : 0,
+    }))
+    return { 'code.commits': commits, 'code.repos': repos, 'code.stats': stats, 'code.agents': agents }
+  }, [at, fixtureNow, overview, repositories, repository, rows, window])
+}
+
+const PROVIDERS: Readonly<Record<string, Provider>> = {
+  tasks: useTasksData,
+  code: useCodeData,
+}
+
+// a widget's namespaces are fixed by its definition, so the hook calls stay in one order
+export function useWidgetValues(namespaces: readonly string[], options: WidgetOptions, active: boolean) {
+  const parts = namespaces.map((namespace) => (PROVIDERS[namespace] ?? noValues)(options, active))
+  return useMemo(() => Object.assign({}, ...parts) as Record<string, unknown>, parts)
+}
+
+const noValues: Provider = () => EMPTY_VALUES
+const EMPTY_VALUES = {}
+
+export function chartAxis(start: number, now: number, hourly: boolean): string[] {
+  const label = hourly ? hourLabel : clockTime
+  return [label(start), label(start + (now - start) / 2), 'Now']
+}

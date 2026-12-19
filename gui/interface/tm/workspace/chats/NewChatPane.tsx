@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { startPendingSessionLaunch } from '~/features/tm/pendingSessionLaunch'
 import { IS_NON_MAC_DESKTOP } from '~/features/tm/platform'
 import { effortOptionsForAgent, modelOptionsForAgent } from '~/features/tm/spawnModel'
-import { useTeamMachineCommands, useTeamMachineConnection, useTeamMachineOverviewRowData, useTeamMachineSessionsRead } from '~/features/tm/store'
+import { useTeamMachineCommands, useTeamMachineConnected, useTeamMachineConnection, useTeamMachineOnboardingSyncLoaded, useTeamMachineOverviewRowData } from '~/features/tm/store'
+import { connectionScopeWarning } from '~/features/tm/connectionProfile'
 import { ArrowLeft, ChevronDown, Folder, GitBranch, Monitor } from '~/interface/icons/lucide'
 import { column, fill, row, textSize } from '~/interface/layout'
 import { ComposerFrame, composerColumn } from '../../Composer'
@@ -27,7 +28,7 @@ import { SidebarControls } from '../SidebarControls'
 import { useWorkspaceSectionLink } from '../WorkspaceRoutes'
 import { WorkspaceContent } from '../WorkspaceSurface'
 import { chatHref, NEW_CHAT_DRAFT } from './chatUrl'
-import { completeOnboarding, folderLabel, HOME_FOLDER, ONBOARDING_COPY, readyProviderIds, useOnboarding, type OnboardingStepId } from '~/features/onboarding/onboardingModel'
+import { completeOnboarding, folderLabel, HOME_FOLDER, isOnboardingReady, ONBOARDING_COPY, readyProviderIds, useOnboarding, type OnboardingStepId } from '~/features/onboarding/onboardingModel'
 import { useSelfLocalStatus } from '~/features/onboarding/useSelfLocalStatus'
 import { usePendingLocalDaemonStartup } from '~/features/tm/localDaemonStartup'
 import { AgentsStep, DaemonStartupStep, FolderStep, PhoneStep } from '~/screens/onboarding/OnboardingSteps'
@@ -114,12 +115,20 @@ export function NewChatPane() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [composer.draft, composer.inputRef, focused, router])
-  const sessionsRead = useTeamMachineSessionsRead()
+  const syncConnected = useTeamMachineConnected()
+  const onboardingSyncLoaded = useTeamMachineOnboardingSyncLoaded()
   const startup = usePendingLocalDaemonStartup(connection.url)
+  const onboardingReady = isOnboardingReady({
+    connectionStatus: connection.status,
+    syncConnected,
+    scopeWarning: connection.scopeWarning,
+    loaded: onboardingSyncLoaded,
+    hasParticipantScope: () => Boolean(connectionScopeWarning(connection.url)),
+    isEmpty: rows.sessionRows.length === 0 && form.workspaces.length === 0,
+  })
   const onboarding = useOnboarding({
-    live: connection.status === 'live',
-    loaded: sessionsRead === 'ready',
-    sessions: rows.sessionRows.length,
+    ...onboardingReady,
+    sessions: rows.sessionRows,
     workspaces: form.workspaces.length,
   })
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStepId>('agents')

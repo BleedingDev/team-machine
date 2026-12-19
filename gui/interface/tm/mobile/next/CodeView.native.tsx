@@ -43,7 +43,6 @@ import {
 } from '../../codeState'
 import { NativeChoice } from '~/ui/NativeChoice.ios'
 import { NativeFormSheet } from '../../NativeFormSheet.ios'
-import { stackedPaceSummary, type PaceSeries, type PaceWindow } from '../../codePace'
 import { buildCodeMenuItems } from './codeMenuItems'
 import { readStatusRow, useOpenWorkspaceEntry, useWorkspaceTree, WorkspaceEntryLabel } from './CodeBrowser.native'
 import { TabStack, type TabHeaderRightItems } from './TabStack.native'
@@ -51,7 +50,7 @@ import { useAppSkinId } from '~/interface/skins/skinPref'
 import { HeaderKey, headerKeyItem } from '../../HeaderKey.native'
 import { barSkinOf } from './ShellTabBar.native'
 import { CONTROL_ROW_SYMBOL } from './ControlRow.native'
-import { chartAxis, hourLabel, OverviewChart, OverviewStat, OverviewStats, STACK_COLORS } from './OverviewStats.native'
+import { WidgetSurfaceView } from '../../widgets/WidgetSurfaceView'
 import { useZeroReadState } from '~/features/tm/zero/zeroReadState'
 import type { WorkspaceEntry } from '~/features/workspace/workspaceFiles'
 import { useHeldValue } from '../useStableMenuActions'
@@ -221,23 +220,6 @@ const CodeViewContent = memo(function CodeViewContent({
     limit: COMMIT_LIMIT,
   })
   const overview = git.overview
-  const paceRows = git.rows
-  const paceSeries = useMemo((): PaceSeries[] => {
-    const own = repository && (overview?.pace?.length || overview?.remote)
-      ? [{ id: repository.id, name: repository.name, points: overview.pace ?? [] }]
-      : []
-    if (fixture) return own
-    const freshest = new Map<string, NonNullable<typeof paceRows>[number]>()
-    for (const row of paceRows ?? []) {
-      const seen = freshest.get(row.repo_id)
-      if (!seen || row.checked_at_ms > seen.checked_at_ms) freshest.set(row.repo_id, row)
-    }
-    const series = repositories.flatMap((entry) => {
-      const row = freshest.get(entry.id)
-      return row ? [{ id: entry.id, name: entry.name, points: row.pace ?? [] }] : []
-    })
-    return own.length && !series.some((entry) => entry.id === own[0].id) ? [...series, ...own] : series
-  }, [fixture, overview?.pace, overview?.remote, paceRows, repositories, repository])
   const chatCommits = useChatCommits(sessionId)
   const inDrawer = Boolean(sessionId)
   const showDirtyChanges = inDrawer && view === 'chat'
@@ -530,13 +512,7 @@ const CodeViewContent = memo(function CodeViewContent({
       contentStyle={horizontalInset}
       header={(
         <div {...codeHeader}>
-          {!inDrawer && paceSeries.length ? (
-            <div {...paceWrap}>
-              <InsetListRow first last gap={0} paddingBlock={14}>
-                <PaceSection active={active} series={paceSeries} sessionById={sessionById} now={fixture?.nowMs} />
-              </InsetListRow>
-            </div>
-          ) : null}
+          {inDrawer ? null : <WidgetSurfaceView surface="code" frame="card" active={active} />}
           <div {...(hasTopSection ? (inDrawer ? drawerControlsBeforeDirty : tabControlsBeforeDirty) : (inDrawer ? drawerControls : tabControls))}>
             {inDrawer ? (
               <div {...codeControlsRow}>
@@ -1111,7 +1087,6 @@ type CodeHistoryItem = { kind: 'file'; entry: WorkspaceEntry } | {
 }
 const codeHistoryKey = (item: CodeHistoryItem) => item.kind === 'file' ? `file:${item.entry.name}` : `commit:${item.sha}`
 const codeHeader = style(column)
-const paceWrap = style(column, { marginBottom: 14 })
 const tabControls = style(column, { gap: 8, marginBottom: 12 })
 const tabControlsBeforeDirty = style(column, { gap: 8, marginBottom: 18 })
 const drawerControls = style(column, { gap: 8, marginBottom: 10 })
@@ -1233,126 +1208,9 @@ const DIFF_PLACEHOLDER_LINES = ['44%', '88%', '68%'] as const
 const WORKTREE_CARD_PLACEHOLDER_LINES = ['64%', '88%', '52%'] as const
 const worktreeDiffNotice = style({ fontSize: 13, lineHeight: '18px', color: systemColor.secondaryLabel })
 
-// how fast the default branch moves: commits per five minutes over the
-// last hour, or per hour over the last day.
-// the agents with the most commits open under it on request.
-function PaceSection({
-  active,
-  series,
-  sessionById,
-  now,
-}: {
-  active: boolean
-  series: readonly PaceSeries[]
-  sessionById: ReadonlyMap<string, { slug?: string | null }>
-  now?: number
-}) {
-  const [window, setWindow] = useState<PaceWindow>('day')
-  const [agentsShown, setAgentsShown] = useState(false)
-  const tick = useNowTick(60_000, active)
-  const at = now ?? tick
-  const pace = useMemo(() => stackedPaceSummary(series, window, at), [series, window, at])
-  const stacked = series.length > 1
-  const landed = pace.series.filter((entry) => entry.commits > 0).sort((a, b) => b.commits - a.commits)
-  return (
-    <div {...paceSection}>
-      <OverviewChart
-        caption="Commits in"
-        range={{ options: PACE_WINDOWS, selection: window, onSelect: (value) => setWindow(value as PaceWindow) }}
-        count={pace.commits}
-        unit={pace.commits === 1 ? 'commit' : 'commits'}
-        bins={pace.bins}
-        stacks={stacked ? pace.series.map((entry) => ({ color: entry.index, bins: entry.bins })) : undefined}
-        axis={chartAxis(pace.start, at, window === 'day')}
-      />
-      {stacked && landed.length ? (
-        <div {...paceLegend}>
-          {landed.map((entry) => (
-            <div key={entry.id} {...paceLegendRow}>
-              <div
-                {...paceLegendDot}
-                style={{ backgroundColor: systemColor[STACK_COLORS[entry.index % STACK_COLORS.length].system] }}
-              />
-              <div {...paceLegendName}>{entry.name}</div>
-              <div {...paceLegendCount}>{`${entry.commits} ${entry.commits === 1 ? 'commit' : 'commits'}`}</div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      <OverviewStats>
-        <OverviewStat value={String(pace.sessions)} label={pace.sessions === 1 ? 'Agent' : 'Agents'} />
-        <OverviewStat value={rate(pace.perHour)} label="Per hour" />
-        <OverviewStat
-          value={pace.busiest ? (window === 'day' ? hourLabel(pace.busiest.at) : clockTime(pace.busiest.at)) : '–'}
-          label={window === 'day' ? 'Busiest hour' : 'Busiest'}
-        />
-      </OverviewStats>
-      {pace.agents.length ? (
-        <Swift.DisclosureGroup label="Most active" isExpanded={agentsShown} onIsExpandedChange={setAgentsShown}>
-          {pace.agents.slice(0, 5).map((agent) => (
-            <PaceAgentRow
-              key={agent.session}
-              session={agent.session}
-              commits={agent.commits}
-              total={pace.agents[0].commits}
-              active={active && agentsShown}
-              knownSlug={sessionById.get(agent.session)?.slug}
-            />
-          ))}
-        </Swift.DisclosureGroup>
-      ) : null}
-    </div>
-  )
-}
-
-const paceSection = style(column, { gap: 10, width: '100%' })
-const paceLegend = style(column, { gap: 6, width: '100%' })
-const paceLegendRow = style(row, { alignItems: 'center', gap: 8, width: '100%' })
-const paceLegendDot = style({ width: 9, height: 9, borderRadius: 4.5, flexShrink: 0 })
-const paceLegendName = style(singleLine, fill, { fontSize: 17, lineHeight: '20.33px', color: systemColor.label })
-const paceLegendCount = style(singleLine, {
-  flexShrink: 0,
-  fontSize: 15,
-  lineHeight: '18px',
-  fontVariantNumeric: 'tabular-nums',
-  color: systemColor.secondaryLabel,
-})
 const codeControlsRow = style(row, { alignItems: 'center', gap: 10 })
 const codeChoiceFill = style(fill, { minWidth: 0 })
 
-const rate = (value: number) => (value >= 10 ? String(Math.round(value)) : value.toFixed(1))
-
-function PaceAgentRow({
-  session,
-  commits,
-  total,
-  active,
-  knownSlug,
-}: {
-  session: string
-  commits: number
-  total: number
-  active: boolean
-  knownSlug?: string | null
-}) {
-  const row = useSession(active && !knownSlug ? session : undefined).session
-  return (
-    <Swift.VStack alignment="leading" spacing={6}>
-      <Swift.HStack>
-        <Swift.Text text={knownSlug ?? row?.slug ?? session} swiftStyle={{ lineLimitWithOptionalInt: 1 }} />
-        <Swift.Spacer />
-        <Swift.Text text={`${commits} ${commits === 1 ? 'commit' : 'commits'}`} swiftStyle={PACE_AGENT_COUNT} />
-      </Swift.HStack>
-      <Swift.ProgressView value={commits} total={total} />
-    </Swift.VStack>
-  )
-}
-
-const PACE_WINDOWS = [
-  { value: 'hour', label: 'the last hour' },
-  { value: 'day', label: '24 hours' },
-]
-const PACE_AGENT_COUNT = { font: 'subheadline', monospacedDigit: true, foregroundStyle: systemColor.secondaryLabel } as const
 
 // a commit reads by when it landed on the branch, as a clock time under its
 // day: "Today 14:05", "Yesterday 09:12", "Oct 28 16:40".

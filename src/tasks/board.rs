@@ -195,6 +195,7 @@ pub(crate) fn route_finish_notice(
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
+    Assigned,
     Blocked,
     Done,
     Needs,
@@ -203,6 +204,7 @@ enum State {
 impl State {
     fn label(self) -> &'static str {
         match self {
+            Self::Assigned => "assigned",
             Self::Blocked => "blocked",
             Self::Done => "done",
             Self::Needs => "needs",
@@ -283,7 +285,12 @@ fn dependency_blocked_mark(task: &TaskRecord, terminal: &BTreeSet<String>) -> Op
         .flatten()
 }
 
-fn notable_state(task: &TaskRecord, dependency_blocked: Option<u64>) -> Option<(State, u64)> {
+fn notable_state(
+    task: &TaskRecord,
+    dependency_blocked: Option<u64>,
+    reader: &str,
+    session: Option<&str>,
+) -> Option<(State, u64)> {
     match task.status {
         TaskStatus::Done => return Some((State::Done, mark_of(task, MARK_STATUS))),
         TaskStatus::Canceled => return None,
@@ -304,12 +311,20 @@ fn notable_state(task: &TaskRecord, dependency_blocked: Option<u64>) -> Option<(
             return Some((state, report.updated_at));
         }
     }
-    (task.status == TaskStatus::Blocked).then(|| {
-        (
+    match task.status {
+        TaskStatus::Blocked => Some((
             State::Blocked,
             dependency_blocked.unwrap_or_else(|| mark_of(task, MARK_STATUS)),
-        )
-    })
+        )),
+        TaskStatus::Open if task.claimed_by.is_none() => task
+            .assignees
+            .iter()
+            .filter(|id| *id == reader || Some(id.as_str()) == session)
+            .map(|id| mark_of(task, &format!("{MARK_ASSIGNED}{id}")))
+            .max()
+            .map(|at| (State::Assigned, at.max(mark_of(task, MARK_STATUS)))),
+        _ => None,
+    }
 }
 
 fn mentions(text: &str, reader: &str) -> bool {
@@ -340,6 +355,9 @@ fn observe(
     let mut next = Cursor::new();
     let mut changes = Vec::new();
     let mut claims = Vec::new();
+    let session = std::env::var("TM_WAIT_SESSION")
+        .ok()
+        .or_else(crate::authorization::current_session);
     let (mut records, terminal) = snapshot(dir, lane)?;
     records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
     let from_reader =
@@ -349,7 +367,7 @@ fn observe(
         .map(|task| {
             let previous = seen.get(&task.id);
             let dependency_blocked = dependency_blocked_mark(&task, &terminal);
-            let state = notable_state(&task, dependency_blocked);
+            let state = notable_state(&task, dependency_blocked, reader, session.as_deref());
             let state_change = state.filter(|(kind, at)| {
                 previous
                     .and_then(|p| p.state)
@@ -462,15 +480,17 @@ impl BoardChange {
     }
 
     fn asks_reader(&self) -> bool {
-        matches!(self.state, Some(State::Blocked | State::Needs))
-            || self.notes.iter().any(|note| {
-                note.mentioned
-                    || note.text.lines().any(|line| {
-                        line.trim_start()
-                            .get(.."blocker:".len())
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("blocker:"))
-                    })
-            })
+        matches!(
+            self.state,
+            Some(State::Assigned | State::Blocked | State::Needs)
+        ) || self.notes.iter().any(|note| {
+            note.mentioned
+                || note.text.lines().any(|line| {
+                    line.trim_start()
+                        .get(.."blocker:".len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("blocker:"))
+                })
+        })
     }
 }
 
@@ -1069,6 +1089,7 @@ mod tests {
             let blocker_a = make("t-blocker-a", Some(&lane.id));
             let blocker_b = make("t-blocker-b", Some(&lane.id));
             let mut child = make("t-child", Some(&lane.id));
+            child.assignees.push("worker".into());
             child.status = TaskStatus::InProgress;
             child.field_marks.insert(MARK_STATUS.into(), 100);
             child
@@ -1166,22 +1187,23 @@ mod tests {
             let reported_path = private_path("reported", (&lane.id, "lead")).unwrap();
             write_json(&reported_path, &seen_partial).unwrap();
             write_json(&readers_path, &unblocked).unwrap();
-            let t_old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-            let t_new = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000);
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&reported_path)
-                .unwrap()
-                .set_modified(t_old)
-                .unwrap();
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&readers_path)
-                .unwrap()
-                .set_modified(t_new)
-                .unwrap();
+            for (path, seconds) in [(&reported_path, 1000), (&readers_path, 2000)] {
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+                    .unwrap();
+            }
             let merged = load_watch_cursor(&readers_path, &reported_path, None).unwrap();
             assert_eq!(merged[&child.id].state, None);
+            let (seen, changes, _) =
+                observe(dir.path(), &lane.id, "worker", &merged, None).unwrap();
+            assert_eq!(changes[0].state, Some(State::Assigned));
+            assert!(!board_wake_due(&changes, false, 0));
+            assert!(board_wake_due(&changes, true, 0));
+            let (_, repeated, _) = observe(dir.path(), &lane.id, "worker", &seen, None).unwrap();
+            assert!(repeated.is_empty());
         }
     }
 }

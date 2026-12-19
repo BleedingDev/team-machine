@@ -26,6 +26,7 @@ import { HeaderKey, headerKeyItem, headerKeyItems } from '../HeaderKey.native'
 import { memo, startTransition, useDeferredValue, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { connectionConfig } from '~/features/tm/connectionConfig'
+import { connectionScopeWarning } from '~/features/tm/connectionProfile'
 import { platformDefaultTeamMachineUrl } from '~/features/tm/connectionDefaultUrl'
 import { resetLocalState } from '~/features/tm/zero/resetLocalState'
 import { reloadApp } from '~/interface/platform/reloadApp'
@@ -39,6 +40,7 @@ import {
   useTeamMachineCommands,
   useTeamMachineConnected,
   useTeamMachineConnection,
+  useTeamMachineOnboardingSyncLoaded,
 } from '~/features/tm/store'
 import { spawnIntentForSession } from '~/features/tm/spawnModel'
 import {
@@ -93,7 +95,7 @@ import { FLEET_PANELS, type FleetPanel } from './overview/fleetMenu'
 import { OverviewSidebarRowsContext } from '../OverviewAdminRow'
 import { ConnectSheet, type ConnectSheetMode } from './ConnectSheet'
 import { OnboardingFlow, type OnboardingStage } from '~/screens/onboarding/OnboardingFlow.native'
-import { completeOnboarding, useOnboarding } from '~/features/onboarding/onboardingModel'
+import { completeOnboarding, isOnboardingReady, useOnboarding } from '~/features/onboarding/onboardingModel'
 import { slotRule } from '~/features/tasks/taskSlots'
 import { isFinishedTask } from '~/features/tasks/taskView'
 import { dismissMobileKeyboard } from '~/interface/tm/mobile/keyboardControl'
@@ -483,6 +485,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   } = liveData
   const commands = useTeamMachineCommands()
   const connected = useTeamMachineConnected()
+  const onboardingSyncLoaded = useTeamMachineOnboardingSyncLoaded()
   const readBoardRows = useTeamMachineBoardRowReader()
   const { openCloseReason, openTask } = useFloatingPip()
   const connectionState = useTeamMachineConnection()
@@ -945,10 +948,17 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     sessions.rows.length === 0 &&
     !hasConfiguredConnection &&
     isUnconfiguredStatus
+  const onboardingReady = isOnboardingReady({
+    connectionStatus: status,
+    syncConnected: connected,
+    scopeWarning: connection.scopeWarning,
+    loaded: onboardingSyncLoaded,
+    hasParticipantScope: () => Boolean(connectionScopeWarning(connection.url)),
+    isEmpty: sessionRows.length === 0 && projectRows.length === 0,
+  })
   const settingUp = useOnboarding({
-    live: status === 'live',
-    loaded: sessionsRead === 'ready',
-    sessions: sessionRows.length,
+    ...onboardingReady,
+    sessions: sessionRows,
     workspaces: projectRows.length,
   }) && !conformanceScenario && !demoMode
   // connect holds through pairing until the machine reports in
@@ -1172,17 +1182,6 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     selectFocusedChat(placeholderId)
     requestAnimationFrame(() => requestComposerFocus(placeholderId))
   })
-
-  const setStoreSelectedSessionId = commands.setSelectedSessionId
-  // a pushed full-screen chat owns the store's selection while it covers the
-  // overview; on phones no chat pane is visible on the Chats list, so clear
-  // selection as an interruptible transition instead of synchronously loading
-  // the default chat's timeline/WS before a rapid tap opens the next chat.
-  useEffect(() => {
-    if (isFocused && !detailShown) {
-      startTransition(() => setStoreSelectedSessionId(undefined))
-    }
-  }, [detailShown, isFocused, setStoreSelectedSessionId])
 
   // A selected chat is not required to remain on the live overview board:
   // historical task/inbox/share links deliberately target exited sessions.
@@ -1578,7 +1577,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
 
   const openSelectedChat = useStableCallback((id: string) => {
     if (One.platform === 'ios') void One.Haptics.selection()
-    if (isFocusedShellWide()) setStoreSelectedSessionId(id)
+    if (isFocusedShellWide()) commands.setSelectedSessionId(id)
     selectFocusedChat(id)
   })
   const organizeSelectedSessions = useStableCallback(async (ids: readonly string[], target: string) => {

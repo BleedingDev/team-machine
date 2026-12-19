@@ -1,7 +1,6 @@
 import { style, systemColor, useSystemScheme } from 'one'
 import { iOS } from 'one/ios'
 import { column, fill, row, singleLine } from '~/interface/layout'
-import { clockTime, hourLabel } from '../../textUtils'
 
 const Swift = iOS
 
@@ -124,13 +123,6 @@ export function OverviewChart({
     </div>
   )
 }
-
-export function chartAxis(start: number, now: number, hourly: boolean): string[] {
-  const label = hourly ? hourLabel : clockTime
-  return [label(start), label(start + (now - start) / 2), 'Now']
-}
-
-export { hourLabel }
 
 // one figure of a row of stats sharing the row's width; a tint marks the
 // figure that wants attention (blocked work, a hot machine).

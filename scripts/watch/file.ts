@@ -10,7 +10,12 @@ const parent = dirname(path)
 const directory = statSync(parent)
 if (!directory.isDirectory()) throw Error(`${parent} must be a directory`)
 
-const pattern = expression === undefined ? undefined : new RegExp(expression)
+// a leading inline flag group, as in pcre's (?i), becomes the javascript flags
+const flags = expression === undefined ? null : /^\(\?([imsu]+)\)/.exec(expression)
+const pattern =
+  expression === undefined
+    ? undefined
+    : new RegExp(flags ? expression.slice(flags[0].length) : expression, flags?.[1])
 const buffer = Buffer.allocUnsafe(64 * 1024)
 let offset = 0
 let last: Stats | undefined

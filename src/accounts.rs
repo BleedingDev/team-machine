@@ -2120,8 +2120,15 @@ fn usage_weighted_pick(
         scores
             .into_iter()
             .map(|score| {
+                // any positive score keeps at least one pick per cycle: a
+                // scaled weight that rounds to zero would drop an eligible
+                // account from the rotation entirely.
                 score.map_or(1, |score| {
-                    (score / highest * f64::from(max_weight)).round() as u8
+                    if score > 0.0 {
+                        ((score / highest * f64::from(max_weight)).round() as u8).max(1)
+                    } else {
+                        0
+                    }
                 })
             })
             .collect()
@@ -5291,6 +5298,57 @@ mod tests {
     use super::*;
 
     const TEST_ROUTING_RESERVE_PERCENT: f64 = 10.0;
+
+    #[test]
+    fn round_robin_keeps_low_scored_accounts_in_rotation() {
+        let provider = AccountProvider::named("claude");
+        let mut state = AccountState::default();
+        for account in ["cam", "personal", "second"] {
+            state.statuses.insert(
+                status_key(&provider, account),
+                status_with_usage(account, AccountStatus::Active, Some(80.0), Some(80.0)),
+            );
+        }
+        let policy = AccountPolicy {
+            account: "personal".to_string(),
+            strategy: AccountRoutingStrategy::RoundRobin,
+            pool: vec![
+                "personal".to_string(),
+                "cam".to_string(),
+                "second".to_string(),
+            ],
+        };
+        let scores = BTreeMap::from([
+            ("cam".to_string(), 90.0),
+            ("personal".to_string(), 10.0),
+            ("second".to_string(), 12.0),
+        ]);
+        let usage = RoutingUsage {
+            scores: Some(&scores),
+            ..TEST_ROUTING_USAGE
+        };
+        let picked: std::collections::BTreeSet<String> = (0..7)
+            .map(|_| {
+                choose_account(
+                    &mut state,
+                    &provider,
+                    "test",
+                    &policy,
+                    &normalized_pool(&policy),
+                    true,
+                    TEST_ROUTING_RESERVE_PERCENT,
+                    true,
+                    None,
+                    usage,
+                )
+                .account
+            })
+            .collect();
+        assert_eq!(
+            picked,
+            ["cam", "personal", "second"].map(String::from).into()
+        );
+    }
 
     #[derive(Default)]
     struct TestAccountConfig {

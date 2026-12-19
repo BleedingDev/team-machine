@@ -108,8 +108,7 @@ describe('Interactive Markdown share renderMarkdownBlock allowlist', () => {
     const answers = { keep: ['t1', 't2'], 'cancel-note': true }
     expect(isShareFormValid(pickers, answers)).toBe(true)
     expect(isShareFormValid(pickers, { keep: ['t1'], 'cancel-note': null })).toBe(false)
-    const { tally, summary } = formatShareAnswerSummary(pickers, answers, 'Ship after CI')
-    expect(tally).toBe('Keep 2 · Drop 2 · Note: Yes')
+    const { summary } = formatShareAnswerSummary(pickers, answers, 'Ship after CI')
     expect(summary).toContain('Keep (2/4): t1, t2')
     expect(summary).toContain('Note: Ship after CI')
     expect(shareContentDigest('hello')).toBe(

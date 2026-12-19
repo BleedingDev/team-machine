@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { TeamMachineClient } from '~/features/tm/api'
+import { beginOnboardingSession, endOnboardingSession } from '~/features/onboarding/onboardingModel'
 import type { ProviderSetupRow } from '~/features/tm/fleetPolicy'
 import { placeholderSessionRow } from '~/features/tm/sessionView'
 import { useTeamMachineCommands, useTeamMachineConnectionValue } from '~/features/tm/store'
@@ -41,6 +42,8 @@ export function useProviderTerminal(machine: MachineRow | undefined) {
     if (!machine) return
     setBusyId(provider.id)
     setError('')
+    beginOnboardingSession()
+    let sessionId: string | undefined
     try {
       const row: SessionRow = {
         ...placeholderSessionRow('', title),
@@ -53,12 +56,13 @@ export function useProviderTerminal(machine: MachineRow | undefined) {
         runner_mode: 'terminal',
         slug: `setup-${provider.id}`,
       }
-      const sessionId = await commands.spawnSiblingSession(row, { runner: 'shell', cwd: '~' }, '')
+      sessionId = await commands.spawnSiblingSession(row, { runner: 'shell', cwd: '~' }, '')
       await commands.sendTerminalInput(sessionId, `${command}\r`)
       setTerminal({ providerId: provider.id, sessionId, title })
     } catch (err) {
       setError(err instanceof Error ? err.message : `Could not open a terminal for ${provider.label}`)
     } finally {
+      endOnboardingSession(sessionId)
       setBusyId(undefined)
     }
   }

@@ -20,6 +20,9 @@ import { column, row, scrollX, singleLine, textSize } from '~/interface/layout'
 import { useShadowScheme } from '~/interface/tm/style'
 import { resolveMetricGridColumns } from './formModel'
 import { useBlockStreaming, useStreamFade } from './streaming'
+import { WidgetChart, WidgetStats } from './widgetBlocks'
+import { useWidgetValue } from '../widgets/widgetData'
+import type { WidgetChartData, WidgetMetricData } from '~/features/widgets/widgetModel'
 
 type ChartTone = 'accent' | 'positive' | 'warning' | 'danger' | 'muted'
 type FlowStatus = 'default' | 'active' | 'ok' | 'warn' | 'error'
@@ -490,6 +493,8 @@ export function Series(_props: SeriesProps) {
 }
 
 export type ChartProps = {
+  // a widget's data key: the chart takes its figure, bars and window from it
+  data?: string
   type?: 'bar' | 'line' | 'area'
   title?: string
   unit?: string
@@ -512,7 +517,16 @@ function smoothLinePath(pts: ReadonlyArray<{ x: number; y: number }>): string {
 
 const NO_CHART_DATA: { bars: ParsedBar[]; series: ParsedSeries[] } = { bars: [], series: [] }
 
-export const Chart = memo(function MarkdownChart({
+export const Chart = memo(function Chart(props: ChartProps) {
+  return props.data ? <DataChart data={props.data} /> : <MarkdownChart {...props} />
+})
+
+function DataChart({ data }: { data: string }) {
+  const value = useWidgetValue<WidgetChartData>(data)
+  return value ? <WidgetChart value={value} /> : null
+}
+
+const MarkdownChart = memo(function MarkdownChart({
   type,
   title,
   unit,
@@ -530,7 +544,7 @@ export const Chart = memo(function MarkdownChart({
   const parsed = useMemo(() => {
     const bars: ParsedBar[] = []
     const series: ParsedSeries[] = []
-    visitVisualChildren(children, Chart, (child) => {
+    visitVisualChildren(children, MarkdownChart, (child) => {
       if (child.type === Bar) {
         const { label, value, highlight, detail } = child.props as BarProps
         bars.push({ label: String(label), value: Number(value), highlight: Boolean(highlight), detail })
@@ -1231,11 +1245,22 @@ export const Flow = memo(function MarkdownFlow({ direction = 'lr', title, childr
 // ── MetricGrid & Metric ───────────────────────────────────────────────────────
 
 export type MetricGridProps = {
+  // a widget's data key holding a row of figures
+  data?: string
   columns?: 2 | 3 | 4
   children?: ReactNode
 }
 
-export const MetricGrid = memo(function MetricGrid({ columns = 3, children }: MetricGridProps) {
+export const MetricGrid = memo(function MetricGrid(props: MetricGridProps) {
+  return props.data ? <DataMetrics data={props.data} /> : <MarkdownMetricGrid {...props} />
+})
+
+function DataMetrics({ data }: { data: string }) {
+  const metrics = useWidgetValue<readonly WidgetMetricData[]>(data)
+  return metrics?.length ? <WidgetStats metrics={metrics} /> : null
+}
+
+const MarkdownMetricGrid = memo(function MarkdownMetricGrid({ columns = 3, children }: MetricGridProps) {
   const { ref, width } = useMeasuredWidth(520)
   const resolvedCols = resolveMetricGridColumns(columns, width)
   return (

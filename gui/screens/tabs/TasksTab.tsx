@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { useIsFocused, useRouter, type VirtualListHandle } from 'one'
 import { IS_MACOS } from '~/features/tm/platform'
 import { setTaskStatus, TIME_SENSITIVE_LABEL, timeSensitiveChange, updateTask } from '~/features/tasks/taskActions'
-import { useBoardTasks, useTask, useTasks, useTasksByStatus } from '~/features/tasks/useTasks'
+import { useBoardTasks, useTask, useTasks } from '~/features/tasks/useTasks'
 import { nowMs } from '~/features/tm/now'
 import { useTeamMachineSessions } from '~/features/tm/store'
 import { useTaskNotes } from '~/features/tasks/useTaskNotes'
@@ -23,7 +23,7 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   taskSessionLabel,
-  countActiveTasks, finishedOverview,
+  countActiveTasks,
   taskSubtitle,
   visibleTaskTree,
   chatTaskTree,
@@ -37,7 +37,7 @@ import {
   useDesktopSelectedTask,
   useDesktopTaskFilter,
 } from '~/interface/tm/controlRoomSelection'
-import { OverviewCard, OverviewHeadline, OverviewStat, OverviewStats } from '~/interface/tm/OverviewCard'
+import { WidgetSurfaceView } from '~/interface/tm/widgets/WidgetSurfaceView'
 import { setMacToolbarActions, type MacToolbarAction } from '~/interface/tm/macToolbarActions'
 import { ActionButton, Group, Section, Segmented, Switch } from '~/interface/tm/shellParts'
 import { MarkdownPreview } from '~/interface/tm/MarkdownPreview'
@@ -803,7 +803,7 @@ function TasksList({
         ) : null}
       </div>
       <div {...taskFilters}>
-        <TasksOverview tasks={tasks} />
+        <WidgetSurfaceView surface="tasks" frame="ground" active />
       </div>
       <div {...taskListGroups}>
         <Segmented options={filters} value={filter} onChange={changeFilter} />
@@ -1305,20 +1305,3 @@ function Field({
   )
 }
 
-// finished work over the last day, then what is moving and what is stuck.
-function TasksOverview({ tasks }: { tasks: readonly CompactTaskRow[] }) {
-  const done = useTasksByStatus('done').rows
-  const overview = useMemo(() => finishedOverview(done, nowMs()), [done])
-  const counts = useMemo(() => countActiveTasks(tasks), [tasks])
-  if (tasks.length === 0) return null
-  return (
-    <OverviewCard>
-      <OverviewHeadline caption={overview.caption} count={overview.finishedLabel} unit={overview.unit} bins={overview.bins} />
-      <OverviewStats>
-        <OverviewStat value={String(counts.in_progress)} label="In progress" tone={counts.in_progress ? 'blue' : undefined} />
-        <OverviewStat value={String(counts.blocked)} label="Blocked" tone={counts.blocked ? 'orange' : undefined} />
-        <OverviewStat value={String(counts.open)} label="Waiting" />
-      </OverviewStats>
-    </OverviewCard>
-  )
-}

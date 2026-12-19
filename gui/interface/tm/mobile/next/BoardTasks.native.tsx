@@ -4,11 +4,10 @@ import { iOS } from 'one/ios'
 import { Children, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { onTabReselect } from '../tabReselect'
 import { assignTask, linkTask, setTaskStatus, updateTask } from '~/features/tasks/taskActions'
-import { useBoardTasks, useTask, useTasks, useTasksByStatus } from '~/features/tasks/useTasks'
+import { useBoardTasks, useTask, useTasks } from '~/features/tasks/useTasks'
 import { useZeroListScroll } from '~/features/tm/zero/scrollUpdates'
 import { useTaskNotes } from '~/features/tasks/useTaskNotes'
 import { useTeamMachineCommands, useTeamMachineSessionsSelector, type TeamMachineSessions } from '~/features/tm/store'
-import { useTaskCounts } from '../../useTaskCounts'
 import type { CompactTaskRow, SessionRow, TaskRow, TaskSlotPreview } from '~/features/tm/zeroSchema'
 import {
   CHAT_TASK_FILTERS,
@@ -16,7 +15,6 @@ import {
   TASK_FILTERS,
   TASK_PRIORITIES,
   TASK_STATUSES,
-  finishedOverview,
   openTasksForSession,
   taskSessionLabel as sessionLabel,
   taskSubtitle,
@@ -51,7 +49,7 @@ import { headerKeyItems } from '../../HeaderKey.native'
 import { barSkinOf } from './ShellTabBar.native'
 import { useAppSkinId } from '~/interface/skins/skinPref'
 import { ControlRowButton } from './ControlRow.native'
-import { chartAxis, OverviewChart, OverviewStat, OverviewStats } from './OverviewStats.native'
+import { WidgetSurfaceView } from '../../widgets/WidgetSurfaceView'
 import { nowMs } from '~/features/tm/now'
 import { InsetListRow } from './InsetListRow.native'
 import { column, fill } from '~/interface/layout'
@@ -465,7 +463,7 @@ const TaskTree = memo(function TaskTree({
       contentStyle={listContentStyle}
       header={(
         <div {...tasksHeader}>
-          {title ? <TasksOverview /> : null}
+          {title ? <WidgetSurfaceView surface="tasks" frame="ground" active /> : null}
           <div {...tasksControls}>
             {title ? (
               <SegmentChoice
@@ -555,37 +553,12 @@ const TaskTree = memo(function TaskTree({
 
 // tasks and sessions update every few seconds across the fleet; a row takes only
 // its own text and state, so an update re-renders the rows that changed.
-function TasksOverview() {
-  const done = useTasksByStatus('done').rows
-  const overview = useMemo(() => finishedOverview(done, nowMs()), [done])
-  const counts = useTaskCounts()
-  return (
-    <div {...tasksOverview}>
-      <OverviewChart
-        caption={overview.caption}
-        count={overview.finishedLabel}
-        unit={overview.unit}
-        bins={overview.bins}
-        axis={chartAxis(overview.start, nowMs(), true)}
-      />
-      <div {...overviewDivider} />
-      <OverviewStats>
-        <OverviewStat value={counts ? String(counts.in_progress) : '–'} label="In progress" tint={counts?.in_progress ? 'systemBlue' : undefined} />
-        <OverviewStat value={counts ? String(counts.blocked) : '–'} label="Blocked" tint={counts?.blocked ? 'systemOrange' : undefined} />
-        <OverviewStat value={counts ? String(counts.open) : '–'} label="Waiting" />
-      </OverviewStats>
-    </div>
-  )
-}
 
 const tasksHeader = style({ display: 'flex', flexDirection: 'column', gap: 8 })
 // VirtualList already applies contentStyle horizontal padding to the header slot.
 const tasksControls = style({ display: 'flex', flexDirection: 'column' })
 const tasksControlsRow = style({ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 })
 const tasksChoiceFill = style({ flex: 1, minWidth: 0 })
-// the summary sits on the page's ground, its text aligned with InsetListRow's inner padding.
-const tasksOverview = style({ display: 'flex', flexDirection: 'column', gap: 12, paddingInline: 16, paddingBottom: 12 })
-const overviewDivider = style({ height: 0.5, backgroundColor: systemColor.separator })
 
 type TaskListItem = { kind: 'task'; key: string; task: CompactTaskRow; depth: number } | {
   kind: 'slot'

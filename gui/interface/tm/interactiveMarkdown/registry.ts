@@ -17,6 +17,7 @@ const stringProps = [
   'yes', 'no', 'reason', 'filedBy', 'lane', 'note', 'caption',
   'title', 'unit', 'type', 'color', 'direction', 'status',
   'from', 'to', 'delta', 'tone', 'file', 'language', 'before', 'after', 'patch', 'name',
+  'data', 'symbol',
 ]
 const requiredProps: Readonly<Record<string, string>> = {
   SingleChoice: 'id',

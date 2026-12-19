@@ -22,6 +22,7 @@ export const SHARE_MARKDOWN_COMPONENT_NAMES = [
   'Metric',
   'Diff',
   'EditorialShapes',
+  'Widget',
 ] as const
 
 export type ShareMarkdownComponentName = (typeof SHARE_MARKDOWN_COMPONENT_NAMES)[number]
