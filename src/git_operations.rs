@@ -425,7 +425,7 @@ pub(crate) struct WorktreeSourcePlan {
 }
 
 impl WorktreeSourcePlan {
-    fn active_source(self) -> Result<ManagedWorktree> {
+    pub(crate) fn active_source(self) -> Result<ManagedWorktree> {
         match self.kind {
             ReconcileKind::Current => Ok(self.source),
             ReconcileKind::Patched(drifted) => {
@@ -1057,9 +1057,19 @@ impl GitOperations {
         let Some(recorded) = self.find_managed_by_path(path)? else {
             return Ok(None);
         };
+        self.selected_source_plan(path, recorded).map(Some)
+    }
+
+    pub(crate) fn selected_source_plan(
+        &self,
+        path: &Path,
+        recorded: ManagedWorktree,
+    ) -> Result<WorktreeSourcePlan> {
         let (canonical, git_dir) = self.live_source_facts(path)?;
+        if canonical_existing(Path::new(&recorded.canonical_path))? != canonical {
+            bail!("managed worktree path changed during verification");
+        }
         self.source_plan(&canonical, &git_dir, Some(recorded))
-            .map(Some)
     }
 
     fn reconcile_source_plan(

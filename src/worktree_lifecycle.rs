@@ -4868,7 +4868,7 @@ fn release_missing_source(
 ) -> Result<Option<ReleaseReport>> {
     let (service, found_record, _entry) = found;
     if explicit {
-        authorize_explicit_release(&service, session_id, cwd)?;
+        authorize_explicit_release(&service, session_id, cwd, &found_record)?;
     }
     let live = LiveSessions::load()?;
     live.prepare_holders(cwd, Some(&found_record))?;
@@ -4896,14 +4896,10 @@ fn release_missing_source(
             .attached_sessions
             .retain(|id| !is_caller(id, Some(session_id)));
         service.persist_managed(&initial)?;
+    } else {
+        authorize_explicit_release(&service, session_id, cwd, &initial)?;
     }
-    // a grant revoked while this waited for the lock refuses here.
-    if explicit {
-        authorize_explicit_release(&service, session_id, cwd)?;
-    }
-    let Some(managed) = service.find_managed_by_path(cwd)? else {
-        return Ok(None);
-    };
+    let managed = initial;
     let reason = if explicit {
         "explicit remove"
     } else {
@@ -4963,7 +4959,10 @@ fn release_on_exit(
             .find_managed_by_path(cwd)?
             .context("path is not a managed worktree")?;
         if managed.lifecycle != ManagedLifecycle::Active
-            || service.existing_worktree_source(cwd)? != managed
+            || service
+                .selected_source_plan(cwd, managed.clone())?
+                .active_source()?
+                != managed
         {
             bail!("remote removal requires a current active managed worktree");
         }
@@ -5091,19 +5090,15 @@ fn release_on_exit(
             "worktree changed while checking release evidence",
         )));
     }
-    // a grant revoked while this waited for the lock refuses here.
+    // identity_unchanged selected this exact record again under the lock.
+    // grants can change independently while the release waits.
+    let managed = initial;
     if let Some(verify) = remote_verify {
-        let managed = service
-            .find_managed_by_path(cwd)?
-            .context("managed worktree disappeared")?;
         let actor = verify(&managed)?;
         enforce_explicit_release(&actor, &managed)?;
     } else if explicit {
-        authorize_explicit_release(&service, session_id, cwd)?;
+        authorize_explicit_release(&service, session_id, cwd, &managed)?;
     }
-    let Some(managed) = service.find_managed_by_path(cwd)? else {
-        return Ok(None);
-    };
     // an explicit refusal leaves the owner's durable claim intact; implicit
     // exit detached its claim above, and the hold never counts the caller.
     let report = release_unattached_observed(
@@ -5150,7 +5145,6 @@ fn release_terminal_planned(
     live.prepare_holders(cwd, Some(managed))?;
     let observation = ReleaseObservation::read(service, cwd)?;
     let _lock = service.lock()?;
-    authorize_explicit_release(service, session_id, cwd)?;
     if observation.source.managed.as_ref() != Some(managed)
         || !observation.unchanged(service, cwd)?
     {
@@ -5160,6 +5154,7 @@ fn release_terminal_planned(
             "planned worktree changed during release",
         ));
     }
+    authorize_explicit_release(service, session_id, cwd, managed)?;
     // a planned receipt can outlive creation while its branch advances. only
     // release needs to accept that progress: adoption still verifies the exact
     // creation base before publishing an interrupted checkout as active.
@@ -5278,7 +5273,6 @@ fn release_failed_creation(
     live.prepare_holders(cwd, Some(managed))?;
     let observation = ReleaseObservation::read(service, cwd)?;
     let _lock = service.lock()?;
-    authorize_explicit_release(service, session_id, cwd)?;
     let current = service.inspect_worktree(&managed.managed_worktree_id)?;
     if current != *managed
         || service.inspect_operation(&managed.creation_operation)? != receipt
@@ -5291,6 +5285,7 @@ fn release_failed_creation(
             "worktree changed while checking release evidence",
         ));
     }
+    authorize_explicit_release(service, session_id, cwd, managed)?;
     let output = Command::new("git")
         .arg("-C")
         .arg(cwd)
@@ -5427,48 +5422,41 @@ fn reconcile_for_explicit_remove_as(
     Ok(plan.recorded)
 }
 
-fn authorize_explicit_release(service: &GitOperations, session_id: &str, cwd: &Path) -> Result<()> {
-    let actor = crate::authorization::local_actor_for_cwd(now_ms(), cwd)?;
-    authorize_explicit_release_as(service, &actor, session_id, cwd)
-}
-
-fn authorize_explicit_release_as(
+fn authorize_explicit_release(
     service: &GitOperations,
-    actor: &crate::authorization::Actor,
     session_id: &str,
     cwd: &Path,
+    recorded: &ManagedWorktree,
 ) -> Result<()> {
+    let actor = crate::authorization::local_actor_for_cwd(now_ms(), cwd)?;
     if actor.kind != crate::authorization::ActorKind::AgentSession
         || actor.id != session_id
         || !crate::session_id::is_canonical(&actor.id)
-        || service.find_managed_by_path(cwd)?.is_none()
     {
         return Ok(());
     }
-    let managed = match service.existing_worktree_source(cwd) {
+    let source = service
+        .selected_source_plan(cwd, recorded.clone())
+        .and_then(|plan| plan.active_source());
+    let managed = match source {
         Ok(managed) => managed,
-        Err(first) => {
-            // interrupted creation and retirement keep their stored authority.
-            // the lifecycle path must prove the transition before mutation.
-            match service.find_managed_by_path(cwd)? {
-                Some(record)
-                    if matches!(
-                        record.lifecycle,
-                        ManagedLifecycle::ArchivePending
-                            | ManagedLifecycle::Planned
-                            | ManagedLifecycle::NeedsRecovery
-                    ) =>
-                {
-                    record
-                }
-                _ => return Err(first),
-            }
+        // interrupted creation and retirement keep their stored authority.
+        Err(_)
+            if matches!(
+                recorded.lifecycle,
+                ManagedLifecycle::ArchivePending
+                    | ManagedLifecycle::Planned
+                    | ManagedLifecycle::NeedsRecovery
+            ) =>
+        {
+            recorded.clone()
         }
+        Err(error) => return Err(error),
     };
     if actor.machine_id.as_deref() != Some(managed.machine_id.as_str()) {
         return Ok(());
     }
-    enforce_explicit_release(actor, &managed)
+    enforce_explicit_release(&actor, &managed)
 }
 
 fn enforce_explicit_release(
@@ -5536,11 +5524,17 @@ fn release_hold_with_idle(
     {
         return Ok(Hold::Held("session exit grace".into()));
     }
-    if human_lock(path)? {
+    let task_held =
+        !idle_expired && task_keeps_tree(managed.and_then(|m| m.task_id.as_deref()), path);
+    let lock = lock_reason(path)?;
+    if lock
+        .as_deref()
+        .is_some_and(|reason| !reason.starts_with(LOCK_REASON_PREFIX))
+    {
         // the canonical retirement writer marks its intermediate state with the literal `archive pending` lock before persisting the receipt, so an interrupted retirement carries that mark instead of an owner lock. only a ledger `ArchivePending` record resumes through this hold (it re-validates its receipt before and re-checks its lock after); any other non-tm lock still holds.
         let own_pending_mark = managed
             .is_some_and(|m| m.lifecycle == ManagedLifecycle::ArchivePending)
-            && lock_reason(path)?.as_deref() == Some("archive pending");
+            && lock.as_deref() == Some("archive pending");
         if !own_pending_mark {
             return Ok(Hold::Held("human git worktree lock".into()));
         }
@@ -5548,12 +5542,12 @@ fn release_hold_with_idle(
     if idle_expired {
         return Ok(pins.hold_detail(path).map_or(Hold::Free, Hold::Held));
     }
-    if task_keeps_tree(managed.and_then(|m| m.task_id.as_deref()), path) {
+    if task_held {
         return Ok(Hold::Held("open task still owns this tree".into()));
     }
     let now = now_ms();
-    let lock_holder = lock_reason(path)?
-        .and_then(|reason| reason.strip_prefix(LOCK_REASON_PREFIX).map(str::to_owned));
+    let lock_holder =
+        lock.and_then(|reason| reason.strip_prefix(LOCK_REASON_PREFIX).map(str::to_owned));
     let holders = lock_holder
         .iter()
         .map(|holder| (holder, "locked by"))
@@ -8753,21 +8747,21 @@ impl ReleaseObservation {
         remotes: &drift::RemoteRefs,
     ) -> Result<Self> {
         phase("checking release evidence");
-        let source = ReleaseSource::read(service, path)?;
-        Ok(Self {
-            unpublished: remotes
-                .unpublished_ref_commits(path, "HEAD")
-                .is_none_or(|count| count > 0),
-            source,
-        })
+        Ok(Self::from_source(
+            ReleaseSource::read(service, path)?,
+            path,
+            remotes,
+        ))
     }
 
     fn from_source(source: ReleaseSource, path: &Path, remotes: &drift::RemoteRefs) -> Self {
+        let unpublished = std::str::from_utf8(source.head.trim_ascii_end())
+            .ok()
+            .and_then(|head| remotes.unpublished_ref_commits(path, head))
+            .is_none_or(|count| count > 0);
         Self {
-            unpublished: remotes
-                .unpublished_ref_commits(path, "HEAD")
-                .is_none_or(|count| count > 0),
             source,
+            unpublished,
         }
     }
 

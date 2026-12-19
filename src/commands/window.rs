@@ -184,12 +184,17 @@ fn local_window_config(
 ) -> Result<(
     crate::config_engine::MachinePolicy,
     crate::config_engine::WindowsSettings,
+    bool,
 )> {
     let engine = crate::config_engine::runtime_global_engine()?;
     let mut policy = engine.machine_policy(machine.id(), machine.label());
     let stalled = crate::storage_admission::read(&policy);
     crate::storage_admission::apply_fallback(&mut policy, &stalled)?;
-    Ok((policy, engine.windows.clone()))
+    let job_on_home = policy
+        .heavy_data_dir
+        .as_deref()
+        .is_none_or(|dir| windows::work_disk_is_home(dir) != Some(false));
+    Ok((policy, engine.windows.clone(), job_on_home))
 }
 
 /// how often a waiting request reads machine policy again.
@@ -896,7 +901,7 @@ fn run_in_window_terms(
     let timeout_arg = timeout;
     let timeout = duration(timeout_arg)?;
     let machine = crate::machine::Machine::load_or_init().context("loading machine identity")?;
-    let (mut host_policy, mut configured) = local_window_config(&machine)?;
+    let (mut host_policy, mut configured, mut job_on_home) = local_window_config(&machine)?;
     let continuing = kind == WindowKind::Heavy
         && !service
         && host_policy.existing_agent_disk_reserve_percent.is_some()
@@ -1107,7 +1112,7 @@ fn run_in_window_terms(
         // window bounds and lending ride along, so a hot config edit applies
         // to waiters too.
         if policy_read.elapsed() >= POLICY_REREAD {
-            (host_policy, configured) = local_window_config(&machine)?;
+            (host_policy, configured, job_on_home) = local_window_config(&machine)?;
             policy = profiled_policy(host_policy.clone(), profile.as_ref(), continuing);
             policy_read = Instant::now();
         }
@@ -1146,34 +1151,29 @@ fn run_in_window_terms(
             continue;
         }
         draining = None;
-        // a quiet window uses the home volume for disk admission; a named tree uses its own.
-        let volume_policy = if kind == WindowKind::Quiet {
-            Some(crate::config_engine::MachinePolicy {
-                heavy_data_dir: None,
-                ..policy.clone()
-            })
-        } else {
-            terms.tree.clone().map(|tree| {
-                // a tree on home is held to the home floor, and also to the job floor when the
-                // job volume is home too.
-                let on_home = windows::work_disk_is_home(&tree) == Some(true);
-                let job_on_home = policy
-                    .heavy_data_dir
-                    .as_deref()
-                    .is_none_or(|dir| windows::work_disk_is_home(dir) != Some(false));
-                crate::config_engine::MachinePolicy {
-                    minimum_free_disk_gib: match (on_home, job_on_home) {
-                        (true, true) => policy
-                            .minimum_free_disk_gib
-                            .max(policy.minimum_home_free_disk_gib),
-                        (true, false) => policy.minimum_home_free_disk_gib,
-                        (false, _) => policy.minimum_free_disk_gib,
-                    },
-                    heavy_data_dir: (!on_home).then_some(tree),
-                    ..policy.clone()
-                }
-            })
+        // quiet windows and trees on home share the job floor only when builds use that disk.
+        let home_floor = |p: &crate::config_engine::MachinePolicy| {
+            if job_on_home {
+                p.minimum_free_disk_gib.max(p.minimum_home_free_disk_gib)
+            } else {
+                p.minimum_home_free_disk_gib
+            }
         };
+        let on_home = kind == WindowKind::Quiet
+            || terms
+                .tree
+                .as_deref()
+                .is_some_and(|tree| windows::work_disk_is_home(tree) == Some(true));
+        let volume_policy = (on_home || terms.tree.is_some()).then(|| {
+            let mut target = policy.clone();
+            if on_home {
+                target.minimum_free_disk_gib = home_floor(&policy);
+                target.heavy_data_dir = None;
+            } else {
+                target.heavy_data_dir.clone_from(&terms.tree);
+            }
+            target
+        });
         let admission_policy = volume_policy.as_ref().unwrap_or(&policy);
         let mut measured = measure(admission_policy)?;
         let quiet_queue = if kind == WindowKind::Quiet {
@@ -1364,11 +1364,7 @@ fn run_in_window_terms(
                         .as_ref()
                         .and_then(|name| configured.profiles.get(name))
                         .and_then(|profile| profile.minimum_free_disk_gib)
-                        .unwrap_or_else(|| {
-                            host_policy
-                                .minimum_free_disk_gib
-                                .max(host_policy.minimum_home_free_disk_gib)
-                        });
+                        .unwrap_or_else(|| home_floor(&host_policy));
                     quiet.unavailable = free < floor;
                 }
             }

@@ -311,7 +311,10 @@ pub fn scan_projects(
 
     let mut rows = Vec::new();
     let mut errors = Vec::new();
-    let remotes = RemoteRefs::default();
+    let remotes = RemoteRefs {
+        scanning_trees: true,
+        ..Default::default()
+    };
     let results = std::thread::scope(|scope| {
         // the remote round trips run in their own bounded pool beside the local pass. a thread per checkout ran
         // every checkout's git pipes at once and hit the open-file limit on a machine with 60+ trees.
@@ -680,6 +683,7 @@ struct ProofRoot {
 }
 
 pub(crate) struct RemoteRefs {
+    scanning_trees: bool,
     /// `None` records a remote that failed this scan, so an unreachable host costs one timeout for the
     /// whole scan. the cell is single-flight: concurrent askers wait on the first round trip.
     by_url: Mutex<HashMap<String, Arc<OnceLock<RemoteShas>>>>,
@@ -702,11 +706,28 @@ impl Default for RemoteRefs {
 impl RemoteRefs {
     fn with_cache_dir(cache_dir: Option<PathBuf>) -> Self {
         Self {
+            scanning_trees: false,
             by_url: Mutex::new(HashMap::new()),
             tags_by_url: Mutex::new(HashMap::new()),
             proof_store: OnceLock::new(),
             cache_dir,
         }
+    }
+
+    // a single checkout can overlap independent remotes. a fleet scan already
+    // spends the same worker budget across trees, so never nest pools.
+    fn query<T: Sync, R: Send>(
+        &self,
+        items: &[T],
+        read: impl Fn(&T) -> Option<R> + Sync,
+    ) -> Vec<Option<R>> {
+        if self.scanning_trees || items.len() <= 1 {
+            return items.iter().map(read).collect();
+        }
+        pool_map(items.iter().collect(), read)
+            .into_iter()
+            .map(Option::flatten)
+            .collect()
     }
 
     fn shas(&self, path: &Path, remote: &str, url: &str) -> RemoteShas {
@@ -1099,8 +1120,8 @@ impl RemotePublication {
         self.tags_loaded = true;
         let mut added = false;
         let was_complete = self.complete;
-        for url in &self.remote_urls {
-            if let Some(tags) = remotes.tag_shas(path, url) {
+        for tags in remotes.query(&self.remote_urls, |url| remotes.tag_shas(path, url)) {
+            if let Some(tags) = tags {
                 if !tags.shas.is_empty() {
                     self.shas.extend(tags.shas.iter().cloned());
                     self.tips.extend(tags.tips.iter().cloned());
@@ -1142,14 +1163,19 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
     let mut default_heads = Vec::new();
     let mut remote_urls = Vec::new();
     let mut complete = true;
-    for remote in &configured {
-        let Ok(url) = git_checked(path, &["remote", "get-url", remote]) else {
+    let replies = remotes.query(&configured, |remote| {
+        let url = git_checked(path, &["remote", "get-url", remote]).ok()?;
+        let advertisement = remotes.shas(path, remote, url.trim());
+        Some((url, advertisement))
+    });
+    for (remote, reply) in configured.iter().zip(replies) {
+        let Some((url, advertisement)) = reply else {
             complete = false;
             continue;
         };
         let url = url.trim();
         remote_urls.push(url.to_string());
-        if let Some(advertisement) = remotes.shas(path, remote, url) {
+        if let Some(advertisement) = advertisement {
             shas.extend(advertisement.shas.iter().cloned());
             tips.extend(advertisement.tips.iter().cloned());
             queue.extend(advertisement.queue.iter().map(|(sha, name)| {
