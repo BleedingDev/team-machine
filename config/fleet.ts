@@ -45,7 +45,7 @@ export default defineFleet({
       options: {
         effort: { type: 'enum', label: 'Reasoning', values: ['low', 'medium', 'high', 'xhigh'].map((value) => ({ value, label: value })) },
       },
-      defaults: { model: 'gemini-4-hydrogen', effort: 'medium' },
+      defaults: { model: 'gemini-helium', effort: 'medium' },
       presentation: { provider: 'agy', label: 'Gemini', description: 'Google Gemini runner', icon: 'agy', create_session: true },
     },
     shell: {
@@ -74,9 +74,9 @@ export default defineFleet({
 
   // each size lists models in preference order; a member may pin an effort (astra-high)
   sizes: {
-    xs: ['claude-haiku-low', 'codex-luna-low', 'agy-hydrogen-low'],
-    sm: ['claude-haiku-medium', 'codex-luna-medium', 'agy-hydrogen-medium'],
-    md: ['claude-sonnet-high', 'codex-astra-medium', 'agy-hydrogen-high'],
+    xs: ['claude-haiku-low', 'codex-luna-low', 'agy-helium-low'],
+    sm: ['claude-haiku-medium', 'codex-luna-medium', 'agy-helium-medium'],
+    md: ['claude-sonnet-high', 'codex-astra-medium', 'agy-helium-high'],
     lg: ['claude-opus-high', 'codex-astra-high', 'agy-neon-high'],
     xl: ['claude-fable-xhigh'],
   },

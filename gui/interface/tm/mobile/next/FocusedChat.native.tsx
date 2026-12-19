@@ -554,7 +554,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
         </div>
       ) : null}
       {dockShown && barSkin && detent === BOARD_MIN ? (
-        <ShellTabBarFrame skin={barSkin} bottom={insets.bottom} zIndex={4}>
+        <ShellTabBarFrame skin={barSkin} bottom={insets.bottom} overlay={4}>
           <StartupDockLayout.Provider value={startup ? onDockLayout : undefined}>
             <NextBoardMinimized
               openId={resolvedOpenId}

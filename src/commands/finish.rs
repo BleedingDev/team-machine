@@ -963,13 +963,7 @@ fn notify_parent(
     }
     if recipient.live {
         let source = caller.as_deref().unwrap_or(&record.id);
-        match crate::commands::handoff::inject_handoff(
-            &recipient,
-            source,
-            &notice,
-            true,
-            Some(&key),
-        ) {
+        match crate::commands::handoff::inject_handoff(&recipient, source, &notice, Some(&key)) {
             Ok(delivery) if !needs_durable_fallback(&delivery) => {
                 session::mutate_record(&record.id, |current| {
                     current.finish_notified_at_ms = Some(now_ms);
@@ -1007,13 +1001,12 @@ fn notify_parent(
     Ok(())
 }
 
-/// a live inject that already reached the parent's input path, or queued durably itself, needs no durable mail. only an inject that recorded nothing (`Offline`, self-target, or a `ColdTarget` refusal a hop returned although the notice asks to wake a cold parent) falls back to it; so does an `Err`.
+/// a live inject that already reached the parent's input path, or queued durably itself, needs no durable mail. only an inject that recorded nothing (`Offline` or self-target) falls back to it; so does an `Err`.
 pub(crate) fn needs_durable_fallback(delivery: &crate::delivery::SendDelivery) -> bool {
     matches!(
         delivery,
         crate::delivery::SendDelivery::Offline { .. }
             | crate::delivery::SendDelivery::RejectedSelf { .. }
-            | crate::delivery::SendDelivery::ColdTarget { .. }
     )
 }
 

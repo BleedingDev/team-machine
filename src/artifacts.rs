@@ -997,8 +997,16 @@ fn compact_history_for_retention(
             continue;
         }
         // legacy logs can hold concatenated JSON objects on one line.
-        for parsed in serde_json::Deserializer::from_str(&line).into_iter::<Event>() {
-            let mut event = parsed.context("decode agent history")?;
+        for parsed in serde_json::Deserializer::from_str(&line).into_iter::<serde_json::Value>() {
+            let value = parsed.context("decode agent history")?;
+            // an event this build no longer models (a retired variant) is kept as written.
+            let Ok(mut event) = <Event as serde::Deserialize>::deserialize(&value) else {
+                let (redacted, _) =
+                    crate::redaction::redact_bytes_counted(&serde_json::to_vec(&value)?);
+                compressed.write_all(&redacted)?;
+                compressed.write_all(b"\n")?;
+                continue;
+            };
             match &mut event {
                 Event::SessionStart {
                     harness: started, ..
@@ -1973,6 +1981,23 @@ mod tests {
 
         let truncated = format!("{}{{", input.trim_end());
         assert!(compact_history(std::io::Cursor::new(truncated)).is_err());
+
+        // a send outcome whose delivery status was later retired (s347827 on studio-64).
+        let retired = r#"{"kind":"send_outcome","ts_ms":1797006652717,"message_id":"local:cli:mc-h39p4gbj818h:1797006652583:7ac240526d39","delivery":{"status":"cold_target","idle_ms":4041970},"machine_id":"mc-3aa87nk0z4j17"}"#;
+        let compact = compact_history(std::io::Cursor::new(format!("{input}{retired}\n")))
+            .expect("compact a retired variant");
+        let mut decoded = String::new();
+        std::io::Read::read_to_string(
+            &mut flate2::read::GzDecoder::new(&compact.gz[..]),
+            &mut decoded,
+        )
+        .expect("gunzip");
+        let kept: serde_json::Value =
+            serde_json::from_str(decoded.lines().last().expect("kept row")).expect("json");
+        assert_eq!(
+            kept,
+            serde_json::from_str::<serde_json::Value>(retired).expect("json")
+        );
     }
 
     #[test]

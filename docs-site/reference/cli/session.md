@@ -53,7 +53,6 @@ Options:
       --no-enter              Type the text without pressing Enter
       --option-index <INDEX>  Answer with the pending question option at this zero-based index
       --option-label <LABEL>  Answer with the pending question option whose label matches exactly
-      --wake-cold             Deliver even when the target has been idle over an hour and its prompt cache is cold
   -h, --help                  Print help
 ```
 
@@ -71,7 +70,6 @@ Arguments:
 Options:
       --machine <MACHINE_ID>  Require the session to belong to this federated machine
       --no-enter              Type the slash command without pressing Enter
-      --wake-cold             Deliver even when the target has been idle over an hour and its prompt cache is cold
   -h, --help                  Print help
 ```
 
@@ -112,7 +110,6 @@ Options:
       --passive            Record the durable handoff only; don't inject as a prompt into the recipient
       --native             Spawn a fresh session that resumes the original provider session (claude --resume or codex resume) and restores its uncommitted work, with the summary as the first message. Needs no recipient.
       --stop-source        Stop the source session after the handoff is delivered (cascades to its sub-agents). Skipped when the handoff could not be delivered.
-      --wake-cold          Deliver even when the recipient has been idle over an hour and its prompt cache is cold
   -h, --help               Print help
 ```
 
@@ -536,7 +533,6 @@ Arguments:
 Options:
   -m, --message <TEXT>  What to tell the session on wake
       --in <DURATION>   Wake after this long instead of now (max 12h)
-      --wake-cold       Deliver even when the target has been idle over an hour and its prompt cache is cold
       --json            Emit the result as JSON
   -h, --help            Print help
 ```

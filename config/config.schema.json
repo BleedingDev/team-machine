@@ -636,6 +636,13 @@
               "type": "null"
             }
           ]
+        },
+        "unsupported_models": {
+          "description": "models the account's plan cannot run; automatic routing skips the account for them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -748,23 +755,22 @@
           ],
           "format": "uint64",
           "minimum": 0
-        },
-        "cold_delivery_idle_ms": {
-          "description": "Idle age at which an agent send requires explicit permission to wake a cold session.",
+        }
+      }
+    },
+    "SearchSettings": {
+      "description": "How long the derived search index keeps a session after its last\nactivity. Past its window a session leaves the index entirely: header,\nconversation, summaries and bookkeeping. Agent sessions keep\n`retention_days`, which also ages conversation events out of sessions\nstill kept; job sessions (shell and other commands) keep\n`job_retention_days`. Unset keeps the compiled defaults so the index is\nalways bounded.",
+      "type": "object",
+      "properties": {
+        "retention_days": {
           "type": [
             "integer",
             "null"
           ],
           "format": "uint64",
           "minimum": 0
-        }
-      }
-    },
-    "SearchSettings": {
-      "description": "How long the derived search index keeps conversation events. Session\nheaders, titles and summaries outlive the window, so an older session stays\nfindable by what it was about; only its per-event text ages out. Unset\nkeeps the compiled maximum so the index is always bounded.",
-      "type": "object",
-      "properties": {
-        "retention_days": {
+        },
+        "job_retention_days": {
           "type": [
             "integer",
             "null"
@@ -1092,6 +1098,22 @@
           ],
           "format": "double"
         },
+        "maximum_external_disk_used_percent": {
+          "description": "at or above this used percent of an external job or worktree volume\n(a filesystem other than HOME's), measured against its total when\nchecked, the machine takes no placed work, heavy window or new\nworktree there. 0 turns it off.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "existing_agent_disk_reserve_percent": {
+          "description": "share of the job disk reserve retained for local windows of live agents.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "admission_by_role": {
           "type": "object",
           "additionalProperties": {
@@ -1261,6 +1283,15 @@
           ],
           "format": "double"
         },
+        "inventory_external_steps_per_second": {
+          "description": "directory entries per second an automatic disk inventory reads from a root on a volume other than home's; on the heavy data volume it drops to a quarter while a heavy window is held. absent leaves them unpaced.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
         "inventory_quiet_rest_secs": {
           "description": "seconds the disk inventory rests between passes while this Linux host's I/O is\nquiet (PSI io full avg60 under 5%); otherwise the fleet `disk.refresh_rest_secs` applies.",
           "type": [
@@ -1269,6 +1300,17 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "cache_budget_gib": {
+          "description": "GiB each named cache may hold in total on this host, for the tools that prune it\n(e.g. `swift` for Peach's Swift cache roots). the core only reports it.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
         },
         "quiet_patience_secs": {
           "description": "Seconds a quiet drain may hold a later heavy request before declining.\nAbsent or zero keeps the ordinary quiet admission deadline.",

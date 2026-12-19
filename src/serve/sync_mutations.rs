@@ -670,7 +670,6 @@ pub(super) async fn apply_sync_mutation(
                     bypass_attached_human: true,
                     priority: input.priority,
                     hold: input.hold,
-                    wake_cold: false,
                     cloud_service_sender: None,
                 }),
             )

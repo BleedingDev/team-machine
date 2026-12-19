@@ -17,14 +17,19 @@ export function barSkinOf(skinId: string): BarSkin | undefined {
 
 export const TAB_ROW_HEIGHT: Record<BarSkin, number> = { retro: 49, hardware: 64 }
 
-export function ShellTabBarFrame({ skin, bottom, zIndex, children }: {
+// in the tabs' bar slot it lays out in flow; over a page it floats at the bottom, at overlay's z-index
+export function ShellTabBarFrame({ skin, bottom, overlay, children }: {
   skin: BarSkin
   bottom: number
-  zIndex: number
+  overlay?: number
   children: ReactNode
 }) {
   return (
-    <Skinned skin={`${skin}.tabs`} data-testid="shell-tab-bar" style={{ ...FRAME[skin], zIndex, paddingBottom: bottom }}>
+    <Skinned
+      skin={`${skin}.tabs`}
+      data-testid="shell-tab-bar"
+      style={{ ...FRAME[skin], ...(overlay !== undefined && { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: overlay }), paddingBottom: bottom }}
+    >
       {children}
     </Skinned>
   )
@@ -109,8 +114,8 @@ function HardwareTabKey({ label, symbol, badge, active, onPress }: TabButtonProp
 const HW_ROW_TOP = 9
 const HW_KEY_HEIGHT = 34
 const FRAME = {
-  retro: { position: 'absolute', left: 0, right: 0, bottom: 0, colorScheme: 'dark' },
-  hardware: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  retro: { colorScheme: 'dark' },
+  hardware: {},
 } as const
 export const shellTabRow = {
   retro: style(row, { height: TAB_ROW_HEIGHT.retro, alignItems: 'stretch', paddingInline: 2, paddingBlock: 2, gap: 2 }),

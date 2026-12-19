@@ -625,6 +625,7 @@ pub(crate) fn machine_floors(
         idle_percent: 0.0,
         free_disk_gib: machine.minimum_free_disk_gib,
         home_free_disk_gib: machine.minimum_home_free_disk_gib,
+        max_external_disk_used_percent: machine.maximum_external_disk_used_percent,
         available_memory_mib: machine.minimum_available_memory_mib,
         whole_host_idle_percent: machine.whole_host_idle_percent,
     }
@@ -751,6 +752,11 @@ pub(crate) fn verify_launch_safety_for(
             } else {
                 0.0
             }),
+        max_external_disk_used_percent: if mode == Deny {
+            base.max_external_disk_used_percent
+        } else {
+            0.0
+        },
         available_memory_mib: if mode == Deny {
             base.available_memory_mib
         } else {

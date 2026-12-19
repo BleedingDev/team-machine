@@ -22,22 +22,46 @@ export async function downloadModel(
 
 export const deleteModel = (model: OnDeviceSttEngineId) => FluidSpeech.deleteModel(model)
 
-// resolves with the partial-transcript subscription, which the caller removes
-// when recording ends
-export async function startRecording(
-  model: OnDeviceSttEngineId,
-  onPartial: (text: string) => void,
-) {
-  const remove = FluidSpeech.onPartial(onPartial)
-  try {
-    return { loaded: await FluidSpeech.startRecording(model), remove }
-  } catch (error) {
-    remove()
-    throw error
-  }
+// the native recorder is one per app. each start waits for the start before it
+// and replaces whatever that left recording, and a replaced recording's handle no
+// longer reaches native, so a late teardown from an abandoned start cannot end the
+// recording that replaced it.
+let newest = 0
+let detachLive: (() => boolean) | null = null
+let previousStart: Promise<unknown> = Promise.resolve()
+
+export function startRecording(model: OnDeviceSttEngineId, onPartial: (text: string) => void) {
+  const id = ++newest
+  const started = previousStart.then(async () => {
+    if (id !== newest) throw new Error('A newer voice start replaced this one.')
+    if (detachLive?.()) await FluidSpeech.cancelRecording()
+    const remove = FluidSpeech.onPartial(onPartial)
+    let live = true
+    const detach = () => {
+      if (!live) return false
+      live = false
+      remove()
+      if (detachLive === detach) detachLive = null
+      return true
+    }
+    try {
+      const loaded = await FluidSpeech.startRecording(model)
+      detachLive = detach
+      return {
+        loaded,
+        stop: () => (detach() ? FluidSpeech.stopRecording() : Promise.resolve('')),
+        cancel: async () => {
+          if (detach()) await FluidSpeech.cancelRecording()
+        },
+      }
+    } catch (error) {
+      detach()
+      throw error
+    }
+  })
+  previousStart = started.catch(() => {})
+  return started
 }
 
-export const stopRecording = () => FluidSpeech.stopRecording()
-export const cancelRecording = () => FluidSpeech.cancelRecording()
 export const transcribeFile = (model: OnDeviceSttEngineId, path: string) =>
   FluidSpeech.transcribeFile(model, path)

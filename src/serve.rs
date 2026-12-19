@@ -224,8 +224,8 @@ pub(crate) fn run(request: ServeRequest, inherited: Option<InheritedListeners>) 
     if let Some(path) = crate::headless_cli::path_with_login_tools() {
         unsafe { std::env::set_var("PATH", path) };
     }
-    for (name, value) in path_with_direct_git(true).into_iter().flatten() {
-        unsafe { std::env::set_var(name, value) };
+    if let Some(path) = path_with_direct_git(true) {
+        unsafe { std::env::set_var("PATH", path) };
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     bound_glibc_heap();
@@ -292,11 +292,19 @@ pub(crate) fn run(request: ServeRequest, inherited: Option<InheritedListeners>) 
     }
 }
 
-/// `/usr/bin/git` is the macOS xcrun shim (~6ms per call), so a command whose git resolves there runs the real binary through the link made at start. xcrun follows `DEVELOPER_DIR`, which the link does not, so that keeps the shim.
-pub(crate) fn path_with_direct_git(
-    prepare: bool,
-) -> Option<Vec<(&'static str, std::ffi::OsString)>> {
-    if !cfg!(target_os = "macos") || std::env::var_os("DEVELOPER_DIR").is_some() {
+/// skip the xcrun hop for system git. the launcher pairs helpers at invocation
+/// because sessions can inherit PATH alone and xcode-select can change after boot.
+pub(crate) fn path_with_direct_git(prepare: bool) -> Option<std::ffi::OsString> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let dir = crate::paths::state_dir().ok()?.join("direct-git");
+    let git = dir.join("git");
+    if prepare {
+        // replace the old symlink even when the daemon inherited it on restart.
+        crate::paths::atomic_write_with_mode(&git, include_bytes!("direct_git.sh"), 0o755).ok()?;
+    }
+    if std::env::var_os("DEVELOPER_DIR").is_some() || !git.is_file() || git.is_symlink() {
         return None;
     }
     let path = std::env::var_os("PATH")?;
@@ -308,43 +316,8 @@ pub(crate) fn path_with_direct_git(
     if entries[resolving] != FsPath::new("/usr/bin") {
         return None;
     }
-    let dir = crate::paths::state_dir().ok()?.join("direct-git");
-    if prepare {
-        // launching /usr/bin/git offers to install the developer tools on a clean Mac.
-        let selected = std::process::Command::new("/usr/bin/xcode-select")
-            .arg("-p")
-            .output()
-            .ok()?;
-        if !selected.status.success() {
-            return None;
-        }
-        let developer = String::from_utf8(selected.stdout).ok()?;
-        let real = std::fs::canonicalize(FsPath::new(developer.trim()).join("usr/bin/git")).ok()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        let staged = dir.join(format!(".git.{}", std::process::id()));
-        let _ = std::fs::remove_file(&staged);
-        std::os::unix::fs::symlink(&real, &staged).ok()?;
-        std::fs::rename(&staged, dir.join("git")).ok()?;
-    }
-    // xcode bundles under a different name need explicit git helpers and templates
-    let usr = std::fs::canonicalize(dir.join("git"))
-        .ok()?
-        .parent()?
-        .parent()?
-        .to_path_buf();
-    let exec_path = usr.join("libexec/git-core");
-    if !exec_path.is_dir() {
-        return None;
-    }
     entries.insert(resolving, dir);
-    Some(vec![
-        ("PATH", std::env::join_paths(entries).ok()?),
-        ("GIT_EXEC_PATH", exec_path.into()),
-        (
-            "GIT_TEMPLATE_DIR",
-            usr.join("share/git-core/templates").into(),
-        ),
-    ])
+    std::env::join_paths(entries).ok()
 }
 
 pub fn require_serve_build(request: &ServeRequest) -> Result<()> {
@@ -529,6 +502,8 @@ pub(crate) struct AppState {
     reference_projection_next_reconcile: Arc<tokio::sync::Mutex<Instant>>,
     session_reconcile_fingerprint: Arc<tokio::sync::Mutex<Option<u64>>>,
     local_record_identity_cache: Arc<StdMutex<HashMap<String, CachedLocalRecordIdentity>>>,
+    /// this machine's project ids when the identity cache was last checked against them.
+    local_project_ids: Arc<StdMutex<Vec<String>>>,
     live_sessions_seeded: Arc<std::sync::atomic::AtomicBool>,
     /// sessions can finish while serve is down, so this also catches up inbox delivery on machines without a cloud outbox.
     exited_history_reconciled: Arc<std::sync::atomic::AtomicBool>,
@@ -1721,6 +1696,7 @@ async fn run_async(
         reference_projection_next_reconcile: Arc::new(tokio::sync::Mutex::new(Instant::now())),
         session_reconcile_fingerprint: Arc::new(tokio::sync::Mutex::new(None)),
         local_record_identity_cache: Arc::new(StdMutex::new(HashMap::new())),
+        local_project_ids: Arc::new(StdMutex::new(Vec::new())),
         live_sessions_seeded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         exited_history_reconciled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         peer_inventories: Arc::new(RwLock::new(HashMap::new())),
@@ -2049,12 +2025,17 @@ async fn run_async(
     if exec.is_some() {
         http_phase.send_replace(http::Phase::Draining);
     }
+    let drain_started = Instant::now();
+    let mut phases: Vec<(&str, u128)> = Vec::new();
+    let mark = |phases: &mut Vec<(&str, u128)>, name: &'static str| {
+        phases.push((name, drain_started.elapsed().as_millis()));
+    };
     // the OS may have TERMed every wrapper already; stop the repair passes rewriting the ledger before the drain runs.
     {
         let ledger = state.live_ledger.clone();
         let _ = tokio::task::spawn_blocking(move || ledger.freeze()).await;
     }
-    let drain_started = Instant::now();
+    mark(&mut phases, "ledger");
     let mut launch_drained = false;
     loop {
         match state.launch_gate.try_drain() {
@@ -2073,6 +2054,7 @@ async fn run_async(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    mark(&mut phases, "launches");
     session_manager.abort();
     let _ = session_manager.await;
     // leave the ids still listed live so the next boot can tell a session that died while the daemon was down; liveness is probed in parallel so an unrepaired dead record stays out of this snapshot.
@@ -2083,14 +2065,17 @@ async fn run_async(
             .unwrap_or_default();
         crate::session::write_shutdown_snapshot_with_ledger(state.boot_started_at_ms, live);
     }
+    mark(&mut phases, "sessions");
     http_phase.send_replace(http::Phase::Stopping {
         carry: exec.is_some(),
     });
     if !exec.as_ref().is_some_and(ExecRequest::carries_accepted) {
         acceptors.shutdown().await;
     }
+    mark(&mut phases, "acceptors");
     let _ = shutdown_tx.send(true);
     let _ = governor_loop.await;
+    mark(&mut phases, "governor");
     if let Some(shutdown) = messenger_shutdown.take() {
         let _ = shutdown.send(());
     }
@@ -2104,6 +2089,7 @@ async fn run_async(
             let _ = serve_task.await;
         }
     }
+    mark(&mut phases, "http");
     parked_rx.close();
     while let Ok(stream) = parked_rx.try_recv() {
         accepted.push(stream);
@@ -2126,7 +2112,12 @@ async fn run_async(
             }
         }
     }
-    eprintln!("[tm serve] shutdown complete");
+    mark(&mut phases, "messenger");
+    let phases: Vec<_> = phases
+        .iter()
+        .map(|(name, ms)| format!("{name}@{ms}ms"))
+        .collect();
+    eprintln!("[tm serve] shutdown complete: {}", phases.join(" "));
 
     Ok(match exec {
         Some(exec) if launch_drained => ServeExit::Exec(exec),

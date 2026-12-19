@@ -22,14 +22,6 @@ import {
   type VoiceCaptureSession,
 } from './voiceDraftModel'
 
-async function whileVoiceStarting(starting: { current: boolean }, start: () => Promise<void>) {
-  try {
-    await start()
-  } finally {
-    starting.current = false
-  }
-}
-
 export type { VoicePhase }
 
 // ios's own long-press duration. a press is a hold when the native gesture's
@@ -104,7 +96,6 @@ export function useComposerVoice({
   const voiceRequestHandledTokensRef = useRef(new Set<number>())
   const pendingVoiceSubmitRef = useRef<MobileVoiceRequest | null>(null)
   const pendingLocalVoiceStopRef = useRef<{ sessionId: string; submit: boolean } | null>(null)
-  const voiceStartingRef = useRef(false)
   const voicePressStartedRef = useRef(false)
   const voicePressStartedWhileRecordingRef = useRef(false)
   const voiceTouchHandledRef = useRef(false)
@@ -181,7 +172,7 @@ export function useComposerVoice({
 
   const onAgentTap = useStableCallback((referencedSessionId: string): boolean => {
     const capture = voiceCaptureRef.current
-    if (!capture || (!voiceIsRecordingNow() && !voiceIsBusyNow() && !voiceStartingRef.current)) {
+    if (!capture || (!voiceIsRecordingNow() && !voiceIsBusyNow())) {
       return false
     }
     const currentDraft =
@@ -203,7 +194,7 @@ export function useComposerVoice({
 
   const onAgentDoubleTapRevert = useStableCallback((): boolean => {
     const capture = voiceCaptureRef.current
-    if (!capture || (!voiceIsRecordingNow() && !voiceIsBusyNow() && !voiceStartingRef.current)) {
+    if (!capture || (!voiceIsRecordingNow() && !voiceIsBusyNow())) {
       return false
     }
     const revertedDraft = revertVoiceCaptureDoubleTap(capture)
@@ -233,12 +224,11 @@ export function useComposerVoice({
   const notifyVoiceManualEdit = useStableCallback((text: string) => {
     const capture = voiceCaptureRef.current
     if (!capture || capture.sessionId !== sessionIdRef.current) return
-    if (!voiceIsRecordingNow() && !voiceIsBusyNow() && !voiceStartingRef.current) return
+    if (!voiceIsRecordingNow() && !voiceIsBusyNow()) return
     applyVoiceCaptureManualEdit(capture, text)
   })
 
   const cancelVoice = useCallback(async () => {
-    voiceStartingRef.current = false
     pendingVoiceSubmitRef.current = null
     pendingLocalVoiceStopRef.current = null
     voiceRunRef.current += 1
@@ -260,7 +250,6 @@ export function useComposerVoice({
   async function recoverVoiceError(error: unknown, voiceSessionId: string) {
     if (sessionIdRef.current !== voiceSessionId) return
     const pendingSubmit = pendingVoiceSubmitRef.current
-    voiceStartingRef.current = false
     pendingVoiceSubmitRef.current = null
     pendingLocalVoiceStopRef.current = null
     voiceRunRef.current += 1
@@ -295,17 +284,16 @@ export function useComposerVoice({
         (voiceOwnerSessionIdRef.current !== sessionIdRef.current || voiceOwnerSurfaceKeyRef.current !== voiceOwnerKey)) {
       await voice.finish()
       voiceOwnerSessionIdRef.current = ''
-    } else if (!canOpenVoice || voiceRecording || voiceStartingRef.current) return
+    } else if (!canOpenVoice || voiceRecording) return
     voiceOwnerSessionIdRef.current = sessionIdRef.current
     voiceOwnerSurfaceKeyRef.current = voiceOwnerKey
     voiceRunRef.current += 1
-    voiceStartingRef.current = true
     // snapshot the typed-so-far draft; live interim results stream onto this.
     voiceBaseDraftRef.current = draftRef.current
     voiceCaptureRef.current = createVoiceCaptureSession(sessionIdRef.current, draftRef.current)
     voiceBaseDictatedViaVoiceRef.current = draftDictatedViaVoiceRef.current
     setControlError('')
-    await whileVoiceStarting(voiceStartingRef, () => voice.start())
+    await voice.start()
   }
 
   async function stopVoice({
@@ -345,7 +333,7 @@ export function useComposerVoice({
   async function stopVoiceAndSubmit(request: MobileVoiceRequest) {
     if (request.sessionId !== sessionIdRef.current) return
     if (!voiceIsRecordingNow()) {
-      if (voiceIsBusyNow() || voiceStartingRef.current) {
+      if (voiceIsBusyNow()) {
         pendingVoiceSubmitRef.current = request
         return
       }
@@ -363,7 +351,7 @@ export function useComposerVoice({
   async function stopVoiceAndCancel(request: MobileVoiceRequest) {
     if (request.sessionId !== sessionIdRef.current) return
     if (!voiceIsRecordingNow()) {
-      if (voiceIsBusyNow() || voiceStartingRef.current) {
+      if (voiceIsBusyNow()) {
         pendingVoiceSubmitRef.current = request
         return
       }
@@ -377,7 +365,7 @@ export function useComposerVoice({
   async function stopVoiceAndKeep(request: MobileVoiceRequest) {
     if (request.sessionId !== sessionIdRef.current) return
     if (!voiceIsRecordingNow()) {
-      if (voiceIsBusyNow() || voiceStartingRef.current) {
+      if (voiceIsBusyNow()) {
         pendingVoiceSubmitRef.current = request
         return
       }
@@ -428,7 +416,7 @@ export function useComposerVoice({
       voicePressStartedWhileRecordingRef.current = true
       return
     }
-    if (voiceIsBusyNow() || voiceStartingRef.current) return
+    if (voiceIsBusyNow()) return
     if (!canOpenVoice) return
 
     void One.Haptics.selection()
@@ -470,7 +458,7 @@ export function useComposerVoice({
     const activeSessionId = sessionIdRef.current
     if (!activeSessionId) return
     if (!voiceIsRecordingNow()) {
-      if (voiceIsBusyNow() || voiceStartingRef.current) {
+      if (voiceIsBusyNow()) {
         pendingLocalVoiceStopRef.current = { sessionId: activeSessionId, submit: submitAfter }
       }
       return

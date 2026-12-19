@@ -25,8 +25,7 @@ import { HeaderKey } from '../../HeaderKey.native'
 import { Skinned } from 'one/skin'
 import { useAppSkinId } from '~/interface/skins/skinPref'
 import { workspaceSections, workspaceTabRoutes } from '~/interface/tm/workspace/sections'
-import { useTabBarInset } from '~/interface/tm/useRetroUIKit'
-import { type BarSkin, barSkinOf, ShellTabBarFrame, ShellTabButton, shellTabRow, ShellTabWell, TAB_ROW_HEIGHT } from './ShellTabBar'
+import { type BarSkin, barSkinOf, ShellTabBarFrame, ShellTabButton, shellTabRow, ShellTabWell } from './ShellTabBar'
 import {
   createContext,
   memo,
@@ -71,7 +70,7 @@ import { Dashboard, useDashboardMachineSessions } from './Dashboard.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
-import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, settleShellBarReturn, useListOverChat, useShellBarReturning } from './openFocusedChat'
+import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, useListOverChat } from './openFocusedChat'
 import { ChatsTabActive, ShellBottomInset } from './shellListMargin'
 import { usePipBottomAvoidance } from '../../FloatingPip'
 import { BOTTOM_CONTROL_ROW_HEIGHT } from '../bottomControlRow'
@@ -178,12 +177,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const isFocused = useIsFocused()
   // a chat or settings page pushes inside the tab's stack and hides its bar.
   const tabRoot = isFocused && root === '(tabs)'
-  const barReturning = useShellBarReturning()
-  const tabRouteShown = tabRoot || barReturning
-  useEffect(() => {
-    if (tabRoot) settleShellBarReturn()
-  }, [tabRoot])
-  const shellVisible = tabRouteShown && isTabPath(pathname)
+  const shellVisible = tabRoot && isTabPath(pathname)
   const chatsSelected = group === '(chats)'
   const restoringChat = chatsStartup !== 'ready'
   const [warmTabs, setWarmTabs] = useState(0)
@@ -210,8 +204,6 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const barSkin = wide ? undefined : barSkinOf(skinId)
   const barShown = !!barSkin && !hideTabBar && !restoringChat
   const barAccessory = barShown && chatsSelected && accessoryShown
-  const customBar = isChrome || !!barSkin
-  const tabsHandle = useTabBarInset(barSkin ? (barShown ? TAB_ROW_HEIGHT[barSkin] : 0) + (barAccessory ? ACCESSORY_HEIGHT : 0) : undefined)
   const hasBottomAccessory = (
     accessoryShown || (isChrome && hasAccessoryRoom) || (quickDictationActive && !onboardingVisible)
   )
@@ -268,44 +260,55 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
     <FocusedShellContext.Provider value={shared}>
       {renderTabs({
         screenOptions: {
-          ...((restoringChat || customBar) && { tabBarHidden: true }),
+          ...(restoringChat && { tabBarHidden: true }),
+          // a pushed page's bar returns under it, with the tab, as the page closes
+          tabBarHiddenTransition: 'attached',
           tabBarMinimizeBehavior: 'none',
           tabBarBadgeStyle: SUBTLE_BADGE_STYLE,
         },
-        onNativeHandle: tabsHandle,
+        tabBar: barSkin
+          ? ({ selectedTab }) => (
+            <ShellTabBar
+              skin={barSkin}
+              activeGroup={selectedTab}
+              atRoot={isTabPath(pathname)}
+              tabBadges={tabBadges}
+              agents={agents}
+              accessory={barAccessory ? renderAccessory() : null}
+            />
+          )
+          : isChrome
+            ? ({ selectedTab }) => <ChromeShellTabDock activeGroup={selectedTab} tabBadges={tabBadges} onNewChat={openNewChat} />
+            : undefined,
         options: {
           chats: {
             ...OVERVIEW_HEADER_OPTIONS,
             ...tabLabel('Chats'),
             headerShown: !detailShown && !isChrome && !onboardingVisible,
             tabBarBadge: tabBadges.chats,
-            tabBarHidden: customBar || hideTabBar || restoringChat ? true : undefined,
+            tabBarHidden: hideTabBar || restoringChat ? true : undefined,
             tabBarBottomAccessory: accessoryShown && !barSkin ? renderAccessory : undefined,
           },
           feed: {
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Feed'),
             tabBarBadge: tabBadges.feed,
-            tabBarHidden: customBar ? true : undefined,
             lazy: warmTabs < 1,
           },
           dashboard: {
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Dashboard'),
-            tabBarHidden: customBar ? true : undefined,
             lazy: warmTabs < 2,
           },
           tasks: {
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Tasks'),
             tabBarBadge: tabBadges.tasks,
-            tabBarHidden: customBar ? true : undefined,
             lazy: warmTabs < 3,
           },
           code: {
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Code'),
-            tabBarHidden: customBar ? true : undefined,
             lazy: warmTabs < 4,
           },
         },
@@ -330,23 +333,6 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
           />
         )),
       })}
-      {isChrome && shellVisible && !hideTabBar && !restoringChat ? (
-        <ChromeShellTabDock
-          activeGroup={group}
-          tabBadges={tabBadges}
-          onNewChat={openNewChat}
-        />
-      ) : null}
-      {barSkin && barShown && tabRouteShown ? (
-        <ShellTabBar
-          skin={barSkin}
-          activeGroup={group}
-          atRoot={isTabPath(pathname)}
-          tabBadges={tabBadges}
-          agents={agents}
-          accessory={barAccessory ? renderAccessory() : null}
-        />
-      ) : null}
       {isChrome ? <ChromeDisplayBezel /> : null}
     </FocusedShellContext.Provider>
   )
@@ -375,11 +361,6 @@ const ChromeShellTabDock = memo(function ChromeShellTabDock({
   return (
     <div
       style={{
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        zIndex: 25,
         paddingLeft: 14,
         paddingRight: 14,
         paddingTop: 10,
@@ -526,7 +507,7 @@ const ShellTabBar = memo(function ShellTabBar({
   const router = useRouter()
   const insets = useSafeAreaInsets()
   return (
-    <ShellTabBarFrame skin={skin} bottom={insets.bottom} zIndex={25}>
+    <ShellTabBarFrame skin={skin} bottom={insets.bottom}>
       {accessory ? <div {...barAccessoryRow}>{accessory}</div> : null}
       <div {...shellTabRow[skin]} role="tablist">
         <ShellTabWell skin={skin} />

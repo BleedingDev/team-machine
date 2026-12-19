@@ -3394,6 +3394,19 @@ impl SyncWriter {
                             ),
                         ),
                         (
+                            "external_disk_total_bytes",
+                            opt_int(
+                                machine
+                                    .load
+                                    .as_ref()
+                                    .and_then(|load| load.external_disk_total_bytes)
+                                    .map(|bytes| {
+                                        ((bytes / (1024 * 1024 * 1024)) * (1024 * 1024 * 1024))
+                                            as i64
+                                    }),
+                            ),
+                        ),
+                        (
                             "home_disk_free_bytes",
                             opt_int(
                                 machine

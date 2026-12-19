@@ -2556,12 +2556,6 @@ export interface components {
             bypass_attached_human?: boolean;
             /** @description Mail delivery priority. Ignored for command and answer. */
             priority?: components["schemas"]["SendPriority"];
-            /**
-             * @description Deliver an agent's send to a session idle past the prompt-cache
-             *     window (`tm send --wake-cold`). Without it such a send is refused as
-             *     `cold_target`. Ignored for command/answer.
-             */
-            wake_cold?: boolean;
             hold?: null | components["schemas"]["SendHold"];
             cloud_service_sender?: null | components["schemas"]["CloudServiceSender"];
         };
@@ -4190,11 +4184,6 @@ export interface components {
             reason: string;
             /** @enum {string} */
             status: "offline";
-        } | {
-            /** Format: int64 */
-            idle_ms: number;
-            /** @enum {string} */
-            status: "cold_target";
         } | {
             /** @enum {string} */
             status: "ack_refused";

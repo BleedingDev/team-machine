@@ -1,5 +1,5 @@
 import type { ShareAnswerData } from '~/interface/tm/interactiveMarkdown/types'
-import { observeMutation, waitForZeroReady, zero } from '../zeroClient'
+import { observeMutation, zero } from '../zeroClient'
 import { zeroClientAvailable } from '../zeroClientGate'
 
 // The three things the user does TO an inbox item. Plain functions rather than
@@ -20,11 +20,7 @@ export async function answerInboxItem(input: {
   optionIndex?: number
   answerData?: ShareAnswerData
 }) {
-  try {
-    await waitForZeroReady()
-  } catch {
-    return false
-  }
+  if (!zeroClientAvailable()) return false
   const result = zero.mutate.inbox_item.answer(input)
   void observeMutation(result)
   try {

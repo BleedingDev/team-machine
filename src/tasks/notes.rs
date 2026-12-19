@@ -369,16 +369,17 @@ pub(super) fn copy_archive(
     record: &TaskRecord,
 ) -> Result<()> {
     let _deadline = TaskWriteDeadline::fresh(TASK_GIT_NETWORK_TIMEOUT);
-    let mut log = git_log(source, &record.id)?;
-    if archived_ids(record).any(|id| !log.contains_key(id))
-        && let Some(remote) = source.remote.as_deref()
-    {
-        fetch_notes_oneshot(source, remote)?;
-        let (tip, _) = reconcile_notes(source, remote, &notes_shard(remote)?.1)?;
-        if let Some(tip) = tip {
-            log = snapshot_log(source, &tip, &record.id)?;
+    // the source remote's log is the archive's manifest: the row names only its newest flushed notes.
+    let log = match source.remote.as_deref() {
+        Some(remote) => {
+            fetch_notes_oneshot(source, remote)?;
+            match reconcile_notes(source, remote, &notes_shard(remote)?.1)?.0 {
+                Some(tip) => snapshot_log(source, &tip, &record.id)?,
+                None => BTreeMap::new(),
+            }
         }
-    }
+        None => git_log(source, &record.id)?,
+    };
     let remote = destination
         .remote
         .as_deref()
@@ -389,29 +390,27 @@ pub(super) fn copy_archive(
 pub(super) fn complete_archive(
     destination: &GitTaskLane,
     record: &TaskRecord,
-    mut source: BTreeMap<String, String>,
+    mut entries: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
+    let missing: Vec<_> = archived_ids(record)
+        .filter(|id| !entries.contains_key(*id))
+        .collect();
+    if missing.is_empty() {
+        return Ok(entries);
+    }
     // a task moved before archive copying was introduced can already have
     // part of its archive in the destination it is returning to.
-    let mut existing = if archived_ids(record).any(|id| !source.contains_key(id)) {
-        git_log(destination, &record.id)?
-    } else {
-        BTreeMap::new()
-    };
-    archived_ids(record)
-        .map(|id| {
-            let text = source
-                .remove(id)
-                .or_else(|| existing.remove(id))
-                .with_context(|| {
-                    format!(
-                        "archive for task {} is missing note {id} in both lanes",
-                        record.id
-                    )
-                })?;
-            Ok((id.to_owned(), text))
-        })
-        .collect()
+    let mut existing = git_log(destination, &record.id)?;
+    for id in missing {
+        let text = existing.remove(id).with_context(|| {
+            format!(
+                "archive for task {} is missing note {id} in both lanes",
+                record.id
+            )
+        })?;
+        entries.insert(id.to_owned(), text);
+    }
+    Ok(entries)
 }
 
 pub(super) fn verify_archive(
@@ -535,7 +534,35 @@ fn mark_flushed(current: &mut TaskRecord, entries: &BTreeMap<String, String>) ->
             changed = true;
         }
     }
+    bound_flushed_marks(&mut current.field_marks);
     changed
+}
+
+/// how many flushed-note tombstones a row keeps, newest flush first, so a row stays far
+/// under the cloud record limit however many notes its task gets.
+const FLUSHED_MARKS_KEPT: usize = 256;
+
+/// the notes log is the archive's manifest; a row keeps tombstones only for its newest
+/// flushed notes. a stale copy that re-pends an older note re-flushes it under the same id
+/// and text, which the log already holds.
+pub(super) fn bound_flushed_marks(marks: &mut BTreeMap<String, u64>) {
+    let flushed = || {
+        marks
+            .iter()
+            .filter(|(key, _)| key.starts_with(TASK_NOTE_FLUSHED_PREFIX))
+    };
+    let Some(excess) = flushed()
+        .count()
+        .checked_sub(FLUSHED_MARKS_KEPT)
+        .filter(|excess| *excess > 0)
+    else {
+        return;
+    };
+    let mut flushed: Vec<_> = flushed().map(|(key, mark)| (*mark, key.clone())).collect();
+    flushed.select_nth_unstable(excess);
+    for (_, key) in &flushed[..excess] {
+        marks.remove(key);
+    }
 }
 
 fn finish(dir: &Path, record: &TaskRecord, entries: &BTreeMap<String, String>) -> Result<()> {

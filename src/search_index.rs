@@ -17,9 +17,26 @@ pub(super) const MAX_INDEXED_TEXT_BYTES: usize = 8 * 1024;
 const EXTERNAL_INVENTORY_REFRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const RETENTION_PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-// each delete batch also removes its FTS postings, so keep the write lock short.
-const RETENTION_PRUNE_BATCH: usize = 2000;
-const RETENTION_VACUUM_PAGES: u32 = 4096;
+// each delete batch also removes its FTS postings, so keep the write lock short:
+// on a cold 21 GB index 200 sessions took 120 ms at p50 and seconds at the tail.
+const RETENTION_PRUNE_BATCH: usize = 500;
+const RETENTION_PRUNE_SESSIONS: usize = 50;
+// a 4096-page step took 900 ms on a cold 21 GB index.
+const RETENTION_VACUUM_PAGES: u32 = 256;
+// fts5 deletes leave tombstones until a merge rewrites their segments: on pro-128 a full merge after the first prune took used space from 17.65 GB to 7.45 GB. compact once pruned rows reach a quarter of the live ones.
+const FTS_COMPACT_MIN_PRUNED: u64 = 10_000;
+const FTS_COMPACT_STEP_PAGES: u32 = 200;
+const FTS_PRUNED_META: &str = "fts_pruned_rows";
+const FTS_COMPACTING_META: &str = "fts_compacting";
+/// harnesses that run commands rather than agents: their sessions keep the shorter job window.
+const JOB_HARNESSES: [&str; 2] = ["shell", "other"];
+
+/// how long a session stays indexed after its last activity, by kind. the agent window also ages conversation events out of agent sessions it keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SearchRetention {
+    pub agent_ms: u64,
+    pub job_ms: u64,
+}
 
 #[derive(Clone)]
 pub(crate) struct SearchIndex {
@@ -31,9 +48,9 @@ pub(crate) struct SearchIndex {
     /// Whether `team_machine_quarantine` in `search_meta` is non-empty. Lets
     /// the hot writer path skip the heal check with one relaxed load.
     quarantine_nonempty: Arc<std::sync::atomic::AtomicBool>,
-    /// Conversation events older than this are neither indexed nor kept.
-    /// Headers, titles and summaries are not aged. None keeps everything.
-    retention_ms: Option<u64>,
+    /// Sessions past their window and conversation events older than the
+    /// agent window are neither indexed nor kept. None keeps everything.
+    retention: Option<SearchRetention>,
 }
 
 #[derive(Default)]
@@ -195,11 +212,15 @@ struct Document {
 
 impl SearchIndex {
     pub(crate) fn open_default() -> Result<Self> {
-        let retention_days = crate::config_engine::runtime_global_engine()?
-            .search
-            .retention_days();
+        let search = &crate::config_engine::runtime_global_engine()?.search;
         let path = crate::home_layout::SEARCH_INDEX.prepare()?;
-        Self::open_with_retention(&path, Some(retention_days.saturating_mul(DAY_MS)))
+        Self::open_with_retention(
+            &path,
+            Some(SearchRetention {
+                agent_ms: search.retention_days().saturating_mul(DAY_MS),
+                job_ms: search.job_retention_days().saturating_mul(DAY_MS),
+            }),
+        )
     }
 
     #[cfg(test)]
@@ -207,7 +228,10 @@ impl SearchIndex {
         Self::open_with_retention(path, None)
     }
 
-    pub(crate) fn open_with_retention(path: &Path, retention_ms: Option<u64>) -> Result<Self> {
+    pub(crate) fn open_with_retention(
+        path: &Path,
+        retention: Option<SearchRetention>,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create search index directory {}", parent.display()))?;
@@ -432,73 +456,184 @@ impl SearchIndex {
             external_cursor: Arc::new(Mutex::new(None)),
             external_inventory: Arc::new(Mutex::new(ExternalInventory::default())),
             quarantine_nonempty: Arc::new(std::sync::atomic::AtomicBool::new(quarantine_nonempty)),
-            retention_ms,
+            retention,
         })
     }
 
     fn retention_cutoff_ms(&self) -> Option<u64> {
-        self.retention_ms
-            .map(|retention| crate::session::now_ms().saturating_sub(retention))
+        self.retention
+            .map(|retention| crate::session::now_ms().saturating_sub(retention.agent_ms))
     }
 
-    /// deletes conversation events past the retention window, at most once an hour, in short batches until `deadline`, then returns freed pages to the filesystem. ended sessions are never refolded, so their expired events would otherwise stay indexed.
-    fn prune_expired(&self, deadline: Instant) -> Result<()> {
-        let Some(retention) = self.retention_ms else {
+    /// whether a session last active at `last_active_ms` is past its window. the indexers skip such a session and the prune removes it, so a pruned session is never written back.
+    fn session_expired(&self, harness: &str, last_active_ms: u64) -> bool {
+        self.retention.is_some_and(|retention| {
+            let window = if JOB_HARNESSES.contains(&harness) {
+                retention.job_ms
+            } else {
+                retention.agent_ms
+            };
+            last_active_ms < crate::session::now_ms().saturating_sub(window)
+        })
+    }
+
+    fn record_expired(&self, session: &SessionRecord, latest_ms: u64) -> bool {
+        self.session_expired(
+            session.harness.as_str(),
+            session
+                .last_state_change_ms
+                .max(session.started_at_ms)
+                .max(latest_ms),
+        )
+    }
+
+    /// removes what retention no longer keeps, in short batches within `budget`: sessions past their window leave entirely (documents in every corpus, sources, session row, and with them their fts postings), and kept sessions lose conversation events older than the agent window. a deletion pass cut short resumes on the next call; a finished one waits an hour. every call then advances any fts compaction and returns freed pages to the filesystem.
+    pub(crate) fn prune_expired(&self, budget: std::time::Duration) -> Result<()> {
+        let started = Instant::now();
+        // deletion and merging take at most half; freeing pages keeps the rest, since on studio-64 a merge freed 11k pages a minute while one trailing vacuum step returned 256.
+        let deadline = started + budget / 2;
+        let Some(retention) = self.retention else {
             return Ok(());
         };
         const LAST_PRUNE: &str = "last_retention_prune";
         let now = crate::session::now_ms();
-        let cutoff = now.saturating_sub(retention);
-        {
+        let policy = format!("{}/{}", retention.agent_ms, retention.job_ms);
+        let due = {
             let connection = self.connection.lock().expect("search index lock poisoned");
-            let last = meta_value_in(&connection, LAST_PRUNE);
-            if last
+            !meta_value_in(&connection, LAST_PRUNE)
                 .as_deref()
-                .and_then(|last| last.split_once(':'))
-                .is_some_and(|(policy, at)| {
-                    policy.parse() == Ok(retention)
+                .and_then(|last| last.rsplit_once(':'))
+                .is_some_and(|(last_policy, at)| {
+                    last_policy == policy
                         && at.parse::<u64>().is_ok_and(|at| {
                             now >= at && now - at < RETENTION_PRUNE_INTERVAL.as_millis() as u64
                         })
                 })
-            {
-                return Ok(());
+        };
+        let mut start_compaction = false;
+        if due {
+            let (deleted, finished) = self.delete_expired(retention, now, deadline)?;
+            let connection = self.connection.lock().expect("search index lock poisoned");
+            let pruned = meta_value_in(&connection, FTS_PRUNED_META)
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0)
+                + deleted as u64;
+            set_meta_in(&connection, FTS_PRUNED_META, &pruned.to_string())?;
+            if finished {
+                set_meta_in(&connection, LAST_PRUNE, &format!("{policy}:{now}"))?;
+                if pruned >= FTS_COMPACT_MIN_PRUNED
+                    && !meta_is_true(&connection, FTS_COMPACTING_META)?
+                {
+                    let live: i64 = connection.query_row(
+                        "SELECT count(*) FROM search_document",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    start_compaction = pruned.saturating_mul(4) >= live as u64;
+                }
             }
         }
-        while Instant::now() < deadline {
-            let deleted = {
-                let connection = self.connection.lock().expect("search index lock poisoned");
-                connection.execute(
-                    "DELETE FROM search_document WHERE id IN (
-                         SELECT id FROM search_document
-                         WHERE corpus = 'event' AND ts_ms < ?1 LIMIT ?2)",
-                    params![cutoff as i64, RETENTION_PRUNE_BATCH as i64],
-                )? + connection.execute(
-                    // terminal output indexed before event_documents skipped it
-                    "DELETE FROM search_document WHERE id IN (
-                         SELECT document.id FROM search_session session
-                         JOIN search_document document
-                           ON document.session_id = session.session_id
-                          AND document.corpus = 'event'
-                         WHERE session.harness IN ('shell', 'other')
-                           AND document.kind = 'assistant_message'
-                         LIMIT ?1)",
-                    params![RETENTION_PRUNE_BATCH as i64],
-                )?
-            };
-            if deleted < RETENTION_PRUNE_BATCH {
+        let compacting = start_compaction || {
+            let connection = self.connection.lock().expect("search index lock poisoned");
+            meta_is_true(&connection, FTS_COMPACTING_META)?
+        };
+        if compacting {
+            // one merge step can take seconds on a giant prefix doclist; its own connection keeps the shared lock free, so live writes wait out their busy timeout and retry instead of blocking.
+            let compactor = Connection::open(&self.path)?;
+            compactor.busy_timeout(std::time::Duration::from_secs(2))?;
+            if start_compaction {
+                // a negative merge schedules every current segment into one merge; positive steps then finish it and otherwise only automerge, so compaction ends even while documents keep arriving.
+                fts_merge_step(&compactor, -(FTS_COMPACT_STEP_PAGES as i64))?;
+                set_meta_in(&compactor, FTS_COMPACTING_META, "1")?;
+                set_meta_in(&compactor, FTS_PRUNED_META, "0")?;
+            }
+            while Instant::now() < deadline {
+                if fts_merge_step(&compactor, FTS_COMPACT_STEP_PAGES as i64)? < 2 {
+                    set_meta_in(&compactor, FTS_COMPACTING_META, "0")?;
+                    break;
+                }
+            }
+        }
+        let vacuum_deadline = (started + budget).max(Instant::now() + budget / 2);
+        // one short write per step, releasing the shared connection between steps so live writes interleave.
+        while Instant::now() < vacuum_deadline {
+            let connection = self.connection.lock().expect("search index lock poisoned");
+            let free: i64 =
+                connection.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+            if free == 0 {
                 break;
             }
+            // each step frees one page, so the statement must be driven to the end.
+            let mut vacuum = connection.prepare_cached(&format!(
+                "PRAGMA incremental_vacuum({RETENTION_VACUUM_PAGES})"
+            ))?;
+            let mut freed = vacuum.query([])?;
+            while freed.next()?.is_some() {}
         }
-        let connection = self.connection.lock().expect("search index lock poisoned");
-        // each step frees one page, so the statement must be driven to the end.
-        let mut vacuum = connection.prepare(&format!(
-            "PRAGMA incremental_vacuum({RETENTION_VACUUM_PAGES})"
-        ))?;
-        let mut freed = vacuum.query([])?;
-        while freed.next()?.is_some() {}
-        set_meta_in(&connection, LAST_PRUNE, &format!("{retention}:{now}"))?;
         Ok(())
+    }
+
+    /// deletes expired sessions and aged events in short transactions until `deadline`; returns the documents deleted and whether nothing expired is left.
+    fn delete_expired(
+        &self,
+        retention: SearchRetention,
+        now: u64,
+        deadline: Instant,
+    ) -> Result<(usize, bool)> {
+        let agent_cutoff = now.saturating_sub(retention.agent_ms) as i64;
+        let job_cutoff = now.saturating_sub(retention.job_ms) as i64;
+        let jobs = JOB_HARNESSES
+            .map(|harness| format!("'{harness}'"))
+            .join(", ");
+        // rowid order is roughly oldest first, so a backlog scan stops early without an index on updated_at_ms.
+        let expired_sessions = format!(
+            "SELECT session_id FROM search_session
+             WHERE updated_at_ms < ?1 OR (updated_at_ms < ?2 AND harness IN ({jobs}))
+             LIMIT ?3"
+        );
+        let mut total = 0;
+        while Instant::now() < deadline {
+            let mut connection = self.connection.lock().expect("search index lock poisoned");
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut deleted = transaction.execute(
+                "DELETE FROM search_document WHERE id IN (
+                     SELECT id FROM search_document
+                     WHERE corpus = 'event' AND ts_ms < ?1 LIMIT ?2)",
+                params![agent_cutoff, RETENTION_PRUNE_BATCH as i64],
+            )?;
+            let expired = transaction
+                .prepare(&expired_sessions)?
+                .query_map(
+                    params![agent_cutoff, job_cutoff, RETENTION_PRUNE_SESSIONS as i64],
+                    |row| row.get::<_, String>(0),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            {
+                // a session's sources are its three team-machine ids plus any source its documents name (a native codex file).
+                let mut sources = transaction.prepare(
+                    "DELETE FROM search_source
+                     WHERE source_id IN (SELECT source_id FROM search_document WHERE session_id = ?1)
+                        OR source_id IN ('team-machine:header:' || ?1, 'team-machine:event:' || ?1,
+                                         'team-machine:summary:' || ?1)",
+                )?;
+                let mut documents =
+                    transaction.prepare("DELETE FROM search_document WHERE session_id = ?1")?;
+                let mut sessions =
+                    transaction.prepare("DELETE FROM search_session WHERE session_id = ?1")?;
+                for session_id in &expired {
+                    sources.execute([session_id])?;
+                    deleted += documents.execute([session_id])?;
+                    sessions.execute([session_id])?;
+                }
+            }
+            transaction.commit()?;
+            total += deleted;
+            if deleted + expired.len() == 0 {
+                return Ok((total, true));
+            }
+        }
+        Ok((total, false))
     }
 
     fn open_reader(&self) -> Result<Connection> {
@@ -511,6 +646,9 @@ impl SearchIndex {
     }
 
     pub(crate) fn index_session_header(&self, session: &SessionRecord) -> Result<()> {
+        if self.record_expired(session, 0) {
+            return Ok(());
+        }
         let tags = serde_json::to_string(
             &session
                 .latest_summary
@@ -624,6 +762,10 @@ impl SearchIndex {
         complete_fold: bool,
         fingerprint: &str,
     ) -> Result<()> {
+        let latest_ms = events.iter().map(|(_, event)| event.ts_ms()).max();
+        if self.record_expired(session, latest_ms.unwrap_or(0)) {
+            return Ok(());
+        }
         let source_id = format!("team-machine:event:{}", session.id);
         let mut connection = self.connection.lock().expect("search index lock poisoned");
         if fingerprint == "missing" {
@@ -738,6 +880,14 @@ impl SearchIndex {
         } else {
             insert_documents(&transaction, &session.id, "event", &source_id, &documents)?;
         }
+        // activity keeps a session inside its window even when its header never changes (a long-running job).
+        if let Some(latest_ms) = latest_ms {
+            transaction.execute(
+                "UPDATE search_session SET updated_at_ms = ?2
+                 WHERE session_id = ?1 AND updated_at_ms < ?2",
+                params![session.id, latest_ms as i64],
+            )?;
+        }
         // an incremental fold only appends new rows, so it must not retire a
         // pending re-attribution: carry the marker onto the new fingerprint
         // and let the repair walk clear it with a full refold.
@@ -773,6 +923,10 @@ impl SearchIndex {
         chunks: &[crate::chunks::SummaryChunk],
         fingerprint: &str,
     ) -> Result<()> {
+        let latest_ms = chunks.iter().map(|chunk| chunk.ts_ms).max().unwrap_or(0);
+        if self.record_expired(session, latest_ms) {
+            return Ok(());
+        }
         let source_id = format!("team-machine:summary:{}", session.id);
         let mut connection = self.connection.lock().expect("search index lock poisoned");
         if source_is_current(&connection, &source_id, fingerprint)? {
@@ -880,6 +1034,13 @@ impl SearchIndex {
             {
                 out_of_time = true;
                 break;
+            }
+            // a session past its window stays out without reading its files.
+            if self.record_expired(record, 0) {
+                if deferred == 0 {
+                    finished_through = Some(position);
+                }
+                continue;
             }
             crate::session::enrich_latest_summary_read_only(record);
             crate::session::enrich_session_list_from_events_read_only(record);
@@ -1021,9 +1182,6 @@ impl SearchIndex {
     }
 
     pub(crate) fn refresh_external_codex(&self, deadline: Instant) -> Result<bool> {
-        if let Err(error) = self.prune_expired(deadline) {
-            tracing::warn!("search index: retention prune failed: {error:#}");
-        }
         let refresh_inventory = self
             .external_inventory
             .lock()
@@ -1183,6 +1341,19 @@ impl SearchIndex {
         }
         let mut connection = self.connection.lock().expect("search index lock poisoned");
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // past its window the file is recorded as seen with nothing indexed, so it is not reread every pass.
+        if self.session_expired("codex", session.updated_at_ms) {
+            replace_documents(&transaction, &session.id, "external", source_id, &[])?;
+            record_source(
+                &transaction,
+                source_id,
+                &session.id,
+                "external",
+                fingerprint,
+            )?;
+            transaction.commit()?;
+            return Ok(());
+        }
         transaction.execute(
             "INSERT INTO search_session (
                  session_id, machine_id, source, harness, scope, cwd, title, tags_json,
@@ -1484,6 +1655,18 @@ fn meta_is_true(connection: &Connection, key: &str) -> rusqlite::Result<bool> {
         )
         .optional()?
         .is_some_and(|value| value == "1"))
+}
+
+/// one bounded fts5 merge step of about `pages` pages; returns the rows it changed, under 2 when there was nothing to merge.
+fn fts_merge_step(connection: &Connection, pages: i64) -> Result<i64> {
+    let total_changes =
+        || connection.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0));
+    let before = total_changes()?;
+    connection.execute(
+        "INSERT INTO search_fts(search_fts, rank) VALUES ('merge', ?1)",
+        [pages],
+    )?;
+    Ok(total_changes()? - before)
 }
 
 fn set_meta_in(connection: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
@@ -2460,76 +2643,105 @@ mod tests {
     }
 
     #[test]
-    fn retention_prunes_old_events_but_keeps_headers_and_vacuums() {
+    fn retention_removes_expired_sessions_and_old_events_and_vacuums() {
         let dir = tempfile::tempdir().unwrap();
         let day = DAY_MS;
-        let index =
-            SearchIndex::open_with_retention(&dir.path().join("search.sqlite"), Some(10 * day))
-                .unwrap();
+        let index = SearchIndex::open_with_retention(
+            &dir.path().join("search.sqlite"),
+            Some(SearchRetention {
+                agent_ms: 10 * day,
+                job_ms: 2 * day,
+            }),
+        )
+        .unwrap();
         let now = crate::session::now_ms();
-        let document = |n: u64, ts_ms: u64| Document {
-            id: format!("doc-{n}"),
+        let document = |session: &str, n: u64, ts_ms: u64| Document {
+            id: format!("{session}:doc-{n}"),
             ts_ms,
             kind: "user_message".to_string(),
             seq: Some(n),
-            text: format!("retention line {n} about glass {}", "padding ".repeat(200)),
+            text: format!("retention line {n} about glass {}", "padding ".repeat(10)),
             is_human: true,
             origin: None,
         };
+        // (session, harness, last active): a live agent with old and fresh events, a fresh job, and an expired job and agent.
+        let sessions = [
+            ("ab-agent", "claude", now - day),
+            ("ab-job", "shell", now - day),
+            ("ab-old-job", "shell", now - 5 * day),
+            ("ab-old-agent", "codex", now - 30 * day),
+        ];
         {
             let mut connection = index.connection.lock().unwrap();
             let transaction = connection.transaction().unwrap();
-            let old: Vec<Document> = (0..3000).map(|n| document(n, now - 30 * day)).collect();
-            let fresh: Vec<Document> = (3000..3010).map(|n| document(n, now - day)).collect();
-            insert_documents(
-                &transaction,
-                "ab-one",
-                "event",
-                "team-machine:event:ab-one",
-                &old,
-            )
-            .unwrap();
-            insert_documents(
-                &transaction,
-                "ab-one",
-                "event",
-                "team-machine:event:ab-one",
-                &fresh,
-            )
-            .unwrap();
-            let header = [document(9000, now - 30 * day)];
-            insert_documents(
-                &transaction,
-                "ab-one",
-                "header",
-                "team-machine:header:ab-one",
-                &header,
-            )
-            .unwrap();
+            for (session, harness, updated) in sessions {
+                transaction
+                    .execute(
+                        "INSERT INTO search_session (session_id, source, harness, scope, cwd,
+                         updated_at_ms) VALUES (?1, 'team-machine', ?2, 'repo', '/tmp/repo', ?3)",
+                        params![session, harness, updated as i64],
+                    )
+                    .unwrap();
+                // enough aged events to cross the fts compaction threshold.
+                let old_events = if session == "ab-agent" { 12_000 } else { 0 };
+                let events: Vec<Document> = (0..old_events)
+                    .map(|n| document(session, n, now - 30 * day))
+                    .chain((20_000..20_010).map(|n| document(session, n, updated)))
+                    .collect();
+                for (corpus, documents) in [
+                    ("event", events),
+                    ("header", vec![document(session, 9000, 0)]),
+                    ("summary", vec![document(session, 9001, updated)]),
+                ] {
+                    let source = format!("team-machine:{corpus}:{session}");
+                    insert_documents(&transaction, session, corpus, &source, &documents).unwrap();
+                    record_source(&transaction, &source, session, corpus, "fp").unwrap();
+                }
+            }
             transaction.commit().unwrap();
         }
 
         index
-            .prune_expired(Instant::now() + std::time::Duration::from_secs(30))
+            .prune_expired(std::time::Duration::from_secs(30))
             .unwrap();
 
         let connection = index.connection.lock().unwrap();
         let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
         assert_eq!(
-            count("SELECT count(*) FROM search_document WHERE corpus = 'event'"),
-            10
+            count("SELECT count(*) FROM search_session WHERE session_id IN ('ab-agent', 'ab-job')"),
+            2
         );
+        assert_eq!(count("SELECT count(*) FROM search_session"), 2);
         assert_eq!(
-            count("SELECT count(*) FROM search_document WHERE corpus = 'header'"),
-            1
+            count(
+                "SELECT count(*) FROM search_source
+                 WHERE session_id NOT IN ('ab-agent', 'ab-job')"
+            ),
+            0,
+            "expired sessions must leave every source"
         );
+        assert_eq!(count("SELECT count(*) FROM search_source"), 6);
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM search_document
+                 WHERE session_id NOT IN ('ab-agent', 'ab-job')"
+            ),
+            0,
+            "expired sessions must leave every corpus"
+        );
+        // kept sessions keep header, summary and fresh events; the agent loses only its aged events.
+        assert_eq!(count("SELECT count(*) FROM search_document"), 24);
         assert_eq!(
             count("SELECT count(*) FROM search_fts WHERE search_fts MATCH 'glass'"),
-            11,
-            "fts must drop the pruned events"
+            24,
+            "fts compaction must keep every live document and drop the pruned ones"
         );
-        // fts keeps tombstones until its own merge, so the file need not shrink
-        // here; what must hold is that no pruned page is left on the freelist.
+        assert_eq!(
+            meta_value_in(&connection, FTS_PRUNED_META).as_deref(),
+            Some("0"),
+            "the prune must have started a compaction"
+        );
+        assert!(!meta_is_true(&connection, FTS_COMPACTING_META).unwrap());
         assert_eq!(
             count("PRAGMA freelist_count"),
             0,

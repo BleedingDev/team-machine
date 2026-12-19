@@ -839,6 +839,37 @@ fn cap_recent_exited_records(records: &mut Vec<SessionRecord>, recent_exited: us
     *records = live;
 }
 
+/// a history rewrite changes a checkout's root commit and so its project id, while cached
+/// identities never expire for git checkouts; drop them when this machine's project ids change.
+pub(super) fn forget_identities_on_project_change(
+    state: &AppState,
+    projects: &[crate::projects::ProjectRecord],
+) {
+    let mut ids: Vec<String> = projects
+        .iter()
+        .filter(|project| {
+            project
+                .machine_id
+                .as_deref()
+                .is_none_or(|id| id == state.machine_id.as_ref())
+        })
+        .map(|project| project.project_id.clone())
+        .collect();
+    ids.sort();
+    let mut known = state
+        .local_project_ids
+        .lock()
+        .expect("local project ids lock poisoned");
+    if *known != ids {
+        state
+            .local_record_identity_cache
+            .lock()
+            .expect("local record identity cache lock poisoned")
+            .clear();
+        *known = ids;
+    }
+}
+
 /// normalize a LOCAL record's identity fields on read: records are written once, so `machine_id`, `project_id` (root commit + machine; an older key split one repo into duplicate picker folders) and `worktree_id` (embeds the project id) are recomputed against the live machine. remote records are never passed here; they keep the id their owner computed.
 pub(super) fn normalize_local_record_identity(record: &mut SessionRecord, state: &AppState) {
     let machine_id = state.machine_id.to_string();

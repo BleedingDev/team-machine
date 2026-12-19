@@ -235,6 +235,10 @@ pub struct MachineLoad {
     pub agent_screen_recording: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_disk_is_home: Option<bool>,
+    /// total bytes of the job volume when it is a different filesystem from
+    /// HOME; with `disk_free_bytes` it gives that volume's used share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_disk_total_bytes: Option<u64>,
     /// mounted local user storage, independent of job-volume admission policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_volumes: Option<Vec<crate::storage::StorageVolume>>,
@@ -602,6 +606,7 @@ pub fn current_admission_load() -> Option<MachineLoad> {
         console_aqua: console_aqua_session(),
         agent_screen_recording: None,
         work_disk_is_home: Some(true),
+        external_disk_total_bytes: None,
         storage_volumes: crate::storage::current_storage_volumes(),
         stalled_volumes: Vec::new(),
         io_stalled_processes: None,
@@ -2605,16 +2610,5 @@ mod tests {
             );
             assert_eq!(stale, Err("placement cache is stale"));
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn disk_mount_at_names_the_volume_statfs_sampled() {
-        let home = std::env::var_os("HOME").expect("HOME");
-        let home = Path::new(&home);
-        let (bytes, mount) = crate::storage::free_space_at(home).expect("home volume");
-        assert!(bytes > 0, "home has free space");
-        assert_eq!(disk_mount_at(home).as_ref(), Some(&mount));
-        assert!(disk_free_bytes_at(home).is_some_and(|n| n > 0));
     }
 }

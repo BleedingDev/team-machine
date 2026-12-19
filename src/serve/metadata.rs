@@ -380,7 +380,6 @@ pub(super) async fn notify_inbox_profile_of_proposal(
         client_message_id: Some(format!("context-proposal:{}", proposal.id)),
         bypass_attached_human: false,
         priority: SendPriority::Regular,
-        wake_cold: false,
         hold: None,
         actor,
     };
@@ -815,7 +814,6 @@ pub(super) async fn messenger_account_inbound_handler(
             client_message_id: Some(client_message_id),
             bypass_attached_human: false,
             priority: SendPriority::Regular,
-            wake_cold: false,
             hold: None,
             actor,
         },

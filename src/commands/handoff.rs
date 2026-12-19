@@ -73,11 +73,6 @@ pub struct HandoffRequest {
         help = "Stop the source session after the handoff is delivered (cascades to its sub-agents). Skipped when the handoff could not be delivered."
     )]
     pub stop_source: bool,
-    #[arg(
-        long,
-        help = "Deliver even when the recipient has been idle over an hour and its prompt cache is cold"
-    )]
-    pub wake_cold: bool,
 }
 
 /// structured snapshot of a session's recent state for handing to another agent. fields are optional
@@ -98,6 +93,9 @@ pub struct HandoffPayload {
     /// the source session's `refs/recovery/<id>` WIP snapshot ref, when one exists in the source cwd's repo,
     /// so a recipient can restore the code state, not just the narrative.
     pub recovery_ref: Option<String>,
+    /// the source's cwd no longer exists (a removed tree or a detached volume), so its uncommitted
+    /// working files could not be read and a recovery ref is looked up in its project repository.
+    pub workspace_missing: bool,
     /// full mode only: the file holding the source's complete denoised transcript and its row count. the
     /// prompt references the path rather than inlining it, so a long session does not burn the
     /// recipient's context window.
@@ -177,13 +175,32 @@ impl HandoffPayload {
             ));
         }
 
-        if let Some(recovery_ref) = &self.recovery_ref {
-            out.push_str("## uncommitted work\n");
-            out.push_str(&format!(
-                "The source session's uncommitted working-tree changes are snapshotted at git ref `{recovery_ref}` in {cwd}. \
-                 Restore them with `git checkout {recovery_ref} -- .` (run from the repo root) before continuing.\n\n",
-                cwd = self.from_cwd,
-            ));
+        match (&self.recovery_ref, self.workspace_missing) {
+            (Some(recovery_ref), false) => {
+                out.push_str("## uncommitted work\n");
+                out.push_str(&format!(
+                    "The source session's uncommitted working-tree changes are snapshotted at git ref `{recovery_ref}` in {cwd}. \
+                     Restore them with `git checkout {recovery_ref} -- .` (run from the repo root) before continuing.\n\n",
+                    cwd = self.from_cwd,
+                ));
+            }
+            (Some(recovery_ref), true) => {
+                out.push_str("## uncommitted work\n");
+                out.push_str(&format!(
+                    "The source session's tree {cwd} no longer exists. An earlier snapshot of its uncommitted changes is at git ref \
+                     `{recovery_ref}` in its project repository; restore it with `git checkout {recovery_ref} -- .` (run from the repo root). \
+                     Anything changed after that snapshot was unreachable and is not carried over.\n\n",
+                    cwd = self.from_cwd,
+                ));
+            }
+            (None, true) => {
+                out.push_str("## uncommitted work\n");
+                out.push_str(&format!(
+                    "The source session's tree {cwd} no longer exists, so its uncommitted work was unreachable and is not carried over.\n\n",
+                    cwd = self.from_cwd,
+                ));
+            }
+            (None, false) => {}
         }
 
         if let Some(msg) = message
@@ -230,7 +247,18 @@ pub fn build_payload(session_id: &str, lines: usize, full: bool) -> Result<Hando
         (Vec::new(), Vec::new(), transcript)
     };
 
-    let recovery_ref = existing_recovery_ref(&record.cwd, &record.id)?;
+    // a missing tree's refs live on in its project repository, which shares them with every worktree.
+    let workspace_missing = !record.cwd.is_empty() && !std::path::Path::new(&record.cwd).exists();
+    let recovery_repo = if workspace_missing {
+        session::config_resolution_cwd(&record)
+    } else {
+        std::path::Path::new(&record.cwd)
+    };
+    let recovery_ref = if recovery_repo.exists() {
+        existing_recovery_ref(&recovery_repo.to_string_lossy(), &record.id)?
+    } else {
+        None
+    };
 
     Ok(HandoffPayload {
         from_id: record.id.clone(),
@@ -243,6 +271,7 @@ pub fn build_payload(session_id: &str, lines: usize, full: bool) -> Result<Hando
         tail,
         pty_retained_start_offset,
         recovery_ref,
+        workspace_missing,
         transcript,
     })
 }
@@ -423,21 +452,10 @@ pub fn run(request: HandoffRequest) -> Result<i32> {
     }
 
     let message_id = format!("handoff:{}", crate::federation::random_hex(16));
-    let delivered = match inject_handoff(
-        &recipient,
-        &from_id,
-        &rendered,
-        request.wake_cold,
-        Some(&message_id),
-    ) {
+    let delivered = match inject_handoff(&recipient, &from_id, &rendered, Some(&message_id)) {
         Ok(SendDelivery::Delivered) => {
             writeln!(stdout, "  mode:      active — injected into {to_id}")?;
             true
-        }
-        Ok(delivery @ SendDelivery::ColdTarget { .. }) => {
-            writeln!(stdout, "  mode:      {}", delivery.human_line(&to_id))?;
-            warn_source_kept(&mut stdout, &request, "the recipient's cache is cold")?;
-            return Ok(1);
         }
         Ok(delivery @ SendDelivery::Offline { .. }) => {
             record_handoff_mail(&mut stdout, &recipient, &from_id, &rendered)?;
@@ -984,7 +1002,6 @@ pub(crate) fn inject_handoff(
     recipient: &HandoffRecipient,
     from_id: &str,
     rendered: &str,
-    wake_cold: bool,
     client_message_id: Option<&str>,
 ) -> Result<SendDelivery> {
     // route through the daemon's safe-send path (local or federated) so a handoff never answers a
@@ -997,7 +1014,6 @@ pub(crate) fn inject_handoff(
             "text": rendered,
             "enter": true,
             "source_session": from_id,
-            "wake_cold": wake_cold,
             "client_message_id": client_message_id,
         }),
     )

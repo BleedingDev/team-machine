@@ -1,6 +1,7 @@
 import AVFoundation
 import FluidAudio
 import Foundation
+import UIKit
 
 // on-device speech to text through FluidAudio: Parakeet Ultra (`ultra`) and
 // Phonon-2 (`phonon2`). models download only when the user asks for them in
@@ -257,17 +258,18 @@ private final class AudioCapture: @unchecked Sendable {
     // bind a fresh input bus to the route chosen at activation.
     let audioEngine = AVAudioEngine()
     let input = audioEngine.inputNode
-    let hardware = input.inputFormat(forBus: 0)
+    // a fresh engine's output format can lag the hardware's right after the previous
+    // session deactivates, so the tap converts each buffer from the format it arrives in.
     let inputFormat = input.outputFormat(forBus: 0)
-    guard hardware.sampleRate > 0, hardware.channelCount > 0,
-      inputFormat.sampleRate == hardware.sampleRate, inputFormat.channelCount == hardware.channelCount,
-      let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-      let converter = AVAudioConverter(from: inputFormat, to: target)
+    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+      let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)
     else { throw FluidSpeechError.noInput }
 
+    var converter: AVAudioConverter?
     let tap: AVAudioNodeTapBlock = { buffer, _ in
-      guard buffer.format == inputFormat else { return }
-      let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / inputFormat.sampleRate) + 16
+      if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: target) }
+      guard let converter else { return }
+      let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate) + 16
       guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
       var consumed = false
       var error: NSError?
@@ -318,13 +320,23 @@ private final class AudioCapture: @unchecked Sendable {
   private var starting = false
   private var recordingModel: String?
   private var partialTask: Task<Void, Never>?
-  private var releaseTask: Task<Void, Never>?
   private var lastPartial = ""
   private var downloadProgress: ((String, Double) -> Void)?
   private var partialTranscript: ((String) -> Void)?
 
   init() {
-    self.engine = FluidSpeechEngine(buffer: sampleBuffer)
+    let engine = FluidSpeechEngine(buffer: sampleBuffer)
+    self.engine = engine
+    // the model stays loaded so every press finds it ready; it is dropped only when
+    // ios asks for memory back, and the next launch or resume warm-up reloads it.
+    _ = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, !self.starting, self.recordingModel == nil else { return }
+        Task { await engine.release() }
+      }
+    }
   }
 
   func onDownloadProgress(_ handler: @escaping (String, Double) -> Void) {
@@ -366,8 +378,6 @@ private final class AudioCapture: @unchecked Sendable {
   func loadModel(_ id: String) async throws {
     try ensureSupported(id)
     if let recordingModel, recordingModel != id { return }
-    releaseTask?.cancel()
-    defer { scheduleRelease() }
     _ = try await engine.manager(for: id)
   }
 
@@ -380,7 +390,6 @@ private final class AudioCapture: @unchecked Sendable {
     guard isModelReady(id) else { throw FluidSpeechError.notDownloaded }
     await engine.reset()
     try await capture.start(sampleBuffer)
-    releaseTask?.cancel()
     recordingModel = id
     lastPartial = ""
     partialTask = Task { [weak self] in
@@ -399,20 +408,16 @@ private final class AudioCapture: @unchecked Sendable {
   func stopRecording() async throws -> String {
     guard let id = recordingModel else { throw FluidSpeechError.notRecording }
     endCapture()
-    defer { scheduleRelease() }
     return try await engine.final(model: id)
   }
 
   func cancelRecording() {
     endCapture()
     Task { [engine] in await engine.reset() }
-    scheduleRelease()
   }
 
   func transcribeFile(_ id: String, _ path: String) async throws -> String {
     try ensureSupported(id)
-    releaseTask?.cancel()
-    defer { scheduleRelease() }
     return try await engine.file(model: id, url: URL(fileURLWithPath: path))
   }
 
@@ -421,15 +426,5 @@ private final class AudioCapture: @unchecked Sendable {
     partialTask = nil
     recordingModel = nil
     capture.stop()
-  }
-
-  // the loaded encoder holds hundreds of MB; free it a minute after last use
-  private func scheduleRelease() {
-    guard recordingModel == nil else { return }
-    releaseTask?.cancel()
-    releaseTask = Task { [engine] in
-      try? await Task.sleep(nanoseconds: 60_000_000_000)
-      if !Task.isCancelled { await engine.release() }
-    }
   }
 }

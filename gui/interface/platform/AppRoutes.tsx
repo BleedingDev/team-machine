@@ -12,6 +12,7 @@ import { TeamMachineProvider, useTeamMachineSpeechConfig } from '~/features/tm/s
 import { loadModel } from '~/features/voice/fluidSpeech'
 import { isOnDeviceSttEngine, normalizeSttEngine } from '~/interface/tm/sttTypes'
 import { oneV3Diagnostics } from '~/features/tm/oneV3Diagnostics'
+import { recordDiagnosticEvent } from '~/features/tm/diagnostics'
 import { FloatingPipProvider } from '~/interface/tm/FloatingPip'
 import { NativeConnectionLinkGate } from '~/interface/tm/mobile/NativeConnectionLinkGate'
 import { SharedMobileComposerProvider } from '~/interface/tm/SharedMobileComposer'
@@ -24,7 +25,7 @@ import { useFeedHistoryLoad } from '~/interface/tm/mobile/feedHistoryPref'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { useCoverDisplay } from '~/interface/tm/mobile/coverDisplay'
 import { ChatsStartup } from '~/interface/tm/mobile/next/ChatsStartup'
-import { openChat, openFocusedChat, shellBarReturnListeners } from '~/interface/tm/mobile/next/openFocusedChat'
+import { openChat, openFocusedChat } from '~/interface/tm/mobile/next/openFocusedChat'
 import { MainChatReturnSelectionContext, mainChatReturnSelection } from '~/interface/tm/mobile/mainChatOrder'
 import { useActiveSelectionId } from '~/interface/tm/selectionStore'
 import { initialTaskBoardQueries } from '~/features/tasks/useTasks'
@@ -109,9 +110,17 @@ function SpeechModelWarmup() {
   const model = normalizeSttEngine(useTeamMachineSpeechConfig().stt_engine)
   useEffect(() => {
     if (!isOnDeviceSttEngine(model)) return
+    let cause = 'launch'
     const warm = (state: ReturnType<typeof One.AppState.current>) => {
+      if (state !== 'active') return
+      const at = performance.now()
+      const loadCause = cause
+      cause = 'resume'
       // settings may arrive before the model is downloaded. recording retries with visible errors.
-      if (state === 'active') void loadModel(model).catch(() => {})
+      void loadModel(model).then(() => {
+        const loadMs = Math.round(performance.now() - at)
+        if (loadMs > 50) recordDiagnosticEvent('voice.model_ready', { engine: model, cause: loadCause, loadMs })
+      }, () => {})
     }
     warm(One.AppState.current())
     return One.AppState.subscribe(warm)
@@ -183,10 +192,10 @@ function RootRouteStack() {
           inactive: 'keep',
         } : undefined}
       />
-      <Stack.Screen name="settings" listeners={shellBarReturnListeners} options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Settings' }} />
-      <Stack.Screen name="help" listeners={shellBarReturnListeners} options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Help' }} />
+      <Stack.Screen name="settings" options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Settings' }} />
+      <Stack.Screen name="help" options={IS_MOBILE ? settingsOptions : { title: 'Team Machine Help' }} />
       {IS_MOBILE && [
-        <Stack.Screen key="session" name="session/[id]" listeners={shellBarReturnListeners} options={retro && One.platform === 'ios' ? {
+        <Stack.Screen key="session" name="session/[id]" options={retro && One.platform === 'ios' ? {
           ...chatOptions,
           headerShown: true,
           headerTitle: 'Conversation',
@@ -194,8 +203,8 @@ function RootRouteStack() {
           headerTransparent: true,
           ...RETRO_HEADER_OPTIONS,
         } : One.platform === 'ios' ? { ...chatOptions, ...CHAT_BAR } : chatOptions} />,
-        <Stack.Screen key="diff" name="session/[id]/diff" listeners={shellBarReturnListeners} options={chatOptions} />,
-        <Stack.Screen key="terminal" name="session/[id]/terminal" listeners={shellBarReturnListeners} options={chatOptions} />,
+        <Stack.Screen key="diff" name="session/[id]/diff" options={chatOptions} />,
+        <Stack.Screen key="terminal" name="session/[id]/terminal" options={chatOptions} />,
         ...(One.platform === 'ios' ? [
           <Stack.Screen key="sessionCommit" name="session/[id]/commit/[sha]" options={PUSHED_DETAIL} />,
           <Stack.Screen key="sessionCodeFolder" name="session/[id]/code/folder/[projectId]/[path]" options={PUSHED_CODE} />,
@@ -213,7 +222,7 @@ function RootRouteStack() {
         <Stack.Screen key="file" name="code/file" options={PUSHED_CODE} />,
       ]}
       {IS_MOBILE && [
-        <Stack.Screen key="draft" name="draft/[id]" listeners={shellBarReturnListeners} options={PUSHED_UTILITY} />,
+        <Stack.Screen key="draft" name="draft/[id]" options={PUSHED_UTILITY} />,
         <Stack.Screen key="shareFolder" name="share/folder" />,
         <Stack.Screen key="shareFile" name="share/file-viewer" options={PUSHED_DETAIL} />,
         <Stack.Screen key="markdown" name="share/markdown-showcase" options={{ ...PUSHED_DETAIL, title: 'Markdown Showcase' }} />,
@@ -227,7 +236,7 @@ function RootRouteStack() {
           }}
         />,
         ...SETTINGS_PAGES.map((name) => (
-          <Stack.Screen key={name} name={`settings/${name}`} listeners={shellBarReturnListeners} options={settingsOptions} />
+          <Stack.Screen key={name} name={`settings/${name}`} options={settingsOptions} />
         )),
       ]}
     </Stack>

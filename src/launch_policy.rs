@@ -31,6 +31,40 @@ impl RunnerAccountDecisions {
         self.denials.clear();
         self.unnamed = None;
     }
+
+    /// accounts whose plan cannot run `model` become ineligible, except `chosen`, the one the
+    /// launcher named, whose reason is returned so the launch can say why it may fail.
+    pub(crate) fn deny_unsupported(
+        &mut self,
+        snapshot: &crate::config_engine::EffectiveConfigSnapshot,
+        provider: &str,
+        model: &str,
+        chosen: Option<&str>,
+    ) -> Option<String> {
+        let accounts = snapshot
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.value.accounts.providers.get(provider))?;
+        let mut chosen_reason = None;
+        for (name, account) in &accounts.accounts {
+            if !account
+                .unsupported_models
+                .iter()
+                .any(|unsupported| unsupported == model)
+            {
+                continue;
+            }
+            let reason = format!(
+                "{provider} account `{name}` cannot run {model} (accounts.providers.{provider}.accounts.{name}.unsupported_models)"
+            );
+            if Some(name.as_str()) == chosen {
+                chosen_reason = Some(reason);
+            } else {
+                self.denials.insert(name.clone(), reason);
+            }
+        }
+        chosen_reason
+    }
 }
 
 #[derive(Debug, Serialize)]

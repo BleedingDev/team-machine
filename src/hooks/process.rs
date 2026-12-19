@@ -51,7 +51,6 @@ pub(super) fn run(
     command.args(&argv[1..]).current_dir(cwd);
     if event.event == tm_policy::hooks::HookEvent::Schedule {
         command.env_clear().env("HOME", &home);
-        // keep direct-git helper/template paths paired with PATH's direct-git entry.
         for name in [
             "USER",
             "LOGNAME",

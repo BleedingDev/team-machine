@@ -147,7 +147,7 @@ export type WorkspaceTabConfig = {
   options?: Partial<Record<ShellTab, TabOptions>>
   listeners?: Partial<Record<ShellTab, TabScreenProps['listeners']>>
   extra?: ReactNode
-  onNativeHandle?: ComponentProps<typeof Tabs>['onNativeHandle']
+  tabBar?: ComponentProps<typeof Tabs>['tabBar']
 }
 
 export function WorkspaceTabs() {
@@ -158,10 +158,10 @@ function renderWorkspaceTabs(config: WorkspaceTabConfig) {
   return <WorkspaceTabTree {...config} />
 }
 
-function WorkspaceTabTree({ screenOptions, options, listeners, extra, onNativeHandle }: WorkspaceTabConfig) {
+function WorkspaceTabTree({ screenOptions, options, listeners, extra, tabBar }: WorkspaceTabConfig) {
   return (
     <Tabs
-      onNativeHandle={onNativeHandle}
+      tabBar={tabBar}
       initialRouteName="(chats)"
       screenOptions={{
         tabBarControllerMode: 'tabSidebar',

@@ -587,6 +587,7 @@ pub fn parse(content: &str) -> Result<TaskRecord> {
         record.backend = default_backend();
     }
     record.origin_project = record.project.clone();
+    notes::bound_flushed_marks(&mut record.field_marks);
     Ok(record)
 }
 

@@ -816,7 +816,6 @@ function parseLocalCommandPayload(kind: CloudCommandKind, value: CloudCommandJSO
         'source_session',
         'bypass_attached_human',
         'priority',
-        'wake_cold',
         'hold',
         'cloud_service_sender',
       ])
@@ -831,7 +830,6 @@ function parseLocalCommandPayload(kind: CloudCommandKind, value: CloudCommandJSO
           body.priority !== 'regular' &&
           body.priority !== 'priority' &&
           body.priority !== 'urgent') ||
-        (body.wake_cold !== undefined && typeof body.wake_cold !== 'boolean') ||
         (body.hold !== undefined && !validSendHold(body.hold)) ||
         (body.cloud_service_sender !== undefined && !validCloudServiceSender(body.cloud_service_sender))
       ) {

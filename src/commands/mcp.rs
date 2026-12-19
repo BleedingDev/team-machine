@@ -509,7 +509,6 @@ fn routes() -> Result<Vec<Route>> {
                 "source_session",
                 "client_message_id",
                 "priority",
-                "wake_cold",
                 "hold",
             ],
         ),

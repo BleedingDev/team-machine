@@ -129,6 +129,7 @@ pub fn run(request: AccountRequest) -> Result<i32> {
                                 home: PathBuf::from(configured_path),
                                 display_email: None,
                                 sign_in: None,
+                                unsupported_models: Vec::new(),
                             },
                         );
                         if make_default {

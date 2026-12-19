@@ -1858,7 +1858,6 @@ pub(crate) fn release_staged_first_prompt(successor: &str) -> Result<()> {
                 read_stdin: false,
                 attachments: Vec::new(),
                 priority: crate::delivery::SendPriority::Regular,
-                wake_cold: false,
                 unverified: false,
             },
             Some(crate::events::ActionActor::system("respawn")),
@@ -3634,17 +3633,22 @@ pub(crate) fn staged_settlement_hint(record: &SessionRecord) -> Option<(String, 
 /// held across intent and launch, so a receipt whose executor died, errored,
 /// was abandoned, or already confirmed custody never bridges.
 pub(crate) fn successor_handover_in_flight(predecessor: &str) -> bool {
+    predecessor_executor_running(predecessor)
+        && unsettled_respawn(predecessor, |operation| operation.error.is_none())
+}
+
+/// the executor holds this lock from intent until the successor's staged first
+/// prompt is released, so its release is the moment a send reaches the successor
+/// after its handoff.
+pub(crate) fn predecessor_executor_running(predecessor: &str) -> bool {
     let Ok(dir) = crate::paths::state_dir().map(|root| root.join("respawn-operations")) else {
         return false;
     };
     let identity = crate::federation::sha256_hex(predecessor.as_bytes());
-    if !matches!(
+    matches!(
         crate::session_id::FileLock::try_acquire(&dir.join(format!("predecessor-{identity}.lock"))),
         Ok(None)
-    ) {
-        return false;
-    }
-    unsettled_respawn(predecessor, |operation| operation.error.is_none())
+    )
 }
 
 /// Run `action` only while `predecessor` belongs to no respawn: no executor holds its lock and no receipt shows its custody unsettled. The lock stays held until `action` returns. `None` means a respawn owns the session until it settles. The reconciler decides a duplicate stop on one task and runs it on another; a respawn starting in between would see its predecessor and unadopted children stopped under it. One that began and returned in between leaves a staged successor with custody unconfirmed, so the receipt is read again under the lock, for any successor.
@@ -4597,7 +4601,6 @@ fn respawn_record_unlocked(
                 read_stdin: false,
                 attachments: Vec::new(),
                 priority: crate::delivery::SendPriority::Regular,
-                wake_cold: false,
                 unverified: false,
             },
             Some(crate::events::ActionActor::system("respawn")),
@@ -6814,7 +6817,7 @@ mod tests {
             "grok-work/auth.json",
             r#"{"https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828":{"key":"example","user_id":"fixture"}}"#,
         );
-        write("config/engine.yaml", &serde_json::json!({
+        let mut engine = serde_json::json!({
             "schema": 1,
             "runner_groups": {
                 "mixed": [["muse-max"], ["grok-medium"], ["codex-sol-low"]],
@@ -6824,10 +6827,12 @@ mod tests {
                 "muse": {"default_account": "work", "accounts": {"work": {"home": home.path().join("muse-work")}}},
                 "grok": {"default_account": "work", "accounts": {"work": {"home": home.path().join("grok-work")}}},
                 "codex": {"default_account": "work", "accounts": {
-                    "work": {"home": home.path().join("codex-work")}, "spare": {"home": home.path().join("codex-spare")}
+                    "work": {"home": home.path().join("codex-work")},
+                    "spare": {"home": home.path().join("codex-spare")}
                 }}
             }}
-        }).to_string());
+        });
+        write("config/engine.yaml", &engine.to_string());
         write(
             "config/permissions/test.yaml",
             "schema: 1\ngrants:\n  - action: session.spawn\n    scope: network\n",
@@ -7205,6 +7210,10 @@ mod tests {
                 Some("spare")
             );
         }
+        // the recorded account lost access after the original launch.
+        engine["accounts"]["providers"]["codex"]["accounts"]["work"]["unsupported_models"] =
+            serde_json::json!(["gpt-6.1-sol"]);
+        write("config/engine.yaml", &engine.to_string());
         for explicit in [None, Some(false), Some(true)] {
             let mut rec = make_record("codex", "medium", explicit, "same", false);
             rec.runner_options
@@ -7217,6 +7226,11 @@ mod tests {
             )
             .unwrap();
             assert_launch(&resolved, "codex", "medium", explicit);
+            assert_eq!(
+                resolved.launch_account.unwrap().name.as_deref(),
+                Some("spare")
+            );
+            assert!(resolved.env["CODEX_HOME"].ends_with("/codex-spare"));
             rec.id = format!(
                 "fixture-resume-{}",
                 match explicit {
@@ -7234,6 +7248,10 @@ mod tests {
             )
             .unwrap();
             assert_launch(&resolved, "codex", "medium", explicit);
+            assert_eq!(
+                resolved.launch_account.unwrap().name.as_deref(),
+                Some("work")
+            );
         }
         write(
             "config/hooks.yaml",

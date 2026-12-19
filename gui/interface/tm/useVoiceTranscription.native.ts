@@ -70,7 +70,7 @@ export function useVoiceTranscription({
     lastEmitMs: number
   }>({ timer: null, pending: null, lastEmitMs: 0 })
   const abortRef = useRef<AbortController | null>(null)
-  const onDeviceRef = useRef<{ remove(): void } | null>(null)
+  const onDeviceRef = useRef<{ stop(): Promise<string>; cancel(): Promise<void> } | null>(null)
   const systemSpeechEngineRef = useRef<ReturnType<typeof createSystemSpeechEngine> | null>(null)
   const activeEngineRef = useRef<SttEngineId>('system-speech')
 
@@ -93,7 +93,10 @@ export function useVoiceTranscription({
 
   const startClockRef = useRef({ at: 0, recordingMs: null as number | null })
   const recordStarted = () => {
-    startClockRef.current.recordingMs ??= Math.round(performance.now() - startClockRef.current.at)
+    const clock = startClockRef.current
+    clock.recordingMs ??= Math.round(performance.now() - clock.at)
+    // voice.start reports at 2s; a start that lands after it reports here.
+    if (clock.recordingMs > 2000) recordDiagnosticEvent('voice.late_start', { engine: activeEngineRef.current, recordingMs: clock.recordingMs })
     onRecordStartRef.current?.()
   }
   const setPhase = (next: VoicePhase) => {
@@ -109,8 +112,7 @@ export function useVoiceTranscription({
     const active = onDeviceRef.current
     onDeviceRef.current = null
     if (!active) return
-    active.remove()
-    await settleNativePromise(fluidSpeech.cancelRecording())
+    await settleNativePromise(active.cancel())
   }
 
   const clearPartialThrottle = () => {
@@ -186,6 +188,7 @@ export function useVoiceTranscription({
     systemSpeechEngineRef.current = null
     joinedRef.current = ''
     const message = err instanceof Error ? err.message : String(err)
+    recordDiagnosticEvent('voice.error', { engine: activeEngineRef.current, phase: phaseRef.current, message })
     setError(message)
     setPhase('idle')
     await teardownVoice()
@@ -194,6 +197,7 @@ export function useVoiceTranscription({
 
   const abandonStart = (run: number) => {
     if (runRef.current !== run) return
+    recordDiagnosticEvent('voice.abandon', { engine: activeEngineRef.current, phase: phaseRef.current })
     startingRef.current = false
     setPhase('idle')
   }
@@ -228,14 +232,20 @@ export function useVoiceTranscription({
       return
     }
     try {
+      const clock = startClockRef.current
+      let loaded = false
       const partials = await fluidSpeech.startRecording(model, (text) => {
         if (runRef.current !== run || !micIsLive(phaseRef.current)) return
         const trimmed = text.trim()
         if (!trimmed || trimmed === joinedRef.current) return
+        if (!joinedRef.current) {
+          recordDiagnosticEvent('voice.first_partial', { engine: model, ms: Math.round(performance.now() - clock.at), loaded })
+        }
         joinedRef.current = trimmed
         captureCallbacksRef.current.onTranscript?.(trimmed)
       })
       onDeviceRef.current = partials
+      loaded = partials.loaded
       if (runRef.current !== run || !startingRef.current) {
         await teardownVoice()
         abandonStart(run)
@@ -247,6 +257,7 @@ export function useVoiceTranscription({
       if (!partials.loaded) {
         void fluidSpeech.loadModel(model).then(
           () => {
+            recordDiagnosticEvent('voice.model_wait', { engine: model, ms: Math.round(performance.now() - clock.at) })
             if (runRef.current === run && phaseRef.current === 'loading') setPhase('recording')
           },
           (err) => {
@@ -348,6 +359,7 @@ export function useVoiceTranscription({
     ownerSurfaceKeyRef.current = ownerKey
     captureCallbacksRef.current = { onTranscript: onTranscriptRef.current, onFinish }
     startingRef.current = true
+    setPhase('starting')
     setError('')
     joinedRef.current = ''
 
@@ -393,6 +405,12 @@ export function useVoiceTranscription({
     if (!micIsLive(phaseRef.current) && phaseRef.current !== 'starting') return joinedRef.current
 
     const run = runRef.current
+    if (phaseRef.current === 'starting') {
+      recordDiagnosticEvent('voice.stop_while_starting', {
+        engine: activeEngineRef.current,
+        elapsedMs: Math.round(performance.now() - startClockRef.current.at),
+      })
+    }
     flushPendingPartial(run)
     // a hung stop outlives its run: cancel() resets preemptively and a new
     // recording can start while this stop's engine settle and 15s timeout are
@@ -476,8 +494,7 @@ export function useVoiceTranscription({
     const active = onDeviceRef.current
     onDeviceRef.current = null
     if (!active) return runRef.current === run ? joinedRef.current : textAtStop
-    active.remove()
-    const text = (await fluidSpeech.stopRecording()).trim()
+    const text = (await active.stop()).trim()
     if (runRef.current !== run) return textAtStop
     if (text) {
       joinedRef.current = text

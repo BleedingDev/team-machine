@@ -1704,159 +1704,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
         }
 
         let (_env, _home) = crate::test_env::EnvGuard::temp_state_home();
-        let config = crate::paths::config_dir().unwrap();
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join("engine.yaml"),
-            format!(
-                "schema: 1\nsession: {{cold_delivery_idle_ms: {TEST_COLD_DELIVERY_IDLE_MS}}}\n"
-            ),
-        )
-        .unwrap();
-        let machine = Arc::new(crate::machine::Machine::load_or_init().expect("machine"));
-        let state = test_app_state(machine, false);
-
-        let session_id = "ab-cold-target";
-        let now = crate::session::now_ms();
-        let mut record = session_record();
-        record.id = session_id.to_string();
-        record.scope = "cold-target-test".to_string();
-        record.harness = Harness::Other;
-        record.command = vec!["test-chat-harness".into()];
-        record.state = crate::state::State::Idle;
-        record.started_at_ms = now - 3 * TEST_COLD_DELIVERY_IDLE_MS;
-        record.last_state_change_ms = now - 2 * TEST_COLD_DELIVERY_IDLE_MS;
-        record.socket_path = crate::paths::socket_path(session_id).expect("socket path");
-        record.pty_log_path =
-            crate::paths::pty_log_path(&record.scope, session_id).expect("pty log path");
-        record.events_path =
-            crate::paths::events_path(&record.scope, session_id).expect("events path");
-        record.summary_path =
-            crate::paths::summary_path(&record.scope, session_id).expect("summary path");
-        let events_log =
-            crate::events::EventLog::create(record.events_path.clone()).expect("event log");
-        crate::session::write_record(&record).expect("write record");
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::new(Mutex::new(
-            Box::new(CapturedWriter(Arc::clone(&captured))) as Box<dyn std::io::Write + Send>
-        ));
-        let state_machine = Arc::new(crate::state::StateMachine::new(
-            Harness::Other,
-            events_log.clone(),
-        ));
-        crate::control::start_without_term(record.clone(), writer, events_log, state_machine)
-            .expect("start control listener");
-
-        let mut agent = test_actor();
-        agent.kind = crate::authorization::ActorKind::AgentSession;
-        agent.id = "ab-cold-sender".to_string();
-        let send = |text: &'static str, wake_cold: bool, actor: crate::authorization::Actor| {
-            SafeSendRequest {
-                id: session_id,
-                text,
-                enter: true,
-                source_session: None,
-                client_message_id: None,
-                bypass_attached_human: false,
-                priority: SendPriority::Regular,
-                wake_cold,
-                hold: None,
-                actor,
-            }
-        };
-
-        let refused = safe_send(&state, send("agent ping", false, agent.clone()))
-            .await
-            .expect("cold refusal is a delivery result");
-        let crate::delivery::SendDelivery::ColdTarget { idle_ms } = refused else {
-            panic!("an agent send to a session idle two hours must be refused, got {refused:?}");
-        };
-        assert!(idle_ms >= 2 * TEST_COLD_DELIVERY_IDLE_MS);
-        assert_eq!(refused.exit_code(), 1);
-        assert!(refused.human_line(session_id).contains("--wake-cold"));
-        assert!(
-            crate::mailbox::read_unread(&record.scope, session_id)
-                .expect("read mail")
-                .is_empty(),
-            "a refused cold send must not queue mail the idle nudge would submit"
-        );
-
-        let mut relay = test_actor();
-        relay.machine_id = Some("mc-relay".to_string());
-        let relayed = safe_send(&state, {
-            let mut req = send("relayed agent ping", false, relay);
-            req.source_session = Some("ab-cold-remote-agent".to_string());
-            req
-        })
-        .await
-        .expect("relayed cold refusal");
-        assert!(
-            matches!(relayed, crate::delivery::SendDelivery::ColdTarget { .. }),
-            "a relayed agent send to a cold session must be refused, got {relayed:?}"
-        );
-
-        let forced = safe_send(&state, send("agent ping", true, agent))
-            .await
-            .expect("forced send");
-        assert_eq!(forced, crate::delivery::SendDelivery::Delivered);
-
-        let mut human = test_actor();
-        human.kind = crate::authorization::ActorKind::HumanDevice;
-        human.id = "phone-gui".to_string();
-        let direct = safe_send(&state, send("person asks", false, human))
-            .await
-            .expect("human send");
-        assert_eq!(direct, crate::delivery::SendDelivery::Delivered);
-
-        let written = String::from_utf8(captured.lock().expect("captured").clone()).expect("utf8");
-        assert!(written.contains("agent ping"), "{written:?}");
-        assert!(!written.contains("relayed agent ping"), "{written:?}");
-        assert!(written.contains("person asks"), "{written:?}");
-        let rows = crate::events::read_all(&record.events_path).expect("cold-wake receipts");
-        let metrics: Vec<_> = rows
-            .iter()
-            .filter_map(|row| match row {
-                crate::events::Event::Action {
-                    detail: Some(detail),
-                    ..
-                } if detail.get("metric").and_then(serde_json::Value::as_str)
-                    == Some("cold_cache_wake") =>
-                {
-                    Some(detail)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            metrics.len(),
-            1,
-            "refused sends and warm sends cannot add a cold-wake count"
-        );
-        assert!(metrics[0]["idle_ms"].as_u64().unwrap() >= 2 * TEST_COLD_DELIVERY_IDLE_MS);
-        assert_eq!(
-            metrics[0]["day_utc"],
-            chrono::Utc::now().format("%Y-%m-%d").to_string()
-        );
-    }
-
-    {
-        struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
-
-        impl std::io::Write for CapturedWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .expect("captured writer")
-                    .extend_from_slice(buf);
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let (_env, _home) = crate::test_env::EnvGuard::temp_state_home();
 
         let machine = Arc::new(crate::machine::Machine::load_or_init().expect("machine"));
         let state = test_app_state(machine, false);
@@ -1870,7 +1717,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:missing:1".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -1939,7 +1785,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:startup-held".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -1977,7 +1822,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:startup-failed".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -2020,7 +1864,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:agent-empty".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -2055,7 +1898,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:agent-after-probe".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -2081,7 +1923,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:agent-held".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -2132,7 +1973,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:agent-forged-bypass".to_string()),
                 bypass_attached_human: true,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: agent_without_human_bypass,
             },
@@ -2157,7 +1997,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:gui-delivered".to_string()),
                 bypass_attached_human: true,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: human_gui_actor.clone(),
             },
@@ -2194,7 +2033,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:gui-delivered".to_string()),
                 bypass_attached_human: true,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: human_gui_actor,
             },
@@ -2226,7 +2064,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:provider-limit-held".to_string()),
                 bypass_attached_human: false,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: worker_actor(crate::session::now_ms()),
             },
@@ -2278,7 +2115,6 @@ async fn daemon_notifications_respect_mutes_and_input_holds() {
                 client_message_id: Some("local:provider-limit-direct".to_string()),
                 bypass_attached_human: true,
                 priority: SendPriority::Regular,
-                wake_cold: false,
                 hold: None,
                 actor: test_actor(),
             },
@@ -2850,6 +2686,7 @@ fn test_app_state(machine: Arc<crate::machine::Machine>, coordinator: bool) -> A
         reference_projection_next_reconcile: Arc::new(tokio::sync::Mutex::new(Instant::now())),
         session_reconcile_fingerprint: Arc::new(tokio::sync::Mutex::new(None)),
         local_record_identity_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        local_project_ids: Arc::new(std::sync::Mutex::new(Vec::new())),
         live_sessions_seeded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         exited_history_reconciled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         peer_inventories: Arc::new(RwLock::new(HashMap::new())),
@@ -6037,7 +5874,6 @@ async fn standing_send_waits_for_live_successor_and_keeps_explicit_history_offli
         client_message_id: Some(format!("standing-send:{id}")),
         bypass_attached_human: false,
         priority: SendPriority::Regular,
-        wake_cold: false,
         hold: None,
         actor: test_actor(),
     };
@@ -7091,7 +6927,6 @@ async fn daemon_send_requires_current_delivery_and_human_input_safety() {
             client_message_id: Some(message_id.into()),
             bypass_attached_human: false,
             priority: SendPriority::Regular,
-            wake_cold: false,
             hold: None,
             actor,
         };
@@ -7407,7 +7242,6 @@ async fn expired_owner_send_queues_on_the_fleet_command_and_delivers_on_reconnec
                     client_message_id,
                     bypass_attached_human: false,
                     priority: SendPriority::Regular,
-                    wake_cold: false,
                     hold: None,
                     actor,
                 },
@@ -7487,7 +7321,6 @@ async fn expired_owner_send_queues_on_the_fleet_command_and_delivers_on_reconnec
             client_message_id: Some("local:offline-queue:3".to_string()),
             bypass_attached_human: false,
             priority: SendPriority::Regular,
-            wake_cold: false,
             hold: None,
             actor: test_actor(),
         },
@@ -8506,8 +8339,6 @@ async fn local_sessions_bypass_cloud_and_cannot_be_shadowed() {
     assert!(is_remote_session(&state, "p111").await);
 }
 
-const TEST_COLD_DELIVERY_IDLE_MS: u64 = 3_600_000;
-
 fn term_with_log(bytes: &[u8]) -> (TermState, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("pty.log");
@@ -8875,4 +8706,62 @@ fn parse_range_header_contract() {
             "{header}"
         );
     }
+}
+
+#[test]
+fn rewritten_history_moves_cached_session_identity_to_the_new_project() {
+    if crate::test_env::run_in_isolated_process() {
+        return;
+    }
+    let (_env, home) = crate::test_env::EnvGuard::isolated_home();
+    let repo = home.path().join("rewritten");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "--allow-empty", "-qm", "rewritten root"]);
+    let state = coordinator_state();
+    let cwd = repo.to_string_lossy().into_owned();
+    // a long-lived daemon cached this checkout's identity before its history was rewritten
+    state.local_record_identity_cache.lock().unwrap().insert(
+        cwd.clone(),
+        super::CachedLocalRecordIdentity {
+            cached_at: Instant::now(),
+            stable: true,
+            project_id: "proj-before-rewrite".into(),
+            worktree_id: "primary:proj-before-rewrite".into(),
+        },
+    );
+    *state.local_project_ids.lock().unwrap() = vec!["proj-before-rewrite".into()];
+    let project = crate::projects::ProjectRecord::derive(&repo, Some(state.machine_id.as_ref()));
+
+    super::session_list::forget_identities_on_project_change(
+        &state,
+        std::slice::from_ref(&project),
+    );
+    let mut record = session_record();
+    record.cwd = cwd;
+    super::session_list::normalize_local_record_identity(&mut record, &state);
+
+    assert_eq!(
+        record.project_id.as_deref(),
+        Some(project.project_id.as_str())
+    );
 }

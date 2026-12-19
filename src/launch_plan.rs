@@ -92,6 +92,7 @@ pub(crate) struct LaunchOverrides<'a> {
     pub required_harness: Option<Harness>,
     pub runner_admission: Option<&'a crate::launch_policy::RunnerAdmission>,
     pub runner_group: bool,
+    pub inherited_account: bool,
     pub skip_prepare_home: bool,
 }
 
@@ -569,6 +570,24 @@ pub(crate) fn compile_from_config_with_context(
             };
             if !overrides.runner_group {
                 decisions.clear_denials();
+            }
+            let chosen = account_request.selector.as_deref().filter(|name| {
+                !overrides.inherited_account && !matches!(*name, "active" | "project")
+            });
+            if let Some(model) = resolved_account_request.model.as_deref()
+                && let Some(reason) =
+                    decisions.deny_unsupported(snapshot, provider.as_str(), model, chosen)
+            {
+                crate::tm_eprintln!("{reason}; launching on it because it was chosen explicitly");
+            }
+            // a fresh successor can inherit a login that no longer supports its model.
+            if overrides.inherited_account
+                && decisions
+                    .reason(resolved_account_request.selector.as_deref())
+                    .is_some()
+            {
+                resolved_account_request.selector = Some("active".into());
+                resolved_account_request.strategy = None;
             }
             let account = resolve_launch_account_with_prepare(
                 snapshot,

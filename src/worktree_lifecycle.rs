@@ -3056,18 +3056,19 @@ pub(crate) fn recreate_moved_worktree(
     Ok(cwd)
 }
 
+/// a fresh relaunch whose cwd is gone and was never a managed tree starts in its project checkout; a resume keeps its hook's own fallback.
 pub(crate) fn recover_relaunch_worktree(
     record: &session::SessionRecord,
 ) -> Result<RelaunchWorktree> {
     let context = session::config_resolution_cwd(record);
-    recover_worktree(record, context, RELAUNCH_FINALIZER_WAIT)
+    recover_worktree(record, context, RELAUNCH_FINALIZER_WAIT, true)
 }
 
 pub(crate) fn try_recover_resume_worktree(
     record: &session::SessionRecord,
     context: &Path,
 ) -> Result<RelaunchWorktree> {
-    recover_worktree(record, context, Duration::ZERO)
+    recover_worktree(record, context, Duration::ZERO, false)
 }
 
 pub(crate) fn relaunch_lifecycle(path: &Path, context: &Path) -> Result<Option<ManagedLifecycle>> {
@@ -3087,20 +3088,19 @@ fn recover_worktree(
     record: &session::SessionRecord,
     context: &Path,
     retirement_wait: Duration,
+    unmanaged_to_checkout: bool,
 ) -> Result<RelaunchWorktree> {
-    let note = recreate_relaunch_worktree(record, context, retirement_wait).with_context(|| {
-        format!(
-            "cannot relaunch session {} in {}; its source was kept",
-            record.id, record.cwd
-        )
-    })?;
-    let path = Path::new(&record.cwd);
-    finish_interrupted_relaunch_tree(path, &record.id)?;
-    let _fence = hold_relaunch_worktree(path, context)?;
-    Ok(RelaunchWorktree {
-        cwd: path.to_path_buf(),
-        note,
-    })
+    let recovered =
+        recreate_relaunch_worktree(record, context, retirement_wait, unmanaged_to_checkout)
+            .with_context(|| {
+                format!(
+                    "cannot relaunch session {} in {}; its source was kept",
+                    record.id, record.cwd
+                )
+            })?;
+    finish_interrupted_relaunch_tree(&recovered.cwd, &record.id)?;
+    let _fence = hold_relaunch_worktree(&recovered.cwd, context)?;
+    Ok(recovered)
 }
 
 /// a relaunch cut off while it recreated this session's tree leaves that creation Planned; the next relaunch finishes it instead of refusing every retry.
@@ -3254,16 +3254,42 @@ fn recreate_relaunch_worktree(
     record: &session::SessionRecord,
     context: &Path,
     retirement_wait: Duration,
-) -> Result<Option<String>> {
+    unmanaged_to_checkout: bool,
+) -> Result<RelaunchWorktree> {
     let path = Path::new(&record.cwd);
     if path.is_dir() {
-        return Ok(None);
+        return Ok(RelaunchWorktree {
+            cwd: path.to_path_buf(),
+            note: None,
+        });
     }
-    let Some(service) = open_for_path(context)? else {
-        bail!("no repository found for removed worktree");
+    let service = open_for_path(context)?;
+    let managed = match &service {
+        Some(service) => service.find_managed_by_path(path)?,
+        None => None,
     };
-    let Some(managed) = service.find_managed_by_path(path)? else {
-        bail!("no managed record for removed worktree");
+    let (service, managed) = match (service, managed) {
+        (Some(service), Some(managed)) => (service, managed),
+        (Some(_), None) if !unmanaged_to_checkout => {
+            bail!("no managed record for removed worktree")
+        }
+        (service, _) => {
+            let checkout = match service {
+                Some(service) => service.repo_root().to_path_buf(),
+                None if unmanaged_to_checkout && context != path && context.is_dir() => {
+                    context.to_path_buf()
+                }
+                None => bail!("no repository found for removed worktree"),
+            };
+            return Ok(RelaunchWorktree {
+                note: Some(format!(
+                    "{RECOVERY_NOTE_MARKER} Your previous workspace {} no longer exists and was not a managed worktree, so this session starts in the project checkout at {}. Its uncommitted work was unreachable.",
+                    path.display(),
+                    checkout.display()
+                )),
+                cwd: checkout,
+            });
+        }
     };
     // a retirement that persisted its `ArchivePending` receipt but never recorded the finish would strand a relaunch for the whole window (the source is already aside); finalize it first, as the sweep does.
     let managed = if managed.lifecycle == ManagedLifecycle::ArchivePending {
@@ -3330,9 +3356,42 @@ fn recreate_relaunch_worktree(
         .file_name()
         .and_then(|name| name.to_str())
         .context("worktree path has no name")?;
-    let root = path.parent().context("worktree path has no root")?;
+    // a root that is gone (a detached volume, a moved policy root) cannot take the tree back, so it
+    // moves to the current managed root under the same name.
+    let root = path
+        .parent()
+        .context("worktree path has no root")?
+        .to_path_buf();
+    let root = if root.is_dir() {
+        root
+    } else {
+        managed_worktree_root()?
+    };
+    let target = root.join(name);
+    let relocated = target != path;
+    if relocated && fs::symlink_metadata(&target).is_ok() {
+        // a relocation cut off after creating its tree resumes there.
+        finish_interrupted_relaunch_tree(&target, &record.id)?;
+        if !service.find_managed_by_path(&target)?.is_some_and(|tree| {
+            tree.lifecycle == ManagedLifecycle::Active
+                && tree.creator_session.as_deref() == Some(record.id.as_str())
+        }) {
+            bail!(
+                "{} is unreachable and {} is already taken",
+                path.display(),
+                target.display()
+            );
+        }
+        return Ok(RelaunchWorktree {
+            note: Some(relocated_note(path, &target, &managed.branch)),
+            cwd: target,
+        });
+    }
     // git can retain a registration after external deletion: remove only this absent tree's registration; a lock or live branch holder refuses recovery. a prune after the directory went missing leaves the ledger Active with no registration and no index, so nothing staged needs preserving and only the release is skipped.
-    if managed.lifecycle == ManagedLifecycle::Active || Path::new(&managed.git_dir).exists() {
+    // a relocation leaves an unreachable tree's registration, lock and index for its volume's return.
+    if !relocated
+        && (managed.lifecycle == ManagedLifecycle::Active || Path::new(&managed.git_dir).exists())
+    {
         let _lock = service.lock()?;
         if service
             .inspect_worktree(&managed.managed_worktree_id)
@@ -3388,7 +3447,8 @@ fn recreate_relaunch_worktree(
         creator_session: Some(record.id.clone()),
         request_id: session::mint_launch_token(),
         detach: !on_branch,
-        root: Some(root.to_path_buf()),
+        force: relocated,
+        root: Some(root),
         ..Default::default()
     })?;
     if !matches!(
@@ -3410,20 +3470,20 @@ fn recreate_relaunch_worktree(
             .as_deref()
             .context("recovery has no worktree id")?,
     )?;
-    if Path::new(&recovered.canonical_path) != path {
+    if Path::new(&recovered.canonical_path) != target {
         bail!(
-            "original worktree path changed during recovery; preserved recovered source at {}",
+            "worktree path changed during recovery; preserved recovered source at {}",
             recovered.canonical_path
         );
     }
     // a recreate on the same branch or the archive's pinned head continues the same committed lineage, so retained scratch (probes, captures) comes back with the tree. strictly additive: nothing present is overwritten and anything unproven stays note-only. runs before the setup kick so the install reconciles the restored tree.
     let restored = if on_branch || branch_lost_head {
-        restore_relaunch_working_files(&managed, path)
+        restore_relaunch_working_files(&managed, &target)
     } else {
         0
     };
     // unlike `tm git worktree add`, no caller follows this path, so without an explicit kick the recreated tree's pending install sits dormant and resumed sessions find node_modules missing. restart it detached; a failed kick never fails the resume.
-    let setup_note = restart_setup_for_recovered_tree(&service, path, &recovered);
+    let setup_note = restart_setup_for_recovered_tree(&service, &target, &recovered);
     let archive_note = match (archived_files, restored) {
         (Some(entry), count) if count > 0 => format!(
             " Recovered {count} working files from {entry}/tree; anything else you need is still there."
@@ -3433,12 +3493,26 @@ fn recreate_relaunch_worktree(
         ),
         (None, _) => String::new(),
     };
-    Ok(Some(format!(
-        "{} Recreated your removed managed worktree at {} from {}. Your session and native conversation continue.{archive_note}{setup_note}",
-        RECOVERY_NOTE_MARKER,
-        path.display(),
-        source
-    )))
+    let note = if relocated {
+        relocated_note(path, &target, source)
+    } else {
+        format!(
+            "{RECOVERY_NOTE_MARKER} Recreated your removed managed worktree at {} from {source}. Your session and native conversation continue.",
+            path.display(),
+        )
+    };
+    Ok(RelaunchWorktree {
+        note: Some(format!("{note}{archive_note}{setup_note}")),
+        cwd: target,
+    })
+}
+
+fn relocated_note(old: &Path, new: &Path, source: &str) -> String {
+    format!(
+        "{RECOVERY_NOTE_MARKER} Your managed worktree {} is unreachable, so this session continues in a fresh managed worktree at {} from {source}. Uncommitted work in the old tree was unreachable and is not carried over.",
+        old.display(),
+        new.display(),
+    )
 }
 
 /// Opening line of the relaunch recovery note. A native resume drops its first prompt, so the note also stages as pending context; this marker recognizes it (and clears stale copies) without touching idle-start deferred prompts.
@@ -4362,18 +4436,12 @@ fn successor_custody_inventory(
                 continue;
             }
             if directory == TreeDirectory::Unknown {
-                // a creator-only tree has no work to read here; a holder's tree
-                // may sit on a volume that returns with unpublished work, so a
-                // handoff refuses before it launches rather than at adoption.
-                if !explicit_holder {
+                // a creator-only tree has no work to read here. a holder's tree
+                // may sit on a volume that returns with unpublished work: a
+                // finish keeps it, and a handoff, which cannot adopt it, leaves
+                // its registration and lock for the sweep to read on return.
+                if !explicit_holder || strict {
                     continue;
-                }
-                if strict {
-                    bail!(
-                        "cannot prove worktree {} is gone (its directory is unreachable, not deleted); \
-                         nothing was launched or stopped",
-                        path.display()
-                    );
                 }
             }
             // creator-only custody protects work at stake, just as release_hold
@@ -11754,7 +11822,7 @@ mod tests {
     /// a locked registered tree whose directory is gone under a present parent
     /// holds nothing to carry, but one whose parent is gone too may sit on an
     /// unmounted volume that returns with unpublished work, so it is never
-    /// proven gone: a handoff refuses before launch and a finish keeps it.
+    /// proven gone: a handoff leaves it registered and a finish keeps it.
     #[cfg(unix)]
     #[test]
     fn custody_inventory_skips_a_vanished_tree_but_not_an_absent_volume() {
@@ -11814,9 +11882,8 @@ mod tests {
         );
 
         fs::remove_dir_all(volume.join("nested")).unwrap();
-        let error = successor_custody_inventory(&targets, true)
-            .expect_err("a tree under an absent parent is not proven gone");
-        assert!(error.to_string().contains("cannot prove"), "{error:#}");
+        let handoff = successor_custody_inventory(&targets, true).unwrap();
+        assert!(handoff.is_empty(), "{:?}", present(&handoff));
         let finishing = successor_custody_inventory(&targets, false).unwrap();
         assert_eq!(present(&finishing), vec![stranded_path]);
     }

@@ -1249,6 +1249,7 @@ pub(super) fn merge_records(mut a: TaskRecord, mut b: TaskRecord) -> TaskRecord 
         key.strip_prefix(TASK_NOTE_PREFIX)
             .is_none_or(|id| !field_marks.contains_key(&format!("{TASK_NOTE_FLUSHED_PREFIX}{id}")))
     });
+    notes::bound_flushed_marks(&mut field_marks);
     for (key, mark) in [
         (MARK_TITLE, title_mark),
         (MARK_STATUS, status_mark),

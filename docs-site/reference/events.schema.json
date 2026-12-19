@@ -1803,27 +1803,6 @@
         },
         {
           "type": "object",
-          "description": "An agent addressed a session idle past the configured cold-delivery window.\nNothing was injected or stored: waking it re-reads its whole context\nat full price, so the sender must choose that with `--wake-cold`.",
-          "required": [
-            "idle_ms",
-            "status"
-          ],
-          "properties": {
-            "idle_ms": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            },
-            "status": {
-              "type": "string",
-              "enum": [
-                "cold_target"
-              ]
-            }
-          }
-        },
-        {
-          "type": "object",
           "description": "An agent's message that only acknowledges, confirms or reports\nprogress. The global contract forbids that mail; each one costs the\nrecipient a full turn.",
           "required": [
             "status"

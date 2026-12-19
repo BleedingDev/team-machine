@@ -19,7 +19,6 @@ Options:
       --no-enter              Type the text without pressing Enter
       --priority              Skip the mail throttle and leave the current turn running
       --urgent                Mark urgent; verified human sends can interrupt the current turn
-      --wake-cold             Deliver even when the target has been idle over an hour and its prompt cache is cold
   -m, --message <MESSAGE>     Message text
       --stdin                 Read the message body from stdin (useful for heredocs and multiline messages)
       --attach <PATH>         Attach an image file, stored on the machine that owns the target session (repeatable)

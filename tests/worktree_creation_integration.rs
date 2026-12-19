@@ -270,6 +270,14 @@ fn managed_creation_uses_resolved_machine_root_and_preserves_recorded_roots() {
     fs::write(report, "[]").unwrap();
     let recovered = created_path(&add(&home, &repo, "recovered", true));
     assert_eq!(recovered.parent(), Some(external.as_path()));
+    // the fallback tree keeps its root after the volume answers again.
+    let removed = isolated_command(env!("CARGO_BIN_EXE_tm"), &home, &repo)
+        .args(["git", "worktree", "remove", "--json"])
+        .arg(&fallback)
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(!fallback.exists());
 }
 
 #[test]

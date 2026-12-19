@@ -837,7 +837,6 @@ pub(super) async fn apply_command_once(
                 control_kind: FedSendKind::Send,
                 priority,
                 bypass_attached_human,
-                wake_cold,
                 hold,
             } => {
                 let delivery = safe_send(
@@ -850,7 +849,6 @@ pub(super) async fn apply_command_once(
                         client_message_id,
                         bypass_attached_human,
                         priority,
-                        wake_cold,
                         hold,
                         actor: actor.clone(),
                     },
@@ -3531,7 +3529,6 @@ fn apply_local_command(session_id: &str, command: FedCommand) -> Result<()> {
                 machine: None,
                 text,
                 enter,
-                wake_cold: false,
             })?;
         }
         FedCommand::Send {
@@ -3552,7 +3549,6 @@ fn apply_local_command(session_id: &str, command: FedCommand) -> Result<()> {
                     machine: None,
                     selection: AnswerSelection::Text(text),
                     enter,
-                    wake_cold: false,
                 },
                 request_id,
             )?;

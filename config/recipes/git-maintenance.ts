@@ -1,4 +1,4 @@
-import { lock } from '../lib/maintenance'
+import { lock, turnWaiting } from '../lib/maintenance'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -15,6 +15,8 @@ const gib = 1024 ** 3
 const alertAfter = 24 * hour
 const looseBatch = 6700
 const stampPrefix = 'team-machine.maintenanceLastRun.'
+// set while compaction has a narrowed index published; the next pass restores the full index first.
+const narrowedKey = 'team-machine.maintenanceNarrowedAt'
 const heavyAttempt = 'team-machine.maintenanceLastAttempt.heavy'
 const fetchNegotiation = 'fetch.negotiationAlgorithm'
 const temporaryRefs = 'refs/full-clone-tmp/'
@@ -105,6 +107,8 @@ function repackArguments(packDir: string, budget: number, names: string[]): stri
 
 function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor: number, waitForVolume: boolean): Result {
   const result: Result = { operations: [] }
+  const hold = join(stateDir, 'maintenance-volume.hold')
+  if (existsSync(hold)) return { ...result, issue: 'volume maintenance on hold' }
   const recordIssue = (issue: string) => {
     result.issue = result.issue ? `${result.issue}; ${issue}` : issue
   }
@@ -164,14 +168,34 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
     // a partial clone's only index comes from compaction itself.
     const canCompact = indexEnabled && (existsSync(midx) || partial) && !existsSync(chain)
     const batch = tune('RepackBatchBytes', 1024 ** 3)
+    // a waiting transfer gets the volume between completed git commands, only where the full index
+    // stands: never inside a narrowed compaction or between a repack and the index of its packs.
+    // the rest of the pass waits for the next one.
+    let handedOver = false
+    const yieldToTransfer = () => {
+      handedOver ||= turnWaiting(stateDir, 'transfer')
+      if (handedOver) result.issue ??= 'handed the volume to a waiting transfer'
+      return handedOver
+    }
     const withVolume = (operation: () => void) => {
+      if (handedOver) return
       const path = join(stateDir, 'maintenance-volume.lock')
-      let fd = lock(path)
+      // a drain can mark its turn while we're queued on flock, then unlock between slices.
+      const acquire = (wait = false) => {
+        for (;;) {
+          while (wait && turnWaiting(stateDir, 'drain')) Bun.sleepSync(1000)
+          const fd = lock(path, wait)
+          if (fd === undefined || !turnWaiting(stateDir, 'drain')) return fd
+          closeSync(fd)
+          if (!wait) return
+        }
+      }
+      let fd = acquire()
       if (fd === undefined && waitForVolume) {
         const marker = join(stateDir, `worktree-delete.urgent.${process.pid}`)
         writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
         try {
-          fd = lock(path, true)
+          fd = acquire(true)
         } finally {
           rmSync(marker, { force: true })
         }
@@ -183,7 +207,8 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
       }
       held.push(fd)
       try {
-        operation()
+        if (existsSync(hold)) result.issue ??= 'volume maintenance on hold'
+        else operation()
       } finally {
         held.pop()
         closeSync(fd)
@@ -197,17 +222,29 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
       const write = ['multi-pack-index', 'write', '--no-bitmap']
       let narrowed = false
       const index = (indexes: string[]) => {
+        if (!narrowed) stamp(narrowedKey)
         narrowed = true
         run([...write, '--stdin-packs'], indexes.join('\n') + '\n')
       }
       const sidecar = (name: string) => join(packDir, name.slice(0, -4) + '.promisor')
+      // a waiting transfer takes the volume before a kind narrows the index or, after the slow verify,
+      // before its repack; the finally restores the full index. a compaction that already gave way once
+      // since its last completion runs through, so a stream of transfers cannot starve recovery.
+      const mayYield = last('compactYield') <= last('compact')
+      const giveWay = () => {
+        if (!mayYield || !yieldToTransfer()) return false
+        stamp(stampPrefix + 'compactYield')
+        return true
+      }
       try {
         for (const promisor of [true, false]) {
           const before = new Set(readdirSync(packDir))
           const indexes = [...before].filter(name => name.endsWith('.idx') && existsSync(sidecar(name)) === promisor)
           if (indexes.length < 2) continue
+          if (giveWay()) return
           index(indexes)
           run(['multi-pack-index', 'verify'])
+          if (giveWay()) return
           run(['-c', 'pack.threads=2', '-c', 'pack.windowMemory=256m', 'multi-pack-index', 'repack', `--batch-size=${batch}`])
           const folded = readdirSync(packDir).filter(name => name.endsWith('.idx') && !before.has(name) && !existsSync(sidecar(name)))
           if (promisor) {
@@ -217,13 +254,29 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
           // the fold reindexed every pack; expire against this kind alone.
           index([...indexes, ...folded])
           run(['multi-pack-index', 'expire'])
+          // the finally restores the full index before the lock is released.
+          if (promisor && yieldToTransfer()) return
         }
         stamp(stampPrefix + 'compact')
         result.operations.push('compact')
       } finally {
-        if (narrowed) run(write)
+        if (narrowed) restore()
       }
     })
+    const restore = () => {
+      run(['multi-pack-index', 'write', '--no-bitmap'])
+      run(['config', '--local', '--unset', narrowedKey])
+    }
+    // a window that ends a pass during compaction leaves its narrowed index published, and a restore
+    // killed mid-write leaves git's lock. this store's lock is held, so a lock file unchanged for a whole
+    // repository window has no live writer.
+    if (value(narrowedKey) !== undefined && !existsSync(chain)) withVolume(() => attempt('index restore', () => {
+      const lock = join(packDir, 'multi-pack-index.lock')
+      const left = statSync(lock, { throwIfNoEntry: false })
+      if (left && Date.now() - left.mtimeMs > repoMinutes * 60_000) rmSync(lock)
+      restore()
+      result.operations.push('index-restore')
+    }))
     if (recoveryFloor) {
       // recovery only needs the pack directory, not a walk of all loose objects.
       result.packs = names.filter(name => name.endsWith('.pack')).length
@@ -264,6 +317,7 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
         const budget = Math.min(batch, free) - looseBytes
         const keep = packBacklog && budget > 0 ? repackArguments(packDir, budget, names) : undefined
         if (compactDue) compact()
+        if (yieldToTransfer()) return
         attempt('packing', () => {
           if (keep && !(partial && hasIndex())) {
             run([...base, 'repack', '--geometric=2', '-d', '-l', '--no-pack-kept-objects', '--no-write-bitmap-index', '--no-write-midx', ...keep])
@@ -285,13 +339,14 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
       })
     }
 
-    if (hourlyDue) {
+    if (hourlyDue) withVolume(() => {
       // a killed fetch leaves its partial pack behind, and these clones run no gc to collect it.
       for (const name of names) if (name.startsWith('tmp_pack_') && age(name) > 24 * hour) rmSync(join(packDir, name), { force: true })
       attempt('temporary refs', () => {
         const pruned = pruneTemporaryRefs(run, entries)
         if (pruned) result.operations.push(`pruned ${pruned} full-clone temporary refs`)
       })
+      if (yieldToTransfer()) return
       maintenance(['--schedule=hourly'], [
         '-c', 'maintenance.pack-refs.enabled=true', '-c', 'maintenance.pack-refs.schedule=hourly',
       ])
@@ -299,7 +354,7 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
       stamp(stampPrefix + 'hourly')
       result.lastHourly = now
       result.operations.push('hourly')
-    }
+    })
 
     if (heavyDue) {
       withVolume(() => {
@@ -340,7 +395,7 @@ function runInWindow(
   return new Promise(resolve => {
     // the window's direct child stays interruptible even if the worker blocks in storage i/o.
     const child = spawn('tm', [
-      'window', 'run', kind, ...(kind === 'heavy' ? ['--narrow', '--cores', '1', '--max', `${repoMinutes}m`] : []),
+      'window', 'run', kind, ...(kind === 'heavy' ? ['--narrow', '--cores', '1', '--max', `${repoMinutes}m`, '--tree', repo] : []),
       '--local', '--timeout', '30s',
       ...(kind === 'heavy' && (recoveryFloor || admission === 'git-maintenance') ? ['--profile', 'git-maintenance'] : []),
       '--', '/bin/sh', '-c', '"$@" & wait "$!"', 'maintenance',
@@ -479,21 +534,32 @@ export default async function run({ ctx, args }: HookScriptInput): Promise<HookR
     const rows: RepoState[] = []
     const messages = []
     let buildFloor = 0
+    let homeFloor = 0
+    let jobDir: string | undefined
     let admission: Admission = 'heavy'
     const policy = spawnSync('tm', ['machine', 'policy', '--json'], { encoding: 'utf8' })
     if (policy.status === 0) {
       try {
-        const { minimum_free_disk_gib, heavy_windows, quiet } = JSON.parse(policy.stdout)
+        const { minimum_free_disk_gib, minimum_home_free_disk_gib, heavy_data_dir, heavy_windows, quiet } = JSON.parse(policy.stdout)
+        if (typeof heavy_data_dir === 'string') jobDir = heavy_data_dir
         if (heavy_windows === 0) admission = quiet === false ? 'git-maintenance' : 'quiet'
         if (typeof minimum_free_disk_gib === 'number' && Number.isFinite(minimum_free_disk_gib)) buildFloor = minimum_free_disk_gib
+        if (typeof minimum_home_free_disk_gib === 'number' && Number.isFinite(minimum_home_free_disk_gib)) homeFloor = minimum_home_free_disk_gib
       } catch {}
     }
+    // a repository on home is held to the home floor, and also to the job floor when the build volume is home too.
+    const homeDevice = statSync(ctx.loginHome).dev
+    const jobDevice = jobDir ? statSync(jobDir, { throwIfNoEntry: false })?.dev : homeDevice
+    const jobOnHome = jobDevice === undefined || jobDevice === homeDevice
+    const repoFloor = (repo: string) => statSync(repo, { throwIfNoEntry: false })?.dev !== homeDevice
+      ? buildFloor
+      : jobOnHome ? Math.max(buildFloor, homeFloor) : homeFloor
     let deferred: Result | undefined
     for (const repo of [...repos].sort((a, b) => missedSince(a) - missedSince(b))) {
       const prior = history.get(repo)
       if (retry && !prior?.missed) continue
       const { quietBlocked, ...result }: WindowResult = isAbsolute(repo)
-        ? deferred ?? await runInWindow(repo, ctx.stateDir, lockDir, buildFloor, admission, !!prior?.missed)
+        ? deferred ?? await runInWindow(repo, ctx.stateDir, lockDir, repoFloor(repo), admission, !!prior?.missed)
         : { operations: [], issue: 'repository registration must be an absolute path' }
       // one quiet request can block every clone, including those asking for a heavy window.
       if (quietBlocked) deferred = { operations: [], issue: `deferred: ${result.issue}` }
@@ -502,7 +568,6 @@ export default async function run({ ctx, args }: HookScriptInput): Promise<HookR
       if (retry) history.set(repo, row)
       const now = Math.floor(Date.now() / 1000)
       const overdue = row.lastDaily && now - row.lastDaily >= 24 * hour + alertAfter
-      // hourly maintenance can succeed while the volume lock blocks packing.
       if (!overdue && result.lastDaily !== 0 && !result.issue) continue
       const episode = prior?.missed ?? { since: now, alerted: false }
       const hourlyOverdue = row.lastHourly && now - row.lastHourly >= alertAfter

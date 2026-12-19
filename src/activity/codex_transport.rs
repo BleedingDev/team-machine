@@ -594,7 +594,7 @@ fn fire_pending_poll_steers(session_id: &str, state: &mut CodexSessionLogState) 
     for message in std::mem::take(&mut state.pending_poll_steers) {
         let session_id = session_id.to_string();
         thread::spawn(move || {
-            let _ = crate::commands::wait::deliver_wake(&session_id, &message, false);
+            let _ = crate::commands::wait::deliver_wake(&session_id, &message);
         });
     }
 }

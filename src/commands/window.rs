@@ -135,14 +135,42 @@ const POLICY_RETRIES: u32 = 120;
 /// how often an unchanged admission blocker is repeated to the caller.
 const WAIT_HEARTBEAT: Duration = Duration::from_secs(60);
 
+fn live_local_agent(machine_id: &str) -> bool {
+    let Some(id) = crate::authorization::current_session() else {
+        return false;
+    };
+    crate::authorization::local_actor(crate::session::now_ms()).is_ok_and(|actor| {
+        actor.kind == crate::authorization::ActorKind::AgentSession
+            && actor.id == id
+            && crate::session::load_record(&id).is_ok_and(|record| {
+                record.machine_id.as_deref() == Some(machine_id)
+                    && record.model.is_some()
+                    && crate::session::is_record_live(&record)
+            })
+    })
+}
+
 /// a profile's disk floor applies to both the job volume and home.
 fn profiled_policy(
     mut policy: crate::config_engine::MachinePolicy,
     profile: Option<&crate::config_engine::WindowProfile>,
+    continuing: bool,
 ) -> crate::config_engine::MachinePolicy {
     if let Some(floor) = profile.and_then(|p| p.minimum_free_disk_gib) {
         policy.minimum_free_disk_gib = floor;
         policy.minimum_home_free_disk_gib = floor;
+    } else if continuing
+        && let Some(percent) = policy
+            .existing_agent_disk_reserve_percent
+            .filter(|v| *v > 0.0 && *v < 100.0)
+    {
+        // both limits describe free space on the job volume. HOME keeps its independent floor.
+        let fraction = percent / 100.0;
+        policy.minimum_free_disk_gib *= fraction;
+        if policy.maximum_external_disk_used_percent > 0.0 {
+            policy.maximum_external_disk_used_percent =
+                100.0 - (100.0 - policy.maximum_external_disk_used_percent) * fraction;
+        }
     }
     if profile.is_some_and(|p| p.allow_when_heavy_disabled) {
         policy.heavy_windows = policy.heavy_windows.max(1);
@@ -185,6 +213,8 @@ pub struct GrantTerms {
     pub hold_cores: bool,
     pub queue_between_quiet_windows: bool,
     pub max_load_1m: Option<f64>,
+    /// the tree the job writes to: its volume, not the heavy data dir, takes the disk admission.
+    pub tree: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -867,7 +897,11 @@ fn run_in_window_terms(
     let timeout = duration(timeout_arg)?;
     let machine = crate::machine::Machine::load_or_init().context("loading machine identity")?;
     let (mut host_policy, mut configured) = local_window_config(&machine)?;
-    let mut policy = profiled_policy(host_policy.clone(), profile.as_ref());
+    let continuing = kind == WindowKind::Heavy
+        && !service
+        && host_policy.existing_agent_disk_reserve_percent.is_some()
+        && live_local_agent(machine.id());
+    let mut policy = profiled_policy(host_policy.clone(), profile.as_ref(), continuing);
     let starts_on_lending_host = policy.quiet_lending.is_some();
     let bound = match kind {
         WindowKind::Quiet => windows::exclusive_limit(
@@ -1074,7 +1108,7 @@ fn run_in_window_terms(
         // to waiters too.
         if policy_read.elapsed() >= POLICY_REREAD {
             (host_policy, configured) = local_window_config(&machine)?;
-            policy = profiled_policy(host_policy.clone(), profile.as_ref());
+            policy = profiled_policy(host_policy.clone(), profile.as_ref(), continuing);
             policy_read = Instant::now();
         }
         let admission_timeout = me.quiet_wait.map_or(timeout, |quiet| quiet.limit(&policy));
@@ -1112,13 +1146,35 @@ fn run_in_window_terms(
             continue;
         }
         draining = None;
-        // a quiet window uses the home volume for disk admission.
-        let quiet_policy =
-            (kind == WindowKind::Quiet).then(|| crate::config_engine::MachinePolicy {
+        // a quiet window uses the home volume for disk admission; a named tree uses its own.
+        let volume_policy = if kind == WindowKind::Quiet {
+            Some(crate::config_engine::MachinePolicy {
                 heavy_data_dir: None,
                 ..policy.clone()
-            });
-        let admission_policy = quiet_policy.as_ref().unwrap_or(&policy);
+            })
+        } else {
+            terms.tree.clone().map(|tree| {
+                // a tree on home is held to the home floor, and also to the job floor when the
+                // job volume is home too.
+                let on_home = windows::work_disk_is_home(&tree) == Some(true);
+                let job_on_home = policy
+                    .heavy_data_dir
+                    .as_deref()
+                    .is_none_or(|dir| windows::work_disk_is_home(dir) != Some(false));
+                crate::config_engine::MachinePolicy {
+                    minimum_free_disk_gib: match (on_home, job_on_home) {
+                        (true, true) => policy
+                            .minimum_free_disk_gib
+                            .max(policy.minimum_home_free_disk_gib),
+                        (true, false) => policy.minimum_home_free_disk_gib,
+                        (false, _) => policy.minimum_free_disk_gib,
+                    },
+                    heavy_data_dir: (!on_home).then_some(tree),
+                    ..policy.clone()
+                }
+            })
+        };
+        let admission_policy = volume_policy.as_ref().unwrap_or(&policy);
         let mut measured = measure(admission_policy)?;
         let quiet_queue = if kind == WindowKind::Quiet {
             let local_agents =
@@ -1388,6 +1444,7 @@ fn run_in_window_terms(
                         &policy,
                         live_agents.map(|agents| windows::heavy_admission_counts(state, agents)),
                         windows::light_heavy(me),
+                        me.service,
                     )
                 })
                 .flatten();
@@ -1494,6 +1551,8 @@ fn run_in_window_terms(
                 && !quiet_deferred
                 && let Decision::Wait(current) | Decision::Drain(current) = &decision
                 && !timed_out()
+                // a quiet loan lends the host to quiet work: heavy requests wait it out
+                && windows::quiet_loan_until_ms(&machine.id, measured.now_ms).is_none()
                 && let Some(reason) =
                     windows::watchdog::contended_wait(state, me, &policy, measured.now_ms, current)
             {
@@ -3223,9 +3282,13 @@ fn rank_windows<'a>(
             let reading = crate::admission::Reading::of(load);
             let idle = load.cpu_idle_percent.filter(|idle| idle.is_finite());
             if heavy {
-                if let Some(reason) =
-                    windows::heavy_limit_blocker(policy, windows.heavy_admission_counts, need.narrow)
-                        .or_else(|| windows.heavy_blocker_at(now_ms))
+                if let Some(reason) = windows::heavy_limit_blocker(
+                    policy,
+                    windows.heavy_admission_counts,
+                    need.narrow,
+                    false,
+                )
+                .or_else(|| windows.heavy_blocker_at(now_ms))
                 {
                     return wait(reason);
                 }
@@ -3273,6 +3336,7 @@ fn rank_windows<'a>(
             let floors = crate::admission::Floors {
                 free_disk_gib: 0.0,
                 home_free_disk_gib: minimum_home_free_disk_gib,
+                max_external_disk_used_percent: 0.0,
                 ..crate::placement::machine_floors(policy, "quiet-work")
             };
             if let Some(reason) = crate::admission::blocker(reading, floors) {
@@ -3979,7 +4043,7 @@ mod tests {
                     max_jobs: 1,
                     max_live_agents: 5,
                 }),
-                ..policy
+                ..policy.clone()
             };
             let rank_heavy = |narrow, cores| {
                 rank_windows(
@@ -4009,6 +4073,53 @@ mod tests {
             assert!(impossible[0].reason.contains("over the 6"));
             let narrow = rank_heavy(true, 7.0);
             assert_eq!(narrow[0].disposition, Disposition::Admit);
+        }
+
+        {
+            let mut host = machine("air-24", 90.0, 0, 0, false, false);
+            let load = host.load.as_mut().unwrap();
+            load.work_disk_is_home = Some(false);
+            load.disk_free_bytes = Some(150 << 30);
+            load.external_disk_total_bytes = Some(1_000 << 30);
+            let machines = vec![host];
+            let decisions = std::collections::BTreeMap::from([(
+                machines[0].machine_id.clone(),
+                serde_json::from_value(serde_json::json!({
+                    "decision": "allow", "reason": "healthy",
+                    "heavy_idle_percent": 0.0, "narrow_idle_percent": 0.0
+                }))
+                .unwrap(),
+            )]);
+            let rank = |cap, narrow| {
+                let policy = crate::config_engine::MachinePolicy {
+                    maximum_external_disk_used_percent: cap,
+                    ..policy.clone()
+                };
+                rank_windows(
+                    &machines,
+                    WindowKind::Heavy,
+                    "mc-other",
+                    &PlaceNeed {
+                        named: true,
+                        narrow,
+                        cores: 2.0,
+                        ..Default::default()
+                    },
+                    |machine| (&policy, &decisions[&machine.machine_id]),
+                    2_000,
+                    0,
+                )
+                .remove(0)
+            };
+            for narrow in [false, true] {
+                let full = rank(80.0, narrow);
+                assert_eq!(full.disposition, Disposition::Wait);
+                assert_eq!(
+                    full.reason,
+                    "external volume is 85.0% used, at or over the 80% cap"
+                );
+                assert_eq!(rank(0.0, narrow).disposition, Disposition::Admit);
+            }
         }
     }
 }

@@ -667,12 +667,16 @@ function readJournalRows(file: string): { tsMs: number; details?: { message?: st
   return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
 }
 
-function symbolicateRenderError(stack: string) {
+function installedBuildUUID() {
   const binary = join(installedApp, 'PeachCoreHost')
-  const uuid = existsSync(binary)
-    ? spawnSync('dwarfdump', ['--uuid', binary], { encoding: 'utf8', timeout: 5_000 }).stdout.match(/UUID: ([0-9A-F-]{36})/i)?.[1]
-    : undefined
-  const maps = uuid && join(out, 'ios', `OneJavaScriptSourceMaps-${uuid.toUpperCase()}.json`)
+  if (!existsSync(binary)) return
+  const result = spawnSync('dwarfdump', ['--uuid', binary], { encoding: 'utf8', timeout: 5_000 })
+  return result.stdout?.match(/UUID: ([0-9A-F-]{36})/i)?.[1]?.toUpperCase()
+}
+
+function symbolicateRenderError(stack: string) {
+  const uuid = installedBuildUUID()
+  const maps = uuid && join(out, 'ios', `OneJavaScriptSourceMaps-${uuid}.json`)
   if (!maps || !existsSync(maps)) return stack
   const stackFile = join(dir, 'render-error-stack.log')
   writeFileSync(stackFile, stack, { mode: 0o600 })
@@ -1004,8 +1008,6 @@ try {
   const { nativeSources, nativeSurface, nativeKey } = receipt
   const signed = join(directory, iosBundleId + '.app')
   const plist = join(signed, 'Info.plist')
-  mkdirSync(out, { recursive: true })
-  run('cp', ['-cRp', join(directory, 'ios'), out])
   await Promise.all([
     checkoutPhoneSource(framework.repo, framework.tree, frameworkSHA),
     checkoutPhoneSource(app.repo, app.tree, advertisedApp),
@@ -1054,7 +1056,10 @@ try {
   delete state.installAfter
   if (state.observed === pair) delete state.retryAfter
   save()
-  pruneBuildSymbols(join(out, 'ios'))
+  // the prepared directory owns the symbols until the install succeeds.
+  mkdirSync(out, { recursive: true })
+  run('cp', ['-cRp', join(directory, 'ios'), out])
+  pruneBuildSymbols(join(out, 'ios'), installedBuildUUID())
   // keep the logs of the last few builds so a failure stays readable after the next build starts
   const logs = readdirSync(dir).filter((name) => /^build-\d+\.log$/.test(name))
     .sort((x, y) => Number(y.slice(6, -4)) - Number(x.slice(6, -4)))

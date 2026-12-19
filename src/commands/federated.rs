@@ -106,8 +106,10 @@ impl DaemonClient {
         session: &str,
         load_fleet: impl FnOnce() -> Result<Self>,
     ) -> Result<Self> {
+        // a local historical collision is not a reason to fail: the fleet daemon prefers a live
+        // holder and still refuses a name with only history behind it.
         if (crate::session_id::is_canonical(session)
-            || crate::names::resolve_slug(session)?.is_none())
+            || matches!(crate::names::resolve_slug(session), Ok(None)))
             && crate::session::resolve_local_id(session)
                 .ok()
                 .is_some_and(|id| crate::session::load_record(&id).is_ok())
@@ -1291,7 +1293,6 @@ pub fn post_send(
     source_session: Option<&str>,
     client_message_id: Option<&str>,
     priority: crate::delivery::SendPriority,
-    wake_cold: bool,
 ) -> Result<crate::delivery::SendDelivery> {
     post_send_before_dispatch(
         session,
@@ -1301,7 +1302,6 @@ pub fn post_send(
         source_session,
         client_message_id,
         priority,
-        wake_cold,
         || Ok(()),
     )
 }
@@ -1339,7 +1339,6 @@ pub(crate) fn post_send_before_dispatch(
     source_session: Option<&str>,
     client_message_id: Option<&str>,
     priority: crate::delivery::SendPriority,
-    wake_cold: bool,
     before_dispatch: impl FnOnce() -> Result<()>,
 ) -> Result<crate::delivery::SendDelivery> {
     let not_delivered = crate::delivery::SendOutcome::NotDelivered.label();
@@ -1374,7 +1373,6 @@ pub(crate) fn post_send_before_dispatch(
             "source_session": source_session,
             "client_message_id": client_message_id,
             "priority": priority,
-            "wake_cold": wake_cold,
         }),
     )
     .map_err(|error| {
@@ -1414,28 +1412,6 @@ pub(crate) fn post_send_before_dispatch(
     })
 }
 
-/// the cold-target rule for text that does not pass through the daemon's send path as the agent:
-/// `tm session answer`, `tm session command` and a scheduled `tm session wake --in`. `delay_ms` is how
-/// long until the text lands. only an agent session's own call is checked, as the daemon does with
-/// `SendOrigin`.
-pub fn ensure_warm_target(session: &str, delay_ms: u64, wake_cold: bool) -> Result<()> {
-    if wake_cold || crate::authorization::current_session().is_none() {
-        return Ok(());
-    }
-    let record = resolve_session_record(session)?;
-    let now = crate::session::now_ms();
-    match crate::delivery::cold_idle_ms(&record, now, now.saturating_add(delay_ms)) {
-        Some(idle_ms) if delay_ms > 0 => anyhow::bail!(
-            "not scheduled: {session} would be idle {} when this wake fires, so its prompt cache would be cold and the wake would re-read its whole context at full cost. pass --wake-cold to schedule it anyway.",
-            crate::commands::format_age(idle_ms)
-        ),
-        Some(idle_ms) => {
-            anyhow::bail!("{}", crate::delivery::cold_target_refusal(session, idle_ms))
-        }
-        None => Ok(()),
-    }
-}
-
 pub fn get_session_view(session: &str, machine: Option<&str>) -> Result<Value> {
     ensure_local_session_machine(session, machine)?;
     let client = DaemonClient::load_for_session(session)?;
@@ -1445,7 +1421,16 @@ pub fn get_session_view(session: &str, machine: Option<&str>) -> Result<Value> {
 /// resolve a session reference (id, prefix, alias, or slug) to a SessionRecord. an ended local record
 /// can still share a bare name with a live peer.
 pub fn resolve_session_record(session: &str) -> Result<crate::session::SessionRecord> {
-    let resolved = crate::session::resolve_id(session)?;
+    let resolved = match crate::session::resolve_id(session) {
+        Ok(resolved) => resolved,
+        Err(_)
+            if !crate::session_id::is_canonical(session)
+                && crate::names::validate_explicit_slug(session).is_ok() =>
+        {
+            return remote_session_record(&DaemonClient::load_fleet()?, session);
+        }
+        Err(error) => return Err(error),
+    };
     let client = match crate::session::load_record(&resolved) {
         Ok(record)
             if record.state == crate::state::State::Exited
@@ -1457,8 +1442,15 @@ pub fn resolve_session_record(session: &str) -> Result<crate::session::SessionRe
         Ok(record) => return Ok(record),
         Err(_) => DaemonClient::load_for_session(session)?,
     };
+    remote_session_record(&client, session)
+}
+
+fn remote_session_record(
+    client: &DaemonClient,
+    session: &str,
+) -> Result<crate::session::SessionRecord> {
     let view = session_lookup_context(
-        get_session_view_with_client(&client, session, None),
+        get_session_view_with_client(client, session, None),
         session,
         None,
     )?;
@@ -1983,7 +1975,6 @@ mod tests {
                     Some(source),
                     None,
                     crate::delivery::SendPriority::Regular,
-                    false,
                 )
                 .unwrap();
                 assert_eq!(delivery, crate::delivery::SendDelivery::Delivered);

@@ -79,10 +79,13 @@ export function pruneBuildSymbols(iosOut: string, current?: string) {
     build.paths.push(path)
     builds.set(uuid, build)
   }
-  for (const [uuid, build] of [...builds].sort((a, b) => b[1].modified - a[1].modified).slice(15)) {
-    if (uuid === current) continue
-    for (const path of build.paths) rmSync(path, { recursive: true, force: true })
-  }
+  const stale = [...builds].sort((a, b) => b[1].modified - a[1].modified).slice(15).filter(([uuid]) => uuid !== current)
+  if (!stale.length) return
+  // retire them in one rename each; disk-cleanup's paced drain deletes the retired directory under the
+  // volume lock, holds and transfer turns (ops/disk.yaml retired preset).
+  const retired = join(iosOut, `.tm-retired-cache-${randomUUID()}`)
+  mkdirSync(retired)
+  for (const [, build] of stale) for (const path of build.paths) renameSync(path, join(retired, basename(path)))
 }
 
 async function runJob(job: Job) {
@@ -185,6 +188,8 @@ async function runJob(job: Job) {
       writeFileSync(join(delivery, 'receipt.json'), JSON.stringify(receipt))
       try {
         pruneBuildSymbols(join(output, 'ios'), uuid)
+        // the boot smoke's simulator build writes a map and symbols per image too.
+        pruneBuildSymbols(join(root, 'simulator', 'ios-simulator'))
       } catch (error) {
         console.warn('Phone builder retained old symbols:', error)
       }
@@ -225,7 +230,8 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
   }
   // a host without a GPU is `never` under `--gpu`; the rest are the Macs, and the typecheck-only job runs on every other host
   const macs = place('--gpu').filter(({ disposition }) => disposition !== 'never').map(({ label }) => label)
-  const eligible = place(...(build ? ['--min-os', '26'] : [])).filter(
+  // a native build writes ~10 GiB of outputs and symbols; a Mac near its 20 GiB heavy floor runs every phase 2-5x slower.
+  const eligible = place(...(build ? ['--min-os', '26', '--min-free-disk-gib', '30'] : [])).filter(
     (host) => !host.local && macs.includes(host.label) === Boolean(build),
   )
   const admitted = eligible.filter(({ disposition }) => disposition === 'admit')

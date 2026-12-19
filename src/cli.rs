@@ -99,9 +99,6 @@ pub struct SendRequest {
     /// same wire shape the mobile composer sends, so harnesses see one format.
     pub attachments: Vec<PathBuf>,
     pub priority: crate::delivery::SendPriority,
-    /// Deliver to a target idle past the prompt-cache window. Without it the
-    /// daemon refuses an agent's send to such a session as `cold_target`.
-    pub wake_cold: bool,
     /// Send without human presence verification (marked as an unverified shell).
     pub unverified: bool,
 }
@@ -112,8 +109,6 @@ pub struct CommandRequest {
     pub machine: Option<String>,
     pub text: String,
     pub enter: bool,
-    /// Deliver to a target idle past the prompt-cache window.
-    pub wake_cold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,8 +117,6 @@ pub struct AnswerRequest {
     pub machine: Option<String>,
     pub selection: AnswerSelection,
     pub enter: bool,
-    /// Deliver to a target idle past the prompt-cache window.
-    pub wake_cold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3650,6 +3643,12 @@ struct WindowRunArgs {
     max_load_1m: Option<f64>,
     #[arg(
         long,
+        value_name = "PATH",
+        help = "Tree the job writes to; disk admission (floors and the external used-percent cap) measures its volume instead of the heavy data dir"
+    )]
+    tree: Option<std::path::PathBuf>,
+    #[arg(
+        long,
         value_name = "NAME",
         help = "Apply the named windows.profiles entry from configuration (priority, memory, scopes, cores, niceness); explicit flags override it"
     )]
@@ -4376,12 +4375,6 @@ struct SendArgs {
     )]
     urgent: bool,
 
-    #[arg(
-        long,
-        help = "Deliver even when the target has been idle over an hour and its prompt cache is cold"
-    )]
-    wake_cold: bool,
-
     #[arg(short = 'm', long, help = "Message text")]
     message: Option<String>,
 
@@ -4517,12 +4510,6 @@ struct CommandArgs {
     no_enter: bool,
 
     #[arg(
-        long,
-        help = "Deliver even when the target has been idle over an hour and its prompt cache is cold"
-    )]
-    wake_cold: bool,
-
-    #[arg(
         value_name = "SLASH_COMMAND",
         required = true,
         trailing_var_arg = true,
@@ -4563,12 +4550,6 @@ struct AnswerArgs {
         help = "Answer with the pending question option whose label matches exactly"
     )]
     option_label: Option<String>,
-
-    #[arg(
-        long,
-        help = "Deliver even when the target has been idle over an hour and its prompt cache is cold"
-    )]
-    wake_cold: bool,
 
     #[arg(
         value_name = "TEXT",
@@ -7038,7 +7019,6 @@ fn session_invocation(command: SessionCommand) -> Result<Invocation> {
                 machine: answer.machine,
                 selection,
                 enter: !answer.no_enter,
-                wake_cold: answer.wake_cold,
             }))
         }
         SessionCommand::Slash(command) => Ok(Invocation::Command(CommandRequest {
@@ -7046,7 +7026,6 @@ fn session_invocation(command: SessionCommand) -> Result<Invocation> {
             machine: command.machine,
             text: command.text.join(" "),
             enter: !command.no_enter,
-            wake_cold: command.wake_cold,
         })),
         SessionCommand::Input(args) => {
             let (session, machine, bytes) = match args.command {
@@ -7489,6 +7468,7 @@ fn window_run_request(args: WindowRunArgs) -> Result<crate::commands::window::Wi
         min_idle,
         max_gpu_busy,
         max_load_1m,
+        tree,
         profile,
         prepare,
         priority,
@@ -7532,6 +7512,7 @@ fn window_run_request(args: WindowRunArgs) -> Result<crate::commands::window::Wi
             hold_cores,
             queue_between_quiet_windows,
             max_load_1m,
+            tree,
         },
         command,
     })
@@ -7710,7 +7691,6 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                 } else {
                     crate::delivery::SendPriority::Regular
                 },
-                wake_cold: send.wake_cold,
                 attachments: send.attach,
                 unverified: send.unverified,
             }))
@@ -8458,6 +8438,11 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                 && args.agent.is_none()
                 && snapshot.resolve_workflow(name).is_some()
             {
+                if args.dry_run {
+                    bail!(
+                        "`--dry-run` previews agent launches; `{name}` is a script, so pass its own input (e.g. `tm run {name} dry_run=true`) if it has one"
+                    );
+                }
                 let set = args.target[1..]
                     .iter()
                     .map(|pair| {

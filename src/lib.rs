@@ -218,9 +218,9 @@ pub fn entrypoint(build_identity: Option<&str>) {
 
     install_broken_pipe_handler();
     restore_blocking_output();
-    for (name, value) in serve::path_with_direct_git(false).into_iter().flatten() {
+    if let Some(path) = serve::path_with_direct_git(false) {
         // safety: no other thread has started yet.
-        unsafe { std::env::set_var(name, value) };
+        unsafe { std::env::set_var("PATH", path) };
     }
 
     let result = run();
@@ -374,7 +374,6 @@ fn send_to_session(
         request.source_session.as_deref(),
         message_id,
         request.priority,
-        request.wake_cold,
     );
     match delivery {
         Ok(delivery) => {
@@ -619,7 +618,6 @@ fn run() -> Result<i32> {
                 &session,
                 request.machine.as_deref(),
             )?;
-            commands::federated::ensure_warm_target(&session, 0, request.wake_cold)?;
             let code = match control::command(request.clone()) {
                 Ok(code) => code,
                 Err(local_err) => {
@@ -655,7 +653,6 @@ fn run() -> Result<i32> {
                 &session,
                 request.machine.as_deref(),
             )?;
-            commands::federated::ensure_warm_target(&session, 0, request.wake_cold)?;
             let code = match control::answer(request.clone()) {
                 Ok(code) => code,
                 Err(local_err) => {

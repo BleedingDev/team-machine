@@ -60,7 +60,7 @@ describe('messenger offline-queue delivery', () => {
     expect(state.pendingInboundRoutes()).toHaveLength(0)
   })
 
-  test.each(['offline', 'cold_target', 'bogus_future_status'])('%s stays pending on the retry route', async (status) => {
+  test.each(['offline', 'bogus_future_status'])('%s stays pending on the retry route', async (status) => {
     const { state, runtime, client, route, accepts } = await setup(status)
     await deliverInbound(client, runtime, route(), state, new Map())
     expect(route().status).toBe('pending')

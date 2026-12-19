@@ -383,7 +383,6 @@ pub(crate) fn step(
     let idle_duration_ms = now.saturating_sub(idle_since(&record));
     // record attempt before injection to prevent duplicate writes on crash; finish checks delivery only
     record_maintenance(&record, action, epoch, idle_duration_ms, false, None)?;
-    let cold = crate::delivery::cold_idle_ms(&record, now, now);
     // spend the epoch on ambiguous transport failures; retry only proven refusals
     let refusal = crate::control::inject_idle_action(&record, action, epoch)?;
     if let Some(reply) = refusal {
@@ -398,11 +397,6 @@ pub(crate) fn step(
         anyhow::bail!("idle maintenance: {reply}");
     }
     record_maintenance(&record, action, epoch, idle_duration_ms, true, None)?;
-    if (action == IdleAction::Nudge || action == IdleAction::StalledTurn)
-        && let Some(idle_ms) = cold
-    {
-        crate::delivery::record_cold_wake(&record, idle_ms)?;
-    }
     Ok(Some(action))
 }
 

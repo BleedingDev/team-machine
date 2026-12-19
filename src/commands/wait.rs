@@ -99,11 +99,6 @@ pub struct WakeRequest {
         help = "Wake after this long instead of now (max 12h)"
     )]
     pub delay: Option<String>,
-    #[arg(
-        long,
-        help = "Deliver even when the target has been idle over an hour and its prompt cache is cold"
-    )]
-    pub wake_cold: bool,
     #[arg(long, help = "Emit the result as JSON")]
     pub json: bool,
 }
@@ -2598,7 +2593,6 @@ fn deliver_result_wake(job: &mut WaitJob) -> Result<()> {
             None,
             Some(&client_message_id),
             crate::delivery::SendPriority::Regular,
-            true,
             || {
                 job.wake_pending = false;
                 *job = publish_wake_metadata(job)?;
@@ -4365,7 +4359,7 @@ fn list(json: bool, session: Option<String>, all: bool, full: bool) -> Result<i3
 }
 
 /// the one way a sleeping session is woken, shared by the supervisor and `tm session wake`. returns the daemon's line about the delivery and the exit code, so a caller can tell a landed wake from a refused one.
-pub fn deliver_wake(session_id: &str, message: &str, wake_cold: bool) -> Result<(String, i32)> {
+pub fn deliver_wake(session_id: &str, message: &str) -> Result<(String, i32)> {
     let delivery = crate::commands::federated::post_send(
         session_id,
         None,
@@ -4379,7 +4373,6 @@ pub fn deliver_wake(session_id: &str, message: &str, wake_cold: bool) -> Result<
             crate::federation::random_hex(6)
         )),
         crate::delivery::SendPriority::Regular,
-        wake_cold,
     );
     match delivery {
         Ok(delivery) => Ok((delivery.human_line(session_id), delivery.exit_code())),
@@ -4430,7 +4423,7 @@ pub fn run_wake(request: WakeRequest) -> Result<i32> {
             }
             return Ok(1);
         }
-        let (report, code) = deliver_wake(&session_id, message, request.wake_cold)?;
+        let (report, code) = deliver_wake(&session_id, message)?;
         if request.json {
             println!(
                 "{}",
@@ -4464,8 +4457,6 @@ pub fn run_wake(request: WakeRequest) -> Result<i32> {
         }
         return Ok(0);
     }
-    // the supervisor delivers as a service the daemon never checks, so the cold-target rule runs here against the target's idle time at firing.
-    crate::commands::federated::ensure_warm_target(&session_id, delay_ms, request.wake_cold)?;
     let seconds = delay_ms.div_ceil(1000);
     let started_at_ms = session::now_ms();
     let job = WaitJob {

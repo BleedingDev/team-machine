@@ -48,7 +48,6 @@ function settled(delivery: { status: string; reason?: string; question?: string 
   const row = settled({ status: 'offline', reason: 'target agent is gone' })
   assert(row.status === 'failed', 'terminal offline stays failed')
   assert(row.statusDetail === 'target agent is gone', 'terminal offline retains its reason')
-  assert(settled({ status: 'cold_target' }).status === 'failed', 'cold_target stays failed')
   assert(settled({ status: 'rejected_self' }).status === 'failed', 'rejected_self stays failed')
   assert(settled({ status: 'bogus_future_status' }).status === 'failed', 'unknown status fails closed')
 }

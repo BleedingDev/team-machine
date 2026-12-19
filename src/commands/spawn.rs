@@ -1465,7 +1465,6 @@ pub(crate) fn run_spawn_delivery(id: &str, file: &Path) -> Result<i32> {
                         read_stdin: false,
                         priority: crate::delivery::SendPriority::Regular,
                         attachments: Vec::new(),
-                        wake_cold: false,
                         unverified: false,
                     },
                     Some(actor),
@@ -6449,6 +6448,9 @@ fn resolve_spawn_candidate(
         required_harness,
         runner_admission: (!person || request.account.is_none()).then_some(&runner_admission),
         runner_group: false,
+        inherited_account: replacement.is_some()
+            && request.adopt_session_id.is_none()
+            && request.launch_account.is_some(),
         skip_prepare_home: false,
     };
     let runner = if let Some(runner) = request.runner.as_ref().filter(|_| ordered_strict.is_some())

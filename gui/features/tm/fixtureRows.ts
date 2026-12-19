@@ -111,7 +111,7 @@ const FIXTURE_AGENT_CATALOG: ApiAgentCatalog = {
       mode: 'control',
       capture_provider_raw: false,
       options: {
-        model: fixtureEnum('Model', [['gemini-4-neon', 'Neon'], ['gemini-4-hydrogen', 'Hydrogen']]),
+        model: fixtureEnum('Model', [['gemini-4-neon', 'Neon'], ['gemini-helium', 'Helium']]),
         effort: FIXTURE_EFFORT,
       },
       defaults: { model: 'gemini-4-neon', effort: 'medium' },
@@ -260,6 +260,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
     gpu_busy_percent: 20,
     memory_available_bytes: 16_000_000_000,
     disk_free_bytes: null,
+    external_disk_total_bytes: null,
     home_disk_free_bytes: null,
     windows: null,
     live_sessions: Object.values(mock.SESSIONS).filter(
@@ -344,7 +345,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
       models: Object.fromEntries(([
         ['haiku', 'claude', 'Haiku 5.5'], ['sonnet', 'claude', 'Sonnet 5.5'], ['opus', 'claude', 'Opus 5.5'], ['fable', 'claude', 'Fable 5.2'],
         ['luna', 'codex', 'Luna 6.1'], ['terra', 'codex', 'Terra 6.1'], ['sol', 'codex', 'Sol 6.2'], ['astra', 'codex', 'Astra 6.2'],
-        ['hydrogen', 'agy', 'Hydrogen'], ['neon', 'agy', 'Neon'],
+        ['helium', 'agy', 'Helium'], ['neon', 'agy', 'Neon'],
       ] as const).map(([name, provider, label]) => [name, { provider: `fixture-${provider}`, label, enabled: name !== 'astra' }])),
       scheduled_commands: [],
       context: null,

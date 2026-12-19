@@ -244,8 +244,6 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
       started: (input) => nextWriter.mutate(mutators.fleet_loop.started(input)).server,
       finish: (input) => nextWriter.mutate(mutators.fleet_loop.finish(input)).server,
     }, transport)
-    let claimed = Promise.withResolvers<void>()
-    let finished = Promise.withResolvers<void>()
     let schedulerNow = Date.now()
     const runner = createFleetLoopRunner({
       now: () => schedulerNow,
@@ -257,24 +255,15 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
       },
       currentKey: { epoch: 1, key: contentKey },
       daemon: { origin: 'http://127.0.0.1:1', headers: {} },
-      mutate: {
-        ...refreshed,
-        claim: async (input) => {
-          const result = await refreshed.claim(input)
-          claimed.resolve()
-          return result
-        },
-        finish: async (input) => {
-          const result = await refreshed.finish(input)
-          finished.resolve()
-          return result
-        },
-      },
+      mutate: refreshed,
     })
-    const bounded = (promise: Promise<void>) => Promise.race([
-      promise,
-      Bun.sleep(5_000).then(() => { throw new Error('scheduled fleet pass did not advance') }),
-    ])
+    const tick = () => {
+      runner.tick(view.data)
+      return Promise.race([
+        runner.settled(),
+        Bun.sleep(5_000).then(() => { throw new Error('scheduled fleet pass did not advance') }),
+      ])
+    }
     try {
       await edge.adminSQL('UPDATE fleet_loop SET next_run_at_ms = 1 WHERE loop_id = ?', ['production'])
       requireCloudMutationSuccess(await refreshed.claim({
@@ -286,25 +275,23 @@ test('fleet loop lease elects one machine, fails over, and fences the old runner
         lease_owner_machine_id: nextMachine, lease_expires_at_ms: 1, run_number: 3,
       })
       for (const runNumber of [4, 5]) {
-        runner.tick(view.data)
-        await bounded(claimed.promise)
+        expect(view.data[0]?.next_run_at_ms).toBeLessThanOrEqual(schedulerNow)
+        await tick()
         expect(view.data[0]).toMatchObject({ run_number: runNumber, state: 'leased' })
         expect(view.data[0]?.lease_token).not.toBe(nextToken)
-        runner.tick(view.data)
-        await bounded(finished.promise)
+        await tick()
         expect(view.data[0]).toMatchObject({
           run_number: runNumber, state: 'succeeded', lease_token: null,
         })
         expect(view.data[0]?.next_run_at_ms).toBeGreaterThan(Date.now())
+        if (runNumber === 5) break
         // advance the edge's due time instead of waiting a minute in the test.
         await edge.adminSQL('UPDATE fleet_loop SET next_run_at_ms = 1 WHERE loop_id = ?', ['production'])
         await transport.flush()
         schedulerNow += 10_001
-        claimed = Promise.withResolvers<void>()
-        finished = Promise.withResolvers<void>()
       }
     } finally {
-      runner.stop()
+      await runner.stop()
       view.destroy()
     }
 

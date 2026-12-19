@@ -277,11 +277,6 @@ export async function pullHttpPullTransports(
   return (await loadZeroLive()).pullHttpPullTransports(...args)
 }
 
-export async function waitForZeroReady(timeoutMs = 6_000): Promise<void> {
-  const mod = loadedLive ?? (await loadZeroLive())
-  return mod.waitForZeroReady(timeoutMs)
-}
-
 export const ProvideZero = memo(function ProvideZero({ children }: { children: ReactNode }) {
   const conformanceScenario = useConformanceScenario()
   const inert = frozenDemo || demoFixtureEnabled() || fixtureRowsEnabled() || !!conformanceScenario

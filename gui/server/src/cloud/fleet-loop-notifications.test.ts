@@ -119,7 +119,6 @@ test('pending feedback reaches only its standing consumer, dedupes retries, and 
   expect(receipt?.body?.text).toContain('Production probe exited 2')
   expect(f.requests.find((r) => r.path === '/api/tasks' && r.body)?.body?.assignees).toEqual(['service-ops'])
   expect(receipt?.body?.priority).toBeUndefined()
-  expect(receipt?.body?.wake_cold).toBeUndefined()
   expect(receipt?.body?.bypass_attached_human).toBeUndefined()
   expect(await f.run({ run_number: 2, consecutive_failures: 1, last_task_id: 'incident-1' }))
     .toMatchObject({ outcome: 'failed', task_id: 'incident-1' })
@@ -133,7 +132,7 @@ test('pending feedback reaches only its standing consumer, dedupes retries, and 
   expect(f.requests.some((r) => r.path === '/api/alerts' || r.path === '/api/spawn')).toBe(false)
 })
 
-test.each(['offline', 'cold_target', 'rejected_self', 'unknown'])('consumer refusal %s is durable and never alerts the owner', async (status) => {
+test.each(['offline', 'rejected_self', 'unknown'])('consumer refusal %s is durable and never alerts the owner', async (status) => {
   const f = await fixture({ delivery: { status, reason: 'consumer unavailable' } })
   const result = await f.run()
   expect(result).toMatchObject({ outcome: 'failed', task_id: 'incident-1' })

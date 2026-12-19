@@ -44,8 +44,9 @@ export async function createNativeTeamMachineZero(options: {
     authData: null,
     environment: 'client',
   })
-  const orez = createOrezTransport({
-    server: options.server,
+  // the route can move (LAN, tunnel) under one store; requests follow it in place.
+  const route = (server: string) => createOrezTransport({
+    server,
     appID: 'zero',
     schemaVersion: '1',
     wake: cloud ? { getToken: cloud.getWakeToken } : { auth: () => auth },
@@ -96,8 +97,11 @@ export async function createNativeTeamMachineZero(options: {
       return response
     },
   })
+  let server = options.server
+  let orez = route(server)
   const transport: typeof orez = {
-    ...orez,
+    pull: (...args) => orez.pull(...args),
+    push: (...args) => orez.push(...args),
     subscribeWake(identity, request) {
       const gated = gateLiveWake(request)
       let silenceTimer: ReturnType<typeof setTimeout> | undefined
@@ -168,5 +172,11 @@ export async function createNativeTeamMachineZero(options: {
     dispose()
     return remove()
   }
-  return Object.assign(adapter, { reconnect: recovery.reconnect, enableSync })
+  const setServer = (next: string) => {
+    if (next === server) return
+    server = next
+    orez = route(next)
+    void recovery.reconnect(auth).catch(() => {})
+  }
+  return Object.assign(adapter, { reconnect: recovery.reconnect, enableSync, setServer })
 }

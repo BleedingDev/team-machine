@@ -186,6 +186,7 @@ export const TEAM_MACHINE_CLOUD_COLUMNS = {
       'gpu_busy_percent',
       'memory_available_bytes',
       'disk_free_bytes',
+      'external_disk_total_bytes',
       'home_disk_free_bytes',
       'windows',
       'live_sessions',

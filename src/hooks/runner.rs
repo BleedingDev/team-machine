@@ -249,7 +249,6 @@ pub(crate) fn execute(
                     Some("service:hooks"),
                     None,
                     crate::delivery::SendPriority::Regular,
-                    false,
                 )
                 .map(|_| ())
             } else {

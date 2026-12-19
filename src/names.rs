@@ -16,7 +16,7 @@ use crate::paths;
 pub fn register_slug(base_slug: &str, session_id: &str) -> Result<String> {
     paths::validate_session_id(session_id)?;
     let base = safe_generated_slug(base_slug)?;
-    register_canonical_slug(&base, session_id, false, false)
+    register_canonical_slug(&base, session_id, false, false, None)
 }
 
 /// explicit names are strict: reserved query names and canonical-id-like values are
@@ -24,7 +24,8 @@ pub fn register_slug(base_slug: &str, session_id: &str) -> Result<String> {
 pub fn register_explicit_slug(slug: &str, session_id: &str) -> Result<String> {
     paths::validate_session_id(session_id)?;
     validate_explicit_slug(slug)?;
-    register_canonical_slug(slug, session_id, true, false)
+    let ended_elsewhere = fleet_ended_holder(slug, &[session_id], fleet_reports_ended)?;
+    register_canonical_slug(slug, session_id, true, false, ended_elsewhere.as_deref())
 }
 
 pub(crate) const EXACT_LAUNCH_SLUG_ENV: &str = "TM_EXACT_LAUNCH_SLUG";
@@ -38,11 +39,13 @@ pub(crate) fn pin_launch_slug(
             .with_context(|| format!("`--slug {raw}` has no usable slug characters"))?;
         validate_explicit_slug(&slug)?;
         crate::note!("phase record_slug_claim");
+        let ended_elsewhere = fleet_ended_holder(&slug, &[&record.id], fleet_reports_ended)?;
         register_canonical_slug(
             &slug,
             &record.id,
             true,
             std::env::var_os(EXACT_LAUNCH_SLUG_ENV).is_some(),
+            ended_elsewhere.as_deref(),
         )?
     } else if record.slug.is_none()
         && let Some(agent) = record.agent.as_deref()
@@ -99,9 +102,9 @@ pub(crate) fn launch_slug_is_reserved(slug: &str) -> Result<bool> {
 }
 
 pub(crate) fn refuse_held_launch_slug(slug: &str) -> Result<()> {
-    let path = slugs_path()?;
-    if let Some(holder) = read_registry_shared(&path)?.current.get(slug)
-        && !holder_has_ended(holder)
+    let ended_elsewhere = fleet_ended_holder(slug, &[], fleet_reports_ended)?;
+    if let Some(holder) = read_registry_shared(&slugs_path()?)?.current.get(slug)
+        && !holder_has_ended(holder, ended_elsewhere.as_deref())
     {
         bail!(
             "slug `{slug}` is held by session `{holder}`; use another slug or `tm session respawn {holder}`"
@@ -121,6 +124,7 @@ fn register_canonical_slug(
     session_id: &str,
     explicit: bool,
     exact: bool,
+    ended_elsewhere: Option<&str>,
 ) -> Result<String> {
     let path = slugs_path()?;
     let _lock = NamesLock::acquire(&path.with_extension("lock"))?;
@@ -139,7 +143,7 @@ fn register_canonical_slug(
     loop {
         match registry.current.get(&candidate).map(String::as_str) {
             Some(existing) if existing == session_id => break,
-            Some(existing) if explicit && holder_has_ended(existing) => {
+            Some(existing) if explicit && holder_has_ended(existing, ended_elsewhere) => {
                 let existing = existing.to_string();
                 registry.current.remove(&candidate);
                 add_historical_claim(&mut registry, &candidate, &existing);
@@ -187,33 +191,77 @@ fn register_canonical_slug(
     Ok(candidate)
 }
 
-/// an unknown record counts as live, so a name is never taken on a guess.
-fn holder_has_ended(session_id: &str) -> bool {
-    crate::session::load_record(session_id)
-        .is_ok_and(|record| !crate::session::is_record_live(&record))
+/// an unknown record counts as live, so a name is never taken on a guess; a holder that runs
+/// elsewhere has ended only when the fleet reported it (`ended_elsewhere`).
+fn holder_has_ended(session_id: &str, ended_elsewhere: Option<&str>) -> bool {
+    match crate::session::load_record(session_id) {
+        Ok(record) => !crate::session::is_record_live(&record),
+        Err(_) => ended_elsewhere == Some(session_id),
+    }
 }
 
-/// move `slug` from `predecessor` to its committed `successor`. only the proven pair moves
-/// (the registry must name the predecessor, or already the successor on replay).
+/// the holder of `slug` when it has no record here and the fleet reports it ended. read before
+/// the names lock, so the lock never waits on the network.
+fn fleet_ended_holder(
+    slug: &str,
+    skip: &[&str],
+    fleet_ended: impl Fn(&str) -> bool,
+) -> Result<Option<String>> {
+    let holder = read_registry_shared(&slugs_path()?)?
+        .current
+        .get(slug)
+        .cloned();
+    Ok(holder.filter(|id| {
+        !skip.contains(&id.as_str()) && crate::session::load_record(id).is_err() && fleet_ended(id)
+    }))
+}
+
+fn fleet_reports_ended(session_id: &str) -> bool {
+    let timeout = std::time::Duration::from_secs(3);
+    crate::commands::federated::DaemonClient::load_fleet_with_timeout(Some(timeout))
+        .and_then(|client| {
+            crate::commands::federated::get_session_view_with_client_and_timeout(
+                &client, session_id, None, timeout,
+            )
+        })
+        .is_ok_and(|view| view.get("state").and_then(|state| state.as_str()) == Some("exited"))
+}
+
+/// move `slug` from `predecessor` to its committed `successor`. the registry must name the
+/// predecessor, the successor on replay, or a holder that has ended; a live holder keeps it.
 pub fn transfer_slug_to_successor(
     slug: &str,
     predecessor: &str,
     successor: &str,
 ) -> Result<Option<String>> {
+    transfer_slug(slug, predecessor, successor, fleet_reports_ended)
+}
+
+fn transfer_slug(
+    slug: &str,
+    predecessor: &str,
+    successor: &str,
+    fleet_ended: impl Fn(&str) -> bool,
+) -> Result<Option<String>> {
     validate_explicit_slug(slug)?;
+    let ended_elsewhere = fleet_ended_holder(slug, &[predecessor, successor], fleet_ended)?;
     let path = slugs_path()?;
     let _lock = NamesLock::acquire(&path.with_extension("lock"))?;
     let shared = read_registry_shared(&path)?;
     let holder = shared.current.get(slug).map(String::as_str);
-    match holder {
+    let displaced = match holder {
         Some(owner) if owner == successor => return Ok(Some(slug.to_string())),
-        Some(owner) if owner == predecessor => {}
+        Some(owner)
+            if owner == predecessor || holder_has_ended(owner, ended_elsewhere.as_deref()) =>
+        {
+            owner.to_string()
+        }
         _ => return Ok(None),
-    }
+    };
     let mut registry = (*shared).clone();
     registry.current.remove(slug);
-    add_historical_claim(&mut registry, slug, predecessor);
-    ensure_suffixed_historical_alias(&mut registry, slug, predecessor);
+    add_historical_claim(&mut registry, slug, &displaced);
+    ensure_suffixed_historical_alias(&mut registry, slug, &displaced);
     let prior = registry
         .current
         .iter()
@@ -584,6 +632,27 @@ mod tests {
 
     fn with_home_path<F: FnOnce(&std::path::Path)>(test: F) {
         crate::test_env::with_temp_team_machine_home(test);
+    }
+
+    #[test]
+    fn successor_takes_a_name_from_a_holder_that_ended_on_another_machine() {
+        with_home(|| {
+            // a session that ran elsewhere still holds the name here and has no record here
+            register_explicit_slug("landing-owner", "m167985").unwrap();
+            let live = transfer_slug("landing-owner", "r402538", "s355541", |_| false).unwrap();
+            assert_eq!(live, None);
+            assert_eq!(
+                lookup_slug("landing-owner").unwrap().as_deref(),
+                Some("m167985")
+            );
+
+            let ended = transfer_slug("landing-owner", "r402538", "s355541", |id| id == "m167985");
+            assert_eq!(ended.unwrap().as_deref(), Some("landing-owner"));
+            assert_eq!(
+                lookup_slug("landing-owner").unwrap().as_deref(),
+                Some("s355541")
+            );
+        });
     }
 
     #[test]

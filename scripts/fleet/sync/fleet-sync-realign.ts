@@ -765,13 +765,18 @@ Validation: none (preservation only)`)
     requireOk(spec.machine === (environment.FLEET_SYNC_MACHINE || host) && spec.repo === this.repo && spec.branch === this.want, 'unsupported lock guard scope')
     requireOk(this.branch === this.want, 'unsupported branch for lock recovery')
     const gd = this.gd
-    const lock = join(gd, 'index.lock')
+    // an index lock is empty; a main ref lock holds the one object id its interrupted update was about to write.
+    const name = spec.lock ?? 'index.lock'
+    requireOk(name === 'index.lock' || name === 'refs/heads/main.lock', 'unsupported lock guard file')
+    const lock = join(gd, name)
+    const base = basename(name)
     const st = entry(lock)
     if (!st) return ''
     requireOk(st.isFile(), 'not a regular file')
     const op = this.operation(gd)
     requireOk(!op, `${op} in progress`)
-    requireOk(st.size === 0n && readFileSync(lock).length === 0, 'nonempty')
+    const body = readFileSync(lock, 'utf8')
+    requireOk(name === 'index.lock' ? st.size === 0n && !body : /^[0-9a-f]{40}(?:[0-9a-f]{24})?\n$/.test(body), 'unexpected contents')
     const identity = `${spec.inode} ${spec.mtime} ${spec.size}`
     requireOk(lockIdentity(lock) === identity, 'identity changed')
     const holder = this.lockHolder(lock)
@@ -783,8 +788,8 @@ Validation: none (preservation only)`)
     const lockArchive = statSync(asideDir).dev === Number(st.dev) ? asideDir : join(gd, 'tm-realign-aside')
     const aside = join(lockArchive, `${host}:${this.repo}-${stamp().slice(0, -2)}`)
     mkdirSync(aside, { recursive: true })
-    const preserved = join(aside, `index.lock.preserved.inode-${spec.inode}.mtime-${spec.mtime}`)
-    const retired = join(aside, `index.lock.retired.inode-${spec.inode}.mtime-${spec.mtime}`)
+    const preserved = join(aside, `${base}.preserved.inode-${spec.inode}.mtime-${spec.mtime}`)
+    const retired = join(aside, `${base}.retired.inode-${spec.inode}.mtime-${spec.mtime}`)
     try { linkSync(lock, preserved) } catch { copyIndex(lock, preserved) }
     try {
       requireOk(sameFile(lock, preserved), 'preservation mismatch')
@@ -795,13 +800,13 @@ Validation: none (preservation only)`)
       throw error
     }
     requireOk(sameFile(preserved, retired), 'retire mismatch')
-    const receipt = join(aside, 'index.lock.receipt.json')
+    const receipt = join(aside, `${base}.receipt.json`)
     writeFileSync(receipt, JSON.stringify({
       worker: 2, host, repo: this.repo, branch: this.want, guard: spec,
       identity: { inode: spec.inode, mtime: spec.mtime, size: spec.size },
       preserved, retired, at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
     }) + '\n')
-    return `retired orphan index.lock inode ${spec.inode} (receipt ${receipt})`
+    return `retired orphan ${base} inode ${spec.inode} (receipt ${receipt})`
   }
 
   clearFinishedMerge(gd: string) {
@@ -1417,9 +1422,9 @@ working sha256 ${spec.working_sha256} saved blob ${saved}; HEAD and origin blob 
       }
 
       const salvage = async (failure: string) => {
-        const failedAt = existsSync(this.salvageFailed) ? Number(readFileSync(this.salvageFailed, 'utf8').trim()) : 0
-        if (epoch() - failedAt < salvageRetryAfter) {
-          return answer(`${failure}, salvage held after a failed attempt until ${new Date((failedAt + salvageRetryAfter) * 1000).toISOString()}`)
+        const [failedAt, lastError] = existsSync(this.salvageFailed) ? readFileSync(this.salvageFailed, 'utf8').split('\n') : ['0']
+        if (epoch() - Number(failedAt) < salvageRetryAfter) {
+          return answer(`${failure}, salvage held after a failed attempt${lastError ? ` (${lastError})` : ''} until ${new Date((Number(failedAt) + salvageRetryAfter) * 1000).toISOString()}`)
         }
         try {
           const result = await this.salvageAsidingIgnored()
@@ -1428,8 +1433,8 @@ working sha256 ${spec.working_sha256} saved blob ${saved}; HEAD and origin blob 
           return answer(result.archive ? `realigned ${behind} (ignored collisions set aside in ${result.archive})` : `salvaged ${result.branch}`)
         } catch (error) {
           mkdirSync(stateDir, { recursive: true })
-          writeFileSync(this.salvageFailed, `${epoch()}\n`)
           const detail = lineError(errorMessage(error), 200)
+          writeFileSync(this.salvageFailed, `${epoch()}\n${detail}\n`)
           return answer(`${failure}, salvage failed${detail ? ': ' + detail : ''}`)
         }
       }

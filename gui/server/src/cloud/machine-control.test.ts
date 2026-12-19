@@ -125,7 +125,7 @@ test('daemon client forwards urgent sends and their cold-wake override', async (
       return Response.json({ status: 'delivered' })
     }) as unknown as typeof fetch,
   })
-  const payload = { text: 'prod down', priority: 'urgent', wake_cold: true }
+  const payload = { text: 'prod down', priority: 'urgent' }
   await daemon.applyCommand(envelope, payload, 'device-1')
   expect(bodies).toEqual([{ ...payload, client_message_id: 'command-1' }])
 })

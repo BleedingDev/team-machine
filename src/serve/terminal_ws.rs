@@ -2556,7 +2556,6 @@ pub(super) async fn ws_connection(
                         client_message_id: None,
                         bypass_attached_human: false,
                         priority: SendPriority::Regular,
-                        wake_cold: false,
                         hold: None,
                         actor: actor.clone(),
                     },
@@ -3309,7 +3308,6 @@ async fn ws_route_control(
                 control_kind: FedSendKind::Command,
                 priority: SendPriority::Regular,
                 bypass_attached_human: false,
-                wake_cold: false,
                 hold: None,
             },
             _ => FedCommand::Send {
@@ -3320,7 +3318,6 @@ async fn ws_route_control(
                 control_kind: FedSendKind::Send,
                 priority: SendPriority::Regular,
                 bypass_attached_human: false,
-                wake_cold: false,
                 hold: None,
             },
         };

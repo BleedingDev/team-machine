@@ -54,31 +54,6 @@ else
 fi
 set +f
 
-# a login shell can put another git ahead of the daemon's direct-git link.
-# discard the link's paths, leaving different overrides intact.
-direct_git=${TM_HOME:-$HOME/.team-machine}/direct-git/git
-if [ -n "${GIT_EXEC_PATH:-}" ] && [ -L "$direct_git" ] && ! [ "$real_git" -ef "$direct_git" ]; then
-  direct_usr=$(dirname "$(dirname "$(readlink "$direct_git")")")
-  [ "$GIT_EXEC_PATH" != "$direct_usr/libexec/git-core" ] || unset GIT_EXEC_PATH
-  [ "${GIT_TEMPLATE_DIR:-}" != "$direct_usr/share/git-core/templates" ] || unset GIT_TEMPLATE_DIR
-fi
-
-# the daemon's direct-git link points at an Xcode git whose helper and
-# template paths are compiled in as /Applications/Xcode.app, so a session that
-# inherited the link's PATH without GIT_EXEC_PATH (started under an older
-# daemon) breaks https remotes once Xcode has another name. name them from
-# the link's target, as the daemon does.
-case $real_git in
-  */direct-git/git)
-    if [ -z "${GIT_EXEC_PATH:-}" ] && [ -L "$real_git" ]; then
-      usr=$(dirname "$(dirname "$(readlink "$real_git")")")
-      if [ -d "$usr/libexec/git-core" ]; then
-        export GIT_EXEC_PATH="$usr/libexec/git-core" GIT_TEMPLATE_DIR="$usr/share/git-core/templates"
-      fi
-    fi
-    ;;
-esac
-
 sub=
 takes_value=false
 for arg do

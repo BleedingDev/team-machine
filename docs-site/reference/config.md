@@ -210,8 +210,8 @@ Placement, windows, disk floors, execution targets, machine overrides and the en
 | `projects` | object | Fields: `roots`, `trusted` |
 | `runner_groups` | map<string, object[] \| object> | Default: `{}` |
 | `schema` | integer |  |
-| `search` | object | How long the derived search index keeps conversation events. Session headers, titles and summaries outlive the window, so an older session stays findable by what it was about; only its per-event text ages out. Unset keeps the compiled maximum so the index is always bounded. |
-| `session` | object | Fields: `finish_grace_ms`, `finish_backstop_idle_ms`, `finish_notify_retry_ms`, `restart_death_window_ms`, `cold_delivery_idle_ms` |
+| `search` | object | How long the derived search index keeps a session after its last activity. Past its window a session leaves the index entirely: header, conversation, summaries and bookkeeping. Agent sessions keep `retention_days`, which also ages conversation events out of sessions still kept; job sessions (shell and other commands) keep `job_retention_days`. Unset keeps the compiled defaults so the index is always bounded. |
+| `session` | object | Fields: `finish_grace_ms`, `finish_backstop_idle_ms`, `finish_notify_retry_ms`, `restart_death_window_ms` |
 | `tasks` | object | Task storage authority. New lanes use machine-local files by default. |
 | `terminal` | object | Fields: `history_page_kb`, `scrollback_mb`, `pty_log_max_mb` |
 | `windows` | object | Resource window policy (plans/fleet-policy.md §3): the quiet bound, the idle-heavy lending preference, and the generic dispatcher path mac work routes through. Portable work goes to automatic execution (`execution`). Empty is neutral: no dispatcher means no forced routing, and the bounds below are the minute-scale admission limits, not owner checkout paths. The dispatcher path resolves against HOME when relative. |
@@ -340,17 +340,17 @@ The order surfaces offer profiles, runners and groups in. Anything a list does n
 
 #### `search`
 
-How long the derived search index keeps conversation events. Session headers, titles and summaries outlive the window, so an older session stays findable by what it was about; only its per-event text ages out. Unset keeps the compiled maximum so the index is always bounded.
+How long the derived search index keeps a session after its last activity. Past its window a session leaves the index entirely: header, conversation, summaries and bookkeeping. Agent sessions keep `retention_days`, which also ages conversation events out of sessions still kept; job sessions (shell and other commands) keep `job_retention_days`. Unset keeps the compiled defaults so the index is always bounded.
 
 | Key | Type | Notes |
 | --- | --- | --- |
+| `job_retention_days` | integer |  |
 | `retention_days` | integer |  |
 
 #### `session`
 
 | Key | Type | Notes |
 | --- | --- | --- |
-| `cold_delivery_idle_ms` | integer | Idle age at which an agent send requires explicit permission to wake a cold session. |
 | `finish_backstop_idle_ms` | integer | Idle time before finishing a consenting child; zero or absent disables the ordinary backstop. |
 | `finish_grace_ms` | integer | Wait after a finish mark before closing; absent leaves closure to an explicit grace. |
 | `finish_notify_retry_ms` | integer | Wait before retrying a finish notice the CLI did not send; absent disables retries. |

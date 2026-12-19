@@ -2653,6 +2653,7 @@ mod tests {
                         home: dir.join(format!("claude-{name}")),
                         display_email: None,
                         sign_in: None,
+                        unsupported_models: Vec::new(),
                     },
                 )
             };
@@ -2826,6 +2827,7 @@ mod tests {
                             home: muse_home,
                             display_email: None,
                             sign_in: None,
+                            unsupported_models: Vec::new(),
                         },
                     )]),
                 },

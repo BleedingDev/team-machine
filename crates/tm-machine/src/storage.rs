@@ -81,15 +81,7 @@ pub fn free_bytes_at(path: &Path) -> Option<u64> {
     capacity_at(path).map(|(_, free)| free)
 }
 
-/// the mount is the kernel's `f_mntonname` (macOS) or the longest matching local mount (linux), so a refusal names the filesystem that supplied the reading.
-pub fn free_space_at(path: &Path) -> Option<(u64, std::path::PathBuf)> {
-    let free = free_bytes_at(path)?;
-    Some((
-        free,
-        volume_mount_at(path).unwrap_or_else(|| path.to_path_buf()),
-    ))
-}
-
+/// the kernel's `f_mntonname` (macOS) or the longest matching local mount (linux), so a refusal names the filesystem that supplied the reading.
 pub fn volume_mount_at(path: &Path) -> Option<std::path::PathBuf> {
     volume_mount(path)
 }
@@ -132,8 +124,9 @@ fn u64_from(value: impl Into<u64>) -> u64 {
     value.into()
 }
 
+/// total and available bytes of the filesystem holding `path`, read now.
 #[cfg(target_os = "macos")]
-fn capacity_at(path: &Path) -> Option<(u64, u64)> {
+pub fn capacity_at(path: &Path) -> Option<(u64, u64)> {
     let stat = statfs_at(path)?;
     let block_size = u64::from(stat.f_bsize);
     if block_size == 0 || stat.f_blocks == 0 {
@@ -146,7 +139,7 @@ fn capacity_at(path: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn capacity_at(path: &Path) -> Option<(u64, u64)> {
+pub fn capacity_at(path: &Path) -> Option<(u64, u64)> {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
@@ -327,6 +320,6 @@ fn filesystem_identity(_path: &Path) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn capacity_at(_path: &Path) -> Option<(u64, u64)> {
+pub fn capacity_at(_path: &Path) -> Option<(u64, u64)> {
     None
 }

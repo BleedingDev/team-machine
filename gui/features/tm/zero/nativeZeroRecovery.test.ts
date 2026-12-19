@@ -90,6 +90,9 @@ test('a daemon replica rejection replaces the client and preserves the old journ
   const same = acquireNativeZero(target)
   expect(same.entry).toBe(initial.entry)
   same.release()
+  const moved = acquireNativeZero({ ...target, server: 'http://192.0.2.2:12345/zero' })
+  expect(moved.entry).toBe(initial.entry)
+  moved.release()
 
   const error = new Error('CLIENT_STATE_NOT_FOUND: server acknowledgement exceeds local journal (op=beginPull)')
   opens[0]!.onError(error)

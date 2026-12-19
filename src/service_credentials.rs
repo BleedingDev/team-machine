@@ -204,7 +204,6 @@ pub(crate) fn send(mut request: crate::cli::SendRequest) -> Result<i32> {
     if request.machine.is_some()
         || request.children_recursive.is_some()
         || request.priority.bypasses_throttle()
-        || request.wake_cold
         || request.unverified
         || !request.attachments.is_empty()
         || !request.enter

@@ -61,7 +61,7 @@ import {
   reviveFailedMessage,
   sendFailureMessage,
 } from "../session/sendModel";
-import { observeMutation, waitForZeroReady, zero } from "./zeroClient";
+import { observeMutation, zero } from "./zeroClient";
 import { changeSession } from "./pendingSessionChanges";
 import { closeFailedPendingSessionLaunch, pendingSessionLaunch } from "./pendingSessionLaunch";
 import {
@@ -108,7 +108,6 @@ async function setAccountStatusWithReceipt(input: {
   disabledAgents?: string[];
   issuedAtMs: number;
 }): Promise<void> {
-  await waitForZeroReady();
   const { queries } = await import("limesync:app/server");
   const view = zero.materialize(queries.machine.mutationReceipt({ id: input.operationId }));
   return new Promise((resolve, reject) => {
@@ -146,7 +145,6 @@ async function setAccountStatusWithReceipt(input: {
 }
 
 async function spawnWorktreeWithReceipt(treeId: string, options: ApiSpawnRequest): Promise<{ session_id: string }> {
-  await waitForZeroReady();
   const { queries } = await import("limesync:app/server");
   const operationId = randomID();
   const body = apiSpawnBody({ ...options, requestId: options.requestId ?? randomID() });
@@ -351,7 +349,7 @@ type UseTeamMachineActionsInput = {
   modelRef: RefObject<TeamMachineViewModel>;
   sessionByIdRef: RefObject<Map<string, SessionRow>>;
   setModel: Dispatch<SetStateAction<TeamMachineViewModel>>;
-  setSpeechConfig: Dispatch<SetStateAction<TeamMachineSpeechConfig>>;
+  setSpeechConfig: (config: TeamMachineSpeechConfig) => void;
   dropTerminalInputLane: (sessionID: string) => void;
 };
 
@@ -490,7 +488,6 @@ export function useTeamMachineActions({
         else void deliver().catch(() => showBackgroundSendFailure(sessionId));
         return;
       }
-      await waitForZeroReady();
       const submit = (onError?: Parameters<typeof observeMutation>[1]) => {
         const mutation = zero.mutate.message.send({
           id,
@@ -567,7 +564,6 @@ export function useTeamMachineActions({
           commandID: nextCloudCommandID(sessionId, "answer"),
         });
       } else {
-        await waitForZeroReady();
         void observeMutation(
           zero.mutate.session.answer(
             option.index === undefined
@@ -640,7 +636,6 @@ export function useTeamMachineActions({
             });
           }
         } else {
-          await waitForZeroReady();
           const result = route === "command"
             ? zero.mutate.session.command({ id: sessionId, text: trimmed })
             : zero.mutate.session.answer({ id: sessionId, text: trimmed });
@@ -691,9 +686,7 @@ export function useTeamMachineActions({
       );
       setModel((previous) => dropDiscardedMessage(previous, sessionId, messageId));
       if (item && isFailedLocalUserMessage(item)) return;
-      void waitForZeroReady()
-        .then(() => observeMutation(zero.mutate.message.discard({ id: messageId, sessionId })))
-        .catch(() => {});
+      void observeMutation(zero.mutate.message.discard({ id: messageId, sessionId }));
     },
     [modelRef, setModel],
   );
@@ -718,7 +711,6 @@ export function useTeamMachineActions({
         commandID: nextCloudCommandID(sessionId, "stop"),
       });
     } else {
-      await waitForZeroReady();
       const queries = await loadServerQueries();
       const view = zero.materialize(queries.session.sessionById({ id: sessionId }));
       let failStop!: (error: Error) => void;
@@ -1360,7 +1352,6 @@ export function useTeamMachineActions({
         });
         return;
       }
-      await waitForZeroReady();
       let failure: Error | undefined;
       await observeMutation(
         zero.mutate.session.setChatControls({ id: sessionId, ...input }),

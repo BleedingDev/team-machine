@@ -1,5 +1,5 @@
 import type { IOSScreenHandles } from 'one'
-import { UIColor, type UIScrollView, type UITabBarController } from 'one/ios/UIKit'
+import { UIColor, type UIScrollView } from 'one/ios/UIKit'
 import { useEffect, useState } from 'react'
 
 export function useRetroNavigationAppearance(enabled: boolean) {
@@ -22,18 +22,6 @@ export function useRetroNavigationAppearance(enabled: boolean) {
     }
   }, [enabled, navigation])
   return enabled ? setScreen : undefined
-}
-
-// a skin's solid tab bar is drawn over hidden native tabs, so the tabs reserve its height
-// as safe area and every page and scroll view inside clears it.
-export function useTabBarInset(bottom: number | undefined) {
-  const [tabs, setTabs] = useState<UITabBarController | null>(null)
-  useEffect(() => {
-    if (bottom === undefined || !tabs) return
-    void tabs.setAdditionalSafeAreaInsets({ top: 0, left: 0, bottom, right: 0 }).catch(() => {})
-    return () => void tabs.setAdditionalSafeAreaInsets({ top: 0, left: 0, bottom: 0, right: 0 }).catch(() => {})
-  }, [bottom, tabs])
-  return bottom === undefined ? undefined : setTabs
 }
 
 export function useRetroRefreshTint(enabled: boolean) {

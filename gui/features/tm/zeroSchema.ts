@@ -290,6 +290,8 @@ const machine = table('machine')
     gpu_busy_percent: number().optional(),
     memory_available_bytes: number().optional(),
     disk_free_bytes: number().optional(),
+    // job volume total, present only when that volume is not HOME's filesystem.
+    external_disk_total_bytes: number().optional(),
     home_disk_free_bytes: number().optional(),
     windows: json<{
       heavy_held: number

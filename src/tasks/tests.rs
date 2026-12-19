@@ -2099,6 +2099,71 @@ fn rejected_note_archive_push_keeps_live_notes_and_published_archive_is_monotoni
 }
 
 #[test]
+fn a_task_with_thousands_of_flushed_notes_moves_lanes_whole_and_under_the_record_limit() {
+    let (_env, _home) = crate::test_env::EnvGuard::isolated_home();
+    let temp = tempfile::tempdir().unwrap();
+    let (source, _, _) = archive_test_lanes(temp.path());
+    let (dir, lane) = lane_target(&source);
+    let lane = lane.unwrap();
+    ensure_lane_marker(&dir, &lane).unwrap();
+
+    let mut record = sample();
+    let first = now_ms() - 3_600_000;
+    let written: BTreeMap<String, String> = (0..8_000u64)
+        .map(|n| {
+            let id = format!("{:020}:{n:032x}:{}", first + n, notes::machine_tag());
+            (id, format!("note {n}"))
+        })
+        .collect();
+    for (id, text) in &written {
+        record
+            .extra
+            .insert(format!("{TASK_NOTE_PREFIX}{id}"), text.clone().into());
+    }
+    write_cache_record(&dir, &record).unwrap();
+    sync_lane_notes(&dir, &lane, None).unwrap();
+    let archived = load_record(&dir, &record.id).unwrap();
+    assert!(!notes::has_pending(&archived));
+    assert!(to_file_string(&archived).unwrap().len() < crate::task_store::MAX_RECORD_BYTES / 10);
+
+    let destination_remote = temp.path().join("destination.git");
+    git(
+        temp.path(),
+        &["init", "-q", "--bare", destination_remote.to_str().unwrap()],
+    );
+    let lane_at = |name: &str| {
+        let repo = temp.path().join(name);
+        seed_git_repo(&repo);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                destination_remote.to_str().unwrap(),
+            ],
+        );
+        GitTaskLane {
+            git_dir: git_common_dir(&repo).unwrap(),
+            remote: Some("origin".into()),
+            scope: TaskLaneScope::Project,
+        }
+    };
+    let destination = lane_at("destination");
+    let reader = lane_at("reader");
+    // the move reads the source remote, not a local notes ref that can lag it.
+    git(&source, &["update-ref", "-d", NOTES_REF]);
+    notes::copy_archive(&lane, &destination, &archived).unwrap();
+
+    sync_notes_for_lane(&reader, "origin").unwrap();
+    let reader_dir = lane_cache_dir(&reader);
+    ensure_lane_marker(&reader_dir, &reader).unwrap();
+    let read = notes::read(&reader_dir, &archived).unwrap();
+    assert!(read.missing.is_none());
+    assert_eq!(read.entries, written);
+}
+
+#[test]
 fn concurrent_six_host_notes_writers_converge_in_one_pass() {
     use std::os::unix::fs::PermissionsExt;
     let (_env, _home) = crate::test_env::EnvGuard::isolated_home();

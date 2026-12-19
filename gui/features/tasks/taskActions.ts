@@ -3,7 +3,7 @@ import type { CloudTaskDelivery } from '../tm/cloud/controlProtocol'
 import type { MutatorResult } from 'limesync/zero'
 import { randomID } from '../tm/encryption/random'
 import { showToast } from '../../interface/platform/toast'
-import { observeMutation, waitForZeroReady, zero } from '../tm/zeroClient'
+import { observeMutation, zero } from '../tm/zeroClient'
 
 export const TIME_SENSITIVE_LABEL = 'time-sensitive'
 
@@ -11,7 +11,6 @@ async function submitTask<T extends { id?: string; parent_id?: string; project?:
   name: string, input: T, write: (input: T & { delivery?: CloudTaskDelivery }) => MutatorResult,
 ): Promise<boolean> {
   try {
-    await waitForZeroReady()
     const delivery = cloudConnectionMode() === 'daemon' ? undefined
       : await (await import('../tm/cloud/taskWrite')).prepareTaskDelivery(name, input)
     const mutation = write(delivery ? { ...input, delivery } : input)

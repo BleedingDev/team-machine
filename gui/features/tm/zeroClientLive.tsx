@@ -223,28 +223,6 @@ function triggerSharedZeroReMint(reason = 'client-state-not-found'): Promise<boo
   return operation
 }
 
-export async function waitForZeroReady(timeoutMs = 6_000): Promise<void> {
-  try {
-    if (!zero.closed) return
-  } catch {
-    // zero instance is mid-transition or not mounted yet — wait for publish below
-  }
-  kickNativeZeroRetry()
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    while (!controller.signal.aborted) {
-      const instance = await app.client.waitForZero({ signal: controller.signal })
-      if (!instance.closed) return
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    }
-    throw new Error('Sync is reconnecting — try sending again in a moment.')
-  } catch {
-    throw new Error('Sync is reconnecting — try sending again in a moment.')
-  } finally {
-    clearTimeout(timer)
-  }
-}
 const ZERO_SCHEMA_HEALTH_TIMEOUT_MS = 4_000
 const ZERO_SCHEMA_RECOVERY_POLL_MS = 30_000
 const MAX_ZERO_REASON_LENGTH = 500

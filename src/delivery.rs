@@ -134,10 +134,6 @@ pub enum SendDelivery {
     Offline {
         reason: String,
     },
-    /// Agent addressed a session idle past the cold window without `--wake-cold`.
-    ColdTarget {
-        idle_ms: u64,
-    },
     /// Agent message contained only acknowledgement/status filler.
     AckRefused,
 }
@@ -203,7 +199,6 @@ impl SendDelivery {
             | SendDelivery::PendingOffline { .. } => SendOutcome::Held,
             SendDelivery::RejectedSelf { .. }
             | SendDelivery::Offline { .. }
-            | SendDelivery::ColdTarget { .. }
             | SendDelivery::AckRefused => SendOutcome::NotDelivered,
         }
     }
@@ -321,7 +316,6 @@ impl SendDelivery {
             SendDelivery::Offline { reason } => format!(
                 ": it is not live ({reason}). nothing was stored; send to a live session"
             ),
-            SendDelivery::ColdTarget { idle_ms } => format!(": {}", cold_target_reason(*idle_ms)),
             SendDelivery::AckRefused => ": this only acknowledges, confirms or reports progress, and we send no acks or updates. say nothing, or send a real answer to a direct question or a blocker (what is blocked, by whom, what you need)".to_string(),
         };
         crate::tm_message!("{lead}{body}.")
@@ -416,7 +410,6 @@ pub fn plan_send(
     source_session: Option<&str>,
     origin: SendOrigin,
     window: Option<ThrottleWindow>,
-    cold_idle_ms: Option<u64>,
 ) -> SendPlan {
     if source_session == Some(record.id.as_str()) {
         return SendPlan::Held(SendDelivery::self_rejection(&record.id));
@@ -462,12 +455,6 @@ pub fn plan_send(
             reset_at_ms: wedge.reset_at_ms,
         });
     }
-    // check cold target before throttle so cold refusals do not get deferred as batched
-    if let Some(idle_ms) = cold_idle_ms
-        && !window.is_some_and(|window| window.deliver_at_ms == crate::mailbox::NEXT_WAKE)
-    {
-        return SendPlan::Held(SendDelivery::ColdTarget { idle_ms });
-    }
     // apply throttle last so safety and readiness holds always take precedence
     if (origin == SendOrigin::Agent || record.chat_controls.throttle_ms.is_some_and(|ms| ms > 0))
         && let Some(window) = window
@@ -499,21 +486,6 @@ pub struct ThrottleWindow {
     pub interval_ms: u64,
     pub deliver_at_ms: u64,
     pub queued: usize,
-}
-
-pub(crate) fn record_cold_wake(record: &SessionRecord, idle_ms: u64) -> anyhow::Result<()> {
-    crate::events::record_action(
-        &record.id,
-        &record.scope,
-        &record.events_path,
-        crate::events::SessionActionKind::Wake,
-        crate::events::ActionActor::system("cold_cache_metric"),
-        crate::events::ActionCause::Direct { reason: None },
-        Some(
-            serde_json::json!({"metric": "cold_cache_wake", "idle_ms": idle_ms,
-            "day_utc": chrono::Utc::now().format("%Y-%m-%d").to_string()}),
-        ),
-    )
 }
 
 /// uses original `source_session` when forwarded via a relay so agent vs human checks stay accurate
@@ -891,49 +863,6 @@ pub fn is_ack_only(text: &str) -> bool {
         && words.iter().all(|word| ACK.contains(word))
 }
 
-pub fn cold_target_refusal(session: &str, idle_ms: u64) -> String {
-    format!(
-        "{}: {}.",
-        SendOutcome::NotDelivered.lead(session),
-        cold_target_reason(idle_ms)
-    )
-}
-
-fn cold_target_reason(idle_ms: u64) -> String {
-    format!(
-        "it has been idle {}, so its prompt cache is cold and this message would re-read its whole context at full cost. pass --wake-cold to send it anyway",
-        crate::commands::format_age(idle_ms)
-    )
-}
-
-/// idle duration at `at_ms` past the cold-delivery window (None for exited sessions)
-pub fn cold_idle_ms(record: &SessionRecord, now_ms: u64, at_ms: u64) -> Option<u64> {
-    use crate::state::State;
-
-    let snapshot = crate::config_engine::runtime_global_snapshot().ok()?;
-    let idle_window_ms = snapshot
-        .engine
-        .as_ref()?
-        .value
-        .session
-        .cold_delivery_idle_ms?;
-    let last_active_ms = match record.state {
-        State::Exited => return None,
-        State::Running | State::Thinking | State::ToolCall => now_ms,
-        State::Idle | State::LimitWedged | State::Errored => [
-            record.started_at_ms,
-            record.last_state_change_ms,
-            record.last_action_ts_ms.unwrap_or(0),
-            record.last_agent_message_ts_ms.unwrap_or(0),
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(0),
-    };
-    let idle_ms = at_ms.saturating_sub(last_active_ms);
-    (idle_ms > idle_window_ms).then_some(idle_ms)
-}
-
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1176,14 +1105,14 @@ pub(crate) mod tests {
                 ..Default::default()
             });
             assert!(matches!(
-                plan_send(&r, true, true, None, SendOrigin::Agent, None, None),
+                plan_send(&r, true, true, None, SendOrigin::Agent, None),
                 SendPlan::Held(SendDelivery::PendingQuestion { .. })
             ));
 
             r.awaiting_answer = false;
             r.pending_question = None;
             assert!(matches!(
-                plan_send(&r, true, true, None, SendOrigin::Agent, None, None),
+                plan_send(&r, true, true, None, SendOrigin::Agent, None),
                 SendPlan::Held(SendDelivery::PendingHumanAttached { .. })
             ));
         }
@@ -1198,7 +1127,6 @@ pub(crate) mod tests {
                 Some("ab-worker"),
                 SendOrigin::Agent,
                 Some(window(3)),
-                None,
             ) {
                 SendPlan::Held(SendDelivery::Throttled {
                     deliver_at_ms,
@@ -1216,15 +1144,7 @@ pub(crate) mod tests {
             }
 
             assert_eq!(
-                plan_send(
-                    &r,
-                    true,
-                    false,
-                    None,
-                    SendOrigin::Direct,
-                    Some(window(3)),
-                    None
-                ),
+                plan_send(&r, true, false, None, SendOrigin::Direct, Some(window(3)),),
                 SendPlan::Inject
             );
         }
@@ -1245,7 +1165,6 @@ pub(crate) mod tests {
                     Some("ab-worker"),
                     SendOrigin::Agent,
                     Some(window(0)),
-                    None,
                 ),
                 SendPlan::Held(SendDelivery::PendingQuestion { .. })
             ));
@@ -1258,7 +1177,6 @@ pub(crate) mod tests {
                     Some("ab-worker"),
                     SendOrigin::Agent,
                     Some(window(0)),
-                    None,
                 ),
                 SendPlan::Held(SendDelivery::Offline { .. })
             ));

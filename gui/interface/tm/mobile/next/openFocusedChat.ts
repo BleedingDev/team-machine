@@ -79,49 +79,6 @@ export function useListOverChat() {
   )
 }
 
-// a page pushed over a tab hides the shell's skin bar, which returns as the
-// page starts closing back to the tab, as the native bar does.
-let barReturning = false
-const barReturningListeners = new Set<() => void>()
-
-function setBarReturning(next: boolean) {
-  if (barReturning === next) return
-  barReturning = next
-  barReturningListeners.forEach((listener) => listener())
-}
-
-export function settleShellBarReturn() {
-  setBarReturning(false)
-}
-
-export function shellBarReturnListeners({ navigation, route }: {
-  navigation: { getState(): { routes: readonly { key: string; name: string }[] } }
-  route: { key: string }
-}) {
-  return {
-    // a page covered by a push also reports closing; only a page still on top
-    // of its tab is being popped.
-    transitionStart(event: { data: { closing: boolean } }) {
-      const { routes } = navigation.getState()
-      if (event.data.closing && routes.at(-1)?.key === route.key && routes.at(-2)?.name === '(tabs)')
-        setBarReturning(true)
-    },
-    gestureCancel: settleShellBarReturn,
-  }
-}
-
-export function useShellBarReturning() {
-  return useSyncExternalStore(
-    (listener) => {
-      barReturningListeners.add(listener)
-      return () => {
-        barReturningListeners.delete(listener)
-      }
-    },
-    () => barReturning,
-  )
-}
-
 // a chat picked from the list starts a fresh history.
 export function selectFocusedChat(sessionId: string) {
   if (!wide) return openFocusedChat(sessionId)

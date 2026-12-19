@@ -1586,6 +1586,8 @@ pub(super) async fn fleet_summaries_handler(
 pub(super) async fn search_index_external_loop(index: crate::search_index::SearchIndex) {
     const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
     const WORK_BUDGET: Duration = Duration::from_millis(250);
+    // a first prune can hold a million expired sessions; short batches drain it over passes. half of each budget returns freed pages: 256-page vacuum steps at about 60 ms give back a 1.5M-page freelist within a day.
+    const PRUNE_BUDGET: Duration = Duration::from_secs(2);
 
     // native Codex history can be many gigabytes: let startup settle, then index in short slices.
     let mut interval = time::interval_at(time::Instant::now() + REFRESH_INTERVAL, REFRESH_INTERVAL);
@@ -1594,6 +1596,9 @@ pub(super) async fn search_index_external_loop(index: crate::search_index::Searc
         interval.tick().await;
         let index = index.clone();
         match tokio::task::spawn_blocking(move || {
+            if let Err(error) = index.prune_expired(PRUNE_BUDGET) {
+                tracing::warn!("search index: retention prune failed: {error:#}");
+            }
             index.refresh_external_codex(Instant::now() + WORK_BUDGET)
         })
         .await

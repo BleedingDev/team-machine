@@ -299,6 +299,8 @@ pub struct MeasuredHost {
     pub console_aqua: Option<bool>,
     pub job_volume: Option<PathBuf>,
     pub home_volume: Option<PathBuf>,
+    /// used share of the job volume, sampled only when it is not HOME's filesystem.
+    pub external_used_percent: Option<f64>,
     pub(crate) admission: crate::window_policy::Decision,
 }
 
@@ -527,6 +529,10 @@ impl WindowState {
 }
 
 impl WindowEntry {
+    fn heavy_barrier(&self) -> bool {
+        self.kind == WindowKind::Heavy && !self.unavailable && !light_heavy(self)
+    }
+
     fn quiet_barrier(&self) -> bool {
         self.kind == WindowKind::Quiet && !self.unavailable && !self.quiet_deferred
     }
@@ -887,7 +893,7 @@ pub(crate) fn heavy_admission_counts(
     live_agents: u32,
 ) -> crate::machine::HeavyAdmissionCounts {
     let held_jobs = counted_heavy(&state.grants)
-        .filter(|grant| !grant.id.starts_with("maintenance-"))
+        .filter(|grant| !grant.service && !grant.id.starts_with("maintenance-"))
         .count();
     crate::machine::HeavyAdmissionCounts {
         live_agents,
@@ -903,6 +909,7 @@ pub(crate) fn heavy_limit_blocker(
     policy: &MachinePolicy,
     counts: Option<crate::machine::HeavyAdmissionCounts>,
     light: bool,
+    service: bool,
 ) -> Option<String> {
     if light {
         return None;
@@ -920,7 +927,7 @@ pub(crate) fn heavy_limit_blocker(
             counts.live_agents, limits.max_live_agents
         ));
     }
-    (counts.held_jobs >= limits.max_jobs).then(|| {
+    (!service && counts.held_jobs >= limits.max_jobs).then(|| {
         format!(
             "{} heavy jobs held, at the {}-job limit",
             counts.held_jobs, limits.max_jobs
@@ -1499,6 +1506,7 @@ pub fn decide(
         free_disk_volume: measured.host.job_volume.as_deref(),
         home_free_disk_gib: measured.home_free_disk_gib,
         home_free_disk_volume: measured.host.home_volume.as_deref(),
+        external_disk_used_percent: measured.host.external_used_percent,
         memory_available_bytes: measured.memory_available_bytes,
         memory_pressure: if me.memory_exempt {
             Some(MemoryPressureLevel::Normal)
@@ -1799,8 +1807,7 @@ pub(crate) fn quiet_queue_wait(
         )));
     }
     if let Some(entry) = earlier().find(|entry| {
-        entry.kind == WindowKind::Heavy
-            && !light_heavy(entry)
+        entry.heavy_barrier()
             && !passed
                 .as_ref()
                 .is_some_and(|ids| ids.contains(&entry.id.as_str()))
@@ -1837,7 +1844,7 @@ pub(crate) fn quiet_backfill_head<'a>(
         .pending
         .iter()
         .take_while(|entry| entry.id != me.id)
-        .filter(|entry| entry.kind == WindowKind::Heavy && !light_heavy(entry));
+        .filter(|entry| entry.heavy_barrier());
     let head = earlier_heavy.next()?;
     let lacks_memory =
         |entry| available < available_memory_floor(entry, policy).saturating_mul(1024 * 1024);
@@ -1922,7 +1929,7 @@ fn heavy_ahead(
         .pending
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.kind == WindowKind::Heavy && !light_heavy(p) && p.id != me.id)
+        .filter(|(_, p)| p.heavy_barrier() && p.id != me.id)
         // a later heavy request cannot overtake an earlier quiet request and deadlock a heavy predecessor the quiet request waits for.
         .filter(|(place, heavy)| {
             !my_place.is_some_and(|mine| {
@@ -2297,6 +2304,17 @@ fn held_heavy_summary<'a>(grants: impl Iterator<Item = &'a WindowEntry>, now_ms:
 
 pub fn windows_dir() -> Result<PathBuf> {
     Ok(crate::paths::state_dir()?.join("windows"))
+}
+
+/// the end of this host's quiet loan (lend-quiet.ts), while one runs
+pub(crate) fn quiet_loan_until_ms(machine_id: &str, now_ms: u64) -> Option<u64> {
+    let path = crate::paths::state_dir()
+        .ok()?
+        .join("state/quiet-grant-until");
+    let marker = fs::read_to_string(path).ok()?;
+    let (host, expiry) = marker.trim().split_once(' ')?;
+    let until = expiry.parse().ok()?;
+    (host == machine_id && until > now_ms).then_some(until)
 }
 
 pub(crate) type StateStamp = WindowStateStamp;
@@ -2787,6 +2805,13 @@ pub fn job_volume(policy: &MachinePolicy) -> Result<PathBuf> {
     Ok(volume)
 }
 
+/// whether `volume` is HOME's filesystem; `None` when either identity is unreadable.
+pub fn work_disk_is_home(volume: &Path) -> Option<bool> {
+    let home = std::env::var_os("HOME")?;
+    let home = tm_machine::storage::filesystem_id_at(Path::new(&home))?;
+    Some(tm_machine::storage::filesystem_id_at(volume)? == home)
+}
+
 pub fn disk_free_bytes(policy: &MachinePolicy) -> Result<u64> {
     let volume = job_volume(policy)?;
     crate::machine::disk_free_bytes_at(&volume)
@@ -2797,8 +2822,9 @@ pub fn measure(policy: &MachinePolicy) -> Result<Measured> {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     let load = tm_machine::machine::current_admission_load();
     let volume = job_volume(policy)?;
-    let (free_disk_bytes, job_volume) = tm_machine::storage::free_space_at(&volume)
+    let (total_disk_bytes, free_disk_bytes) = tm_machine::storage::capacity_at(&volume)
         .with_context(|| format!("read free disk space on {}", volume.display()))?;
+    let job_volume = crate::machine::disk_mount_at(&volume).unwrap_or_else(|| volume.clone());
     let home_volume = if policy.heavy_data_dir.is_none() {
         Some(job_volume.clone())
     } else {
@@ -2816,6 +2842,9 @@ pub fn measure(policy: &MachinePolicy) -> Result<Measured> {
                 }),
             job_volume: Some(job_volume),
             home_volume,
+            external_used_percent: (work_disk_is_home(&volume) == Some(false))
+                .then(|| crate::admission::used_percent(free_disk_bytes, total_disk_bytes))
+                .flatten(),
             admission: Default::default(),
         },
         cores: load.as_ref().map_or(0, |load| load.cores),
@@ -2855,6 +2884,8 @@ pub(crate) struct WorktreeDiskGuard {
     home: PathBuf,
     target_floor: f64,
     home_floor: f64,
+    /// used-percent cap on the target volume when it is not HOME's filesystem.
+    external_cap: f64,
 }
 
 impl WorktreeDiskGuard {
@@ -2866,6 +2897,7 @@ impl WorktreeDiskGuard {
             home: crate::paths::login_home_dir()?,
             target_floor: policy.minimum_free_disk_gib,
             home_floor: policy.minimum_home_free_disk_gib,
+            external_cap: policy.maximum_external_disk_used_percent,
         })
     }
 
@@ -2875,7 +2907,7 @@ impl WorktreeDiskGuard {
 
     pub(crate) fn check_with_headroom(&self, estimate: impl FnOnce() -> Result<u64>) -> Result<()> {
         self.check()?;
-        if self.target_floor <= 0.0 && self.home_floor <= 0.0 {
+        if self.target_floor <= 0.0 && self.home_floor <= 0.0 && self.external_cap <= 0.0 {
             return Ok(());
         }
         self.check_estimated(estimate()?)
@@ -2894,11 +2926,11 @@ impl WorktreeDiskGuard {
         } else {
             None
         };
-        for (path, floor) in [
-            (self.target.as_path(), self.target_floor),
-            (self.home.as_path(), self.home_floor),
+        for (path, floor, cap) in [
+            (self.target.as_path(), self.target_floor, self.external_cap),
+            (self.home.as_path(), self.home_floor, 0.0),
         ] {
-            if floor <= 0.0 {
+            if floor <= 0.0 && cap <= 0.0 {
                 continue;
             }
             let ancestor = path
@@ -2907,19 +2939,20 @@ impl WorktreeDiskGuard {
                 .with_context(|| format!("find volume for {}", path.display()))?;
             let real = fs::canonicalize(ancestor)?;
             let device = fs::metadata(&real)?.dev();
-            let free = crate::machine::disk_free_bytes_at(&real).with_context(|| {
-                format!(
-                    "read free disk space on {}",
-                    crate::disk_cache::mount_point(&real, device).display()
-                )
-            })?;
-            let headroom = if Some(fs::metadata(&real)?.dev()) == destination_dev {
+            let volume = crate::disk_cache::mount_point(&real, device);
+            let (total, free) = tm_machine::storage::capacity_at(&real)
+                .with_context(|| format!("read free disk space on {}", volume.display()))?;
+            let headroom = if Some(device) == destination_dev {
                 estimated_bytes
             } else {
                 0
             };
+            let external = cap > 0.0 && device != fs::metadata(&self.home)?.dev();
             let reading = crate::admission::Reading {
                 free_disk_gib: Some(free.saturating_sub(headroom) as f64 / 2f64.powi(30)),
+                external_disk_used_percent: external
+                    .then(|| crate::admission::used_percent(free.saturating_sub(headroom), total))
+                    .flatten(),
                 ..Default::default()
             };
             let floors = crate::admission::Floors {
@@ -2927,14 +2960,14 @@ impl WorktreeDiskGuard {
                 idle_percent: 0.0,
                 free_disk_gib: floor,
                 home_free_disk_gib: 0.0,
+                max_external_disk_used_percent: cap,
                 available_memory_mib: 0,
                 whole_host_idle_percent: None,
             };
             if let Some(reason) = crate::admission::disk_blocker(reading, floors) {
-                let volume = crate::disk_cache::mount_point(&real, device);
                 let reason = if headroom > 0 {
                     format!(
-                        "{:.3} GiB free, estimated checkout and hydration need {:.3} MiB, configured floor {floor} GiB ({reason} after estimated writes); write not started",
+                        "{:.3} GiB free, estimated checkout and hydration need {:.3} MiB ({reason} after estimated writes); write not started",
                         free as f64 / 2f64.powi(30),
                         headroom as f64 / 2f64.powi(20)
                     )
@@ -3368,6 +3401,33 @@ mod tests {
             busy.grants.clear();
             assert!(matches!(
                 decide(&busy, &busy.pending[0], &disk_policy, &low_disk),
+                Decision::Unavailable(_)
+            ));
+            let mut capped = policy.clone();
+            capped.maximum_external_disk_used_percent = 80.0;
+            let full_external = Measured {
+                host: MeasuredHost {
+                    job_volume: Some("/Volumes/Air-2TB".into()),
+                    external_used_percent: Some(80.0),
+                    ..measured.host.clone()
+                },
+                ..measured.clone()
+            };
+            assert_eq!(
+                decide(&busy, &probe, &capped, &full_external),
+                Decision::Unavailable(
+                    "external volume /Volumes/Air-2TB is 80.0% used, at or over the 80% cap".into()
+                )
+            );
+            let below = Measured {
+                host: MeasuredHost {
+                    external_used_percent: Some(79.9),
+                    ..full_external.host.clone()
+                },
+                ..measured.clone()
+            };
+            assert!(!matches!(
+                decide(&busy, &probe, &capped, &below),
                 Decision::Unavailable(_)
             ));
             busy.pending[0].unavailable = true;

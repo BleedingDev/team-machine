@@ -63,8 +63,10 @@ function subscribeStoreEpoch(listener: () => void) {
   return () => { storeEpochListeners.delete(listener) }
 }
 
-function targetKey({ server, storageKey, cloud, generation }: Target, storeEpoch: number) {
-  return JSON.stringify([server, storageKey, cloud?.deviceID, generation, storeEpoch])
+// one client per store: a direct route change moves the open client (setServer)
+// instead of closing it. a cloud origin is part of the store's identity.
+function targetKey({ storageKey, cloud, generation }: Target, storeEpoch: number) {
+  return JSON.stringify([storageKey, cloud?.origin, cloud?.deviceID, generation, storeEpoch])
 }
 
 function bumpStoreEpoch(epochKey: string, expectedEpoch?: number, force = false): boolean {
@@ -251,5 +253,6 @@ export function useNativeZero(options: {
     }
   }, [key, retryNonce])
   const client = ready?.key === key ? ready?.client : undefined
+  useEffect(() => client?.setServer(server), [client, server])
   return client && !client.closed ? client : undefined
 }

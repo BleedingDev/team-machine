@@ -207,6 +207,9 @@ fn projected_machine_load(row: Option<&Json>) -> Option<crate::machine::MachineL
     let home_disk_free_bytes = row
         .get("home_disk_free_bytes")
         .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|n| n as u64)));
+    let external_disk_total_bytes = row
+        .get("external_disk_total_bytes")
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|n| n as u64)));
     let windows = row
         .get("windows")
         .filter(|value| !value.is_null())
@@ -238,6 +241,7 @@ fn projected_machine_load(row: Option<&Json>) -> Option<crate::machine::MachineL
         console_aqua: None,
         agent_screen_recording: None,
         work_disk_is_home: None,
+        external_disk_total_bytes,
         storage_volumes: row
             .get("storage")
             .and_then(|storage| storage.get("volumes"))
@@ -958,14 +962,6 @@ fn alert_missing_console_aqua(host: &str, aqua: Option<bool>) {
     }
 }
 
-fn quiet_loan_until_ms(machine_id: &str, now_ms: u64) -> Option<u64> {
-    let path = paths::state_dir().ok()?.join("state/quiet-grant-until");
-    let marker = std::fs::read_to_string(path).ok()?;
-    let (host, expiry) = marker.trim().split_once(' ')?;
-    let until = expiry.parse().ok()?;
-    (host == machine_id && until > now_ms).then_some(until)
-}
-
 fn sample_local_windows(
     machine_id: &str,
     windows: crate::windows::WindowState,
@@ -984,7 +980,7 @@ fn sample_local_windows(
         paused_jobs,
     );
     let now_ms = events::now_ms();
-    summary.quiet_loan_until_ms = quiet_loan_until_ms(machine_id, now_ms);
+    summary.quiet_loan_until_ms = crate::windows::quiet_loan_until_ms(machine_id, now_ms);
     let lent = windows.lent_to_heavy(
         now_ms,
         windows_config.idle_heavy_lend_ms,
@@ -1046,14 +1042,14 @@ pub(super) fn sample_machine_load_for(
     crate::storage_admission::apply_fallback(&mut policy, &load.stalled_volumes).ok()?;
     if load.stalled_volumes.is_empty() || policy.storage_fallback_root.is_some() {
         let work_volume = crate::windows::job_volume(&policy).ok()?;
-        load.disk_free_bytes = Some(crate::machine::disk_free_bytes_at(&work_volume)?);
-        load.work_disk_is_home = std::env::var_os("HOME")
-            .and_then(|home| tm_machine::storage::filesystem_id_at(std::path::Path::new(&home)))
-            .zip(tm_machine::storage::filesystem_id_at(&work_volume))
-            .map(|(home, work)| home == work);
+        let (total, free) = tm_machine::storage::capacity_at(&work_volume)?;
+        load.disk_free_bytes = Some(free);
+        load.work_disk_is_home = crate::windows::work_disk_is_home(&work_volume);
+        load.external_disk_total_bytes = (load.work_disk_is_home == Some(false)).then_some(total);
     } else {
         load.disk_free_bytes = None;
         load.work_disk_is_home = None;
+        load.external_disk_total_bytes = None;
     }
     let active_window_ms = engine.placement.active_window_ms;
     // an unreadable owner directory leaves session counts unknown; it never drops the sample, since a machine with no sample is refused as capacity.
@@ -1890,7 +1886,6 @@ pub(crate) async fn safe_send_governor_notice(state: &AppState, session_id: &str
         )),
         bypass_attached_human: false,
         priority: SendPriority::Regular,
-        wake_cold: false,
         hold: None,
         actor,
     };

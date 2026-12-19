@@ -1055,6 +1055,7 @@ async fn mirror_projects_and_machines_to_sync(
     state.sync_writer.write_machines_prune(&keep_machines).await;
 
     let projects = combined_projects(state).await;
+    super::session_list::forget_identities_on_project_change(state, &projects);
     let unreported = unreported_peers(state).await;
     let (machine_agents, machine_config_catalogs, catalogs_complete, missing_catalogs) =
         combined_machine_agent_projections(state, &projects).await;

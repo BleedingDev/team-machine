@@ -1148,9 +1148,6 @@ pub enum FedCommand {
         priority: crate::delivery::SendPriority,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bypass_attached_human: bool,
-        /// older peers omit it and read as no override.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        wake_cold: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold: Option<crate::delivery::SendHold>,
     },
@@ -2650,7 +2647,6 @@ mod tests {
                     control_kind: FedSendKind::Send,
                     priority: crate::delivery::SendPriority::Regular,
                     bypass_attached_human: false,
-                    wake_cold: false,
                     hold: None,
                 },
             };

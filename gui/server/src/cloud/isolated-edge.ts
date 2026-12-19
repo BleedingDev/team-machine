@@ -1,6 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+
+import { sqliteTestDir } from './sqlite-test-dir'
 
 // A throwaway Cloudflare edge for proofs and traces.
 //
@@ -78,7 +79,7 @@ export async function startIsolatedEdge(options: IsolatedEdgeOptions): Promise<I
   const networkID = options.networkID ?? `scratch-${crypto.randomUUID()}`
   const adminKey = options.adminKey ?? `admin-${crypto.randomUUID()}-${crypto.randomUUID()}`
   const wakeKey = `wake-${crypto.randomUUID()}-${crypto.randomUUID()}`
-  const stateRoot = options.stateDirectory ?? await mkdtemp(join(tmpdir(), 'team-machine-isolated-edge-'))
+  const stateRoot = options.stateDirectory ?? sqliteTestDir().path
 
   const tokenRecords = JSON.stringify(
     options.devices.map((device) => ({

@@ -1,5 +1,5 @@
 {
-  "clientFingerprint": "zsf1-8dbbdbec-lb9",
+  "clientFingerprint": "zsf1-787f2352-ldo",
   "publicationTables": [
     "cloud_command",
     "cloud_machine_route",
@@ -250,6 +250,7 @@
         "gpu_busy_percent",
         "memory_available_bytes",
         "disk_free_bytes",
+        "external_disk_total_bytes",
         "home_disk_free_bytes",
         "windows",
         "live_sessions",
@@ -1610,6 +1611,11 @@
           "customType": null
         },
         "disk_free_bytes": {
+          "type": "number",
+          "optional": true,
+          "customType": null
+        },
+        "external_disk_total_bytes": {
           "type": "number",
           "optional": true,
           "customType": null

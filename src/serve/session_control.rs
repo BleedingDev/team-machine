@@ -597,9 +597,6 @@ pub(super) struct ControlBody {
     /// Mail delivery priority (ignored for command and answer).
     #[serde(default)]
     pub(super) priority: SendPriority,
-    /// Deliver agent mail even if the target is past the prompt-cache window.
-    #[serde(default)]
-    pub(super) wake_cold: bool,
     /// Hold policy for mailbox queuing instead of immediate delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hold: Option<crate::delivery::SendHold>,
@@ -617,7 +614,6 @@ impl ControlBody {
             &self.client_message_id,
             self.bypass_attached_human,
             self.priority,
-            self.wake_cold,
         );
         let bytes = match self.hold {
             None => serde_json::to_vec(&fields),
@@ -1136,7 +1132,6 @@ pub(super) async fn send_handler(
             || !body.enter
             || body.priority.bypasses_throttle()
             || body.bypass_attached_human
-            || body.wake_cold
             || body.cloud_service_sender.is_some()
         {
             return Err(ApiError::forbidden(
@@ -1203,7 +1198,6 @@ pub(super) async fn send_handler(
             client_message_id: body.client_message_id,
             bypass_attached_human: body.bypass_attached_human,
             priority: body.priority,
-            wake_cold: body.wake_cold,
             hold: body.hold,
             actor,
         },
@@ -1274,7 +1268,6 @@ pub(super) async fn service_send_handler(
             client_message_id: body.client_message_id,
             bypass_attached_human: body.bypass_attached_human,
             priority: body.priority,
-            wake_cold: body.wake_cold,
             hold: body.hold,
             actor: request.actor,
         },
@@ -2911,7 +2904,6 @@ async fn proxy_control_text(
                 control_kind: FedSendKind::Command,
                 priority: SendPriority::Regular,
                 bypass_attached_human: false,
-                wake_cold: false,
                 hold: None,
             }
         };
@@ -2994,7 +2986,6 @@ pub(super) struct SafeSendRequest<'a> {
     pub(super) client_message_id: Option<String>,
     pub(super) bypass_attached_human: bool,
     pub(super) priority: SendPriority,
-    pub(super) wake_cold: bool,
     pub(super) hold: Option<crate::delivery::SendHold>,
     pub(super) actor: crate::authorization::Actor,
 }
@@ -3007,7 +2998,78 @@ pub(super) async fn safe_send(
     safe_send_with_carrier(state, request, None).await
 }
 
+/// a respawn executor bounds its own run; past this a wedged one stops holding sends.
+const HANDOVER_SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 async fn safe_send_with_carrier(
+    state: &AppState,
+    request: SafeSendRequest<'_>,
+    carrier: Option<crate::authorization::Actor>,
+) -> Result<crate::delivery::SendDelivery, ApiError> {
+    // a send that lands while its target hands off belongs to the successor, after
+    // the handoff prompt: the retiring run would drop it. answer now and deliver
+    // once the executor releases, when the same reference resolves to the successor.
+    if let Ok(target) = resolve_operational_ref(state, request.id).await {
+        let probe = target.clone();
+        if tokio::task::spawn_blocking(move || {
+            crate::commands::respawn::successor_handover_in_flight(&probe)
+        })
+        .await
+        .unwrap_or(false)
+        {
+            let reason =
+                format!("{target} is handing off; this reaches its successor after the handoff");
+            let state = state.clone();
+            let SafeSendRequest {
+                id,
+                text,
+                enter,
+                source_session,
+                client_message_id,
+                bypass_attached_human,
+                priority,
+                hold,
+                actor,
+            } = request;
+            let (id, text) = (id.to_string(), text.to_string());
+            tokio::spawn(async move {
+                let deadline = tokio::time::Instant::now() + HANDOVER_SEND_WAIT;
+                while tokio::time::Instant::now() < deadline && {
+                    let probe = target.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::commands::respawn::predecessor_executor_running(&probe)
+                    })
+                    .await
+                    .unwrap_or(false)
+                } {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                let request = SafeSendRequest {
+                    id: &id,
+                    text: &text,
+                    enter,
+                    source_session,
+                    client_message_id,
+                    bypass_attached_human,
+                    priority,
+                    hold,
+                    actor,
+                };
+                if let Err(error) = deliver_send(&state, request, carrier).await {
+                    tracing::warn!(
+                        session = id.as_str(),
+                        "send held through a handoff failed: {}",
+                        error.message
+                    );
+                }
+            });
+            return Ok(crate::delivery::SendDelivery::PendingStartup { reason });
+        }
+    }
+    deliver_send(state, request, carrier).await
+}
+
+async fn deliver_send(
     state: &AppState,
     request: SafeSendRequest<'_>,
     carrier: Option<crate::authorization::Actor>,
@@ -3123,7 +3185,6 @@ async fn queue_standing_send(
             ),
             bypass_attached_human: request.bypass_attached_human,
             priority: request.priority,
-            wake_cold: request.wake_cold,
             hold: request.hold,
             cloud_service_sender: None,
         },
@@ -3316,7 +3377,6 @@ async fn send_standing_to_session(
             client_message_id: body.client_message_id,
             bypass_attached_human: body.bypass_attached_human,
             priority: body.priority,
-            wake_cold: body.wake_cold,
             hold: body.hold,
             actor,
         },
@@ -3538,7 +3598,6 @@ async fn safe_send_inner(
         client_message_id,
         bypass_attached_human,
         priority,
-        wake_cold,
         hold,
         actor,
     } = request;
@@ -3623,7 +3682,6 @@ async fn safe_send_inner(
             control_kind: FedSendKind::Send,
             priority,
             bypass_attached_human,
-            wake_cold,
             hold,
         };
         return match select_remote_transport(
@@ -3673,9 +3731,6 @@ async fn safe_send_inner(
                 );
                 if priority.bypasses_throttle() {
                     cloud_payload["priority"] = serde_json::json!(priority);
-                }
-                if wake_cold {
-                    cloud_payload["wake_cold"] = serde_json::Value::Bool(true);
                 }
                 if let Some(hold) = hold {
                     cloud_payload["hold"] = serde_json::to_value(hold).map_err(|error| {
@@ -3908,7 +3963,7 @@ async fn safe_send_inner(
     // deduplicate repeated non-urgent agent sends across separate CLI invocations by content identity
     let marked_blocker =
         crate::tasks::board::is_blocker(original_text, client_message_id.as_deref());
-    let bypass_cold_hold = urgent || marked_blocker;
+    let bypass_ack_refusal = urgent || marked_blocker;
     let explicit_wake = client_message_id
         .as_deref()
         .is_some_and(|id| id.starts_with(crate::pause::WAKE_MESSAGE_ID_PREFIX));
@@ -4154,7 +4209,7 @@ async fn safe_send_inner(
         return Ok(delivery);
     }
 
-    if !bypass_cold_hold
+    if !bypass_ack_refusal
         && !explicit_wake
         && crate::delivery::is_agent_send(origin, source_session.as_deref())
         && crate::delivery::is_ack_only(original_text)
@@ -4162,18 +4217,6 @@ async fn safe_send_inner(
         return Ok(SendDelivery::AckRefused);
     }
 
-    // enforce `--wake-cold` only on agent mail past the prompt-cache window
-    let wake_now = session::now_ms();
-    let wake_idle_ms = crate::delivery::cold_idle_ms(&record, wake_now, wake_now);
-    let cold_idle_ms = if crate::delivery::is_agent_send(origin, source_session.as_deref())
-        && !wake_cold
-        && !bypass_cold_hold
-    {
-        let now = crate::events::now_ms();
-        crate::delivery::cold_idle_ms(&record, now, now)
-    } else {
-        None
-    };
     match crate::delivery::plan_send(
         &record,
         live,
@@ -4181,7 +4224,6 @@ async fn safe_send_inner(
         source_session.as_deref(),
         inbox_origin,
         throttle_window,
-        cold_idle_ms,
     ) {
         SendPlan::Held(SendDelivery::PendingHumanAttached { .. }) => {
             hold_for_human_input(
@@ -4260,27 +4302,6 @@ async fn safe_send_inner(
                 bypass_window,
             )
             .await?;
-            Ok(delivery)
-        }
-        SendPlan::Held(delivery @ SendDelivery::ColdTarget { .. }) => {
-            let cause_record = record.clone();
-            let cause_actor = crate::events::ActionActor::from(&actor);
-            tokio::task::spawn_blocking(move || {
-                crate::events::record_action(
-                    &cause_record.id,
-                    &cause_record.scope,
-                    &cause_record.events_path,
-                    crate::events::SessionActionKind::WakeRefused,
-                    cause_actor,
-                    crate::events::ActionCause::Direct {
-                        reason: Some("cold session; explicit wake required".into()),
-                    },
-                    None,
-                )
-            })
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(|e| ApiError::internal(e.to_string()))?;
             Ok(delivery)
         }
         SendPlan::Held(delivery) => Ok(delivery),
@@ -4395,14 +4416,6 @@ async fn safe_send_inner(
             drop(_input_guard);
             match reply {
                 crate::control::SendReply::Delivered => {
-                    if let Some(idle_ms) = wake_idle_ms {
-                        let metric_record = record.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            if let Err(error) = crate::delivery::record_cold_wake(&metric_record, idle_ms) {
-                                tracing::warn!(%error, "record cold-wake metric");
-                            }
-                        }).await;
-                    }
                     record_consumed_delivery(
                         &record,
                         mail_from,

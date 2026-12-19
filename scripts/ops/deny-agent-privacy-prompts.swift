@@ -106,7 +106,7 @@ func readPrompt(in capture: [String: Any], within bounds: CGRect? = nil) -> Prom
   let text = sorted.map { $0.text.string }.joined(separator: " ")
   if isICloudSignIn(text) { return .iCloudSignIn }
   if isAgentScreenRecordingPrompt(text) { return .agentScreenRecording }
-  guard let first = sorted.firstIndex(where: { $0.text.string.contains("would like") }) else { return nil }
+  guard let first = sorted.firstIndex(where: { $0.text.string.contains("would like") || $0.text.string.hasSuffix(" would") }) else { return nil }
   var block = [sorted[first]]
   for line in sorted[(first + 1)...] where abs(line.box.minX - block[0].box.minX) < 0.02 {
     if block.map({ $0.text.string }).joined(separator: " ").contains("removable volume") { break }
@@ -487,7 +487,7 @@ for pass in 0..<4 {
     if pass > 0 && !queued { continue }
     let isSwiftPackageKeychain = githubRequester != nil
     // chrome starts without a keychain and asks to create one; cancelling makes it keep its own password store.
-    let isChromeKeychainMissing = tree.contains("A keychain cannot be found to store “Chrome.”")
+    let isChromeKeychainMissing = ["Chrome", "Chromium"].contains { tree.contains("A keychain cannot be found to store “\($0).”") }
     let signingRequester = ["codesign", "security"].first { tree.contains("\($0) wants to use the “tm-signing” keychain.") }
     let disk = tree.contains("diskutil wants to make changes.") &&
       tree.contains("Enter your password to continue with “diskutil”.")
@@ -611,6 +611,15 @@ for window in prompts {
     state = cua("get_window_state", ax)
   }
   let elements = state["elements"] as? [[String: Any]] ?? []
+  // a glass alert adds a child _NSGlassEffectWindow numbered right after its _NSAlertPanel, with no
+  // accessibility tree of its own (pro-128, 2026-12-18). the readable panel reports the prompt.
+  if elements.isEmpty, prompts.contains(where: {
+    $0[kCGWindowOwnerPID as String] as? Int == pid && $0[kCGWindowNumber as String] as? Int == id - 1
+  }), !(cua("get_window_state", ["pid": pid, "window_id": id - 1, "session": session, "include_screenshot": false,
+                                  "tree_format": "elements"])["elements"] as? [[String: Any]] ?? []).isEmpty {
+    print("window \(id): glass backing of prompt window \(id - 1)")
+    continue
+  }
   if elements.isEmpty {
     // the presenter launch anchors the log search even after the requester exits.
     func unreadable(_ reason: String) -> String {

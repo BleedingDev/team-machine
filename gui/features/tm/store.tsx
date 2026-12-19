@@ -33,6 +33,7 @@ import { concurrentStoreUpdates } from './concurrentStoreUpdates'
 import { sessionsWithFixture, useSessionIsLive, useSessionSummaryChunks } from '../session/useSession'
 import { useZeroSessionRuntime, useZeroSessionSource } from '../session/useSessionCollection'
 import { useLatestRef } from '~/interface/tm/useStableCallback'
+import { uiState } from '~/interface/tm/uiState'
 import { useZeroMachines } from '../workspace/useWorkspace'
 import { useSelectedMessageWindow } from '../session/useSelectedMessageWindow'
 import { useSelectedMessageTimelineBridge } from '../session/useSelectedMessageTimelineBridge'
@@ -106,6 +107,17 @@ import {
   type UseTeamMachineOptions,
 } from './storeConfig'
 import { useFeedHistoryConfig } from '~/interface/tm/mobile/feedHistoryPref'
+
+// the last synced speech config, so dictation and its model warm-up pick the chosen
+// engine at launch instead of waiting for the machine row to sync
+const savedSpeechConfig = uiState<TeamMachineSpeechConfig>(
+  'speechConfig',
+  DEFAULT_SPEECH_CONFIG,
+  (stored): stored is TeamMachineSpeechConfig =>
+    typeof stored === 'object' && stored !== null &&
+    typeof (stored as TeamMachineSpeechConfig).stt_engine === 'string' &&
+    Array.isArray((stored as TeamMachineSpeechConfig).custom_dictionary),
+)
 
 function cloudFleetMachineCoverage(
   expectedMachineIds: readonly string[],
@@ -241,7 +253,7 @@ function useTeamMachineStoreRuntime({
           : undefined,
       }
     : gatedConnection
-  const [speechConfig, setSpeechConfig] = useState<TeamMachineSpeechConfig>(DEFAULT_SPEECH_CONFIG)
+  const speechConfig = savedSpeechConfig.use()
   const [refreshToken, setRefreshToken] = useState(0)
   const [selection, setSelection] = useState({
     prop: selectedSessionIdProp,
@@ -318,10 +330,8 @@ function useTeamMachineStoreRuntime({
   )
   useEffect(() => {
     // machine rows refresh often and hand back an equal config as a new object; keep the old one so speech consumers stay put
-    if (projectedSpeechConfig)
-      setSpeechConfig((prev) =>
-        JSON.stringify(prev) === JSON.stringify(projectedSpeechConfig) ? prev : projectedSpeechConfig,
-      )
+    if (projectedSpeechConfig && JSON.stringify(savedSpeechConfig.get()) !== JSON.stringify(projectedSpeechConfig))
+      savedSpeechConfig.set(projectedSpeechConfig)
   }, [projectedSpeechConfig])
   // surface any Zero mutation failure (send/answer/command/stop/summarize) to the
   // connection banner. fire-and-forget mutators never await .server, so this
@@ -773,7 +783,7 @@ function useTeamMachineStoreRuntime({
     modelRef,
     sessionByIdRef,
     setModel,
-    setSpeechConfig,
+    setSpeechConfig: savedSpeechConfig.set,
     dropTerminalInputLane,
   })
 

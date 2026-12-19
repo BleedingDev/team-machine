@@ -13,6 +13,7 @@ const MAX_TERMINAL_HISTORY_PAGE_KB: u64 = 128;
 const MAX_TERMINAL_SCROLLBACK_MB: u64 = 8;
 const MAX_TERMINAL_PTY_LOG_MB: u64 = 64;
 const MAX_SEARCH_RETENTION_DAYS: u64 = 90;
+const DEFAULT_SEARCH_JOB_RETENTION_DAYS: u64 = 7;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, utoipa::ToSchema,
@@ -702,6 +703,15 @@ pub struct MachinePolicyOverride {
     /// independent HOME volume floor for state that stays on the internal disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum_home_free_disk_gib: Option<f64>,
+    /// at or above this used percent of an external job or worktree volume
+    /// (a filesystem other than HOME's), measured against its total when
+    /// checked, the machine takes no placed work, heavy window or new
+    /// worktree there. 0 turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_external_disk_used_percent: Option<f64>,
+    /// share of the job disk reserve retained for local windows of live agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_agent_disk_reserve_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub admission_by_role: BTreeMap<String, LaunchAdmissionRule>,
     /// available memory (MiB) to retain before admitting more work; absent disables it.
@@ -770,6 +780,15 @@ pub struct MachinePolicyOverride {
     /// quiet (PSI io full avg60 under 5%); otherwise the fleet `disk.refresh_rest_secs` applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inventory_quiet_rest_secs: Option<u64>,
+    /// GiB each named cache may hold in total on this host, for the tools that prune it
+    /// (e.g. `swift` for Peach's Swift cache roots). the core only reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_budget_gib: Option<BTreeMap<String, f64>>,
+    /// directory entries per second an automatic disk inventory reads from a root on a volume
+    /// other than home's; on the heavy data volume it drops to a quarter while a heavy window is
+    /// held. absent leaves them unpaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_external_steps_per_second: Option<std::num::NonZeroU32>,
     /// Seconds a quiet drain may hold a later heavy request before declining.
     /// Absent or zero keeps the ordinary quiet admission deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -873,6 +892,10 @@ pub struct MachinePolicy {
     pub placement: MachinePlacement,
     pub minimum_free_disk_gib: f64,
     pub minimum_home_free_disk_gib: f64,
+    #[serde(default)]
+    pub maximum_external_disk_used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_agent_disk_reserve_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub admission_by_role: BTreeMap<String, LaunchAdmissionRule>,
     pub minimum_available_memory_mib: u64,
@@ -898,6 +921,8 @@ pub struct MachinePolicy {
     pub heavy_backfill_secs: u64,
     pub whole_host_idle_percent: Option<f64>,
     pub inventory_quiet_rest_secs: Option<u64>,
+    pub cache_budget_gib: BTreeMap<String, f64>,
+    pub inventory_external_steps_per_second: Option<std::num::NonZeroU32>,
     pub quiet_patience_secs: u64,
     pub quiet_noise_hold_secs: u64,
     pub quiet_admits_narrow: bool,
@@ -964,6 +989,8 @@ pub fn machine_policy_with_pools(
         placement: MachinePlacement::Pool,
         minimum_free_disk_gib: placement.minimum_free_disk_gib,
         minimum_home_free_disk_gib: 0.0,
+        maximum_external_disk_used_percent: 0.0,
+        existing_agent_disk_reserve_percent: None,
         admission_by_role: BTreeMap::new(),
         maintenance_free_disk_gib: None,
         heavy_windows: 1,
@@ -984,6 +1011,8 @@ pub fn machine_policy_with_pools(
         heavy_backfill_secs: 600,
         whole_host_idle_percent: None,
         inventory_quiet_rest_secs: None,
+        cache_budget_gib: BTreeMap::new(),
+        inventory_external_steps_per_second: None,
         quiet_patience_secs: 0,
         quiet_noise_hold_secs: 0,
         quiet_admits_narrow: false,
@@ -1035,6 +1064,12 @@ pub fn machine_policy_with_pools(
         }
         if let Some(value) = entry.minimum_home_free_disk_gib {
             policy.minimum_home_free_disk_gib = value;
+        }
+        if entry.existing_agent_disk_reserve_percent.is_some() {
+            policy.existing_agent_disk_reserve_percent = entry.existing_agent_disk_reserve_percent;
+        }
+        if let Some(value) = entry.maximum_external_disk_used_percent {
+            policy.maximum_external_disk_used_percent = value;
         }
         policy
             .admission_by_role
@@ -1092,6 +1127,12 @@ pub fn machine_policy_with_pools(
         }
         if entry.inventory_quiet_rest_secs.is_some() {
             policy.inventory_quiet_rest_secs = entry.inventory_quiet_rest_secs;
+        }
+        if let Some(value) = &entry.cache_budget_gib {
+            policy.cache_budget_gib.clone_from(value);
+        }
+        if entry.inventory_external_steps_per_second.is_some() {
+            policy.inventory_external_steps_per_second = entry.inventory_external_steps_per_second;
         }
         if let Some(value) = entry.quiet_patience_secs {
             policy.quiet_patience_secs = value;
@@ -1836,6 +1877,9 @@ pub struct AccountSettings {
     pub display_email: Option<String>,
     #[serde(default, alias = "signin", skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<RunnerSignIn>,
+    /// models the account's plan cannot run; automatic routing skips the account for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -2017,9 +2061,6 @@ pub struct SessionSettings {
     /// Time window for attributing a session death to a shutdown; absent disables time-based attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_death_window_ms: Option<u64>,
-    /// Idle age at which an agent send requires explicit permission to wake a cold session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cold_delivery_idle_ms: Option<u64>,
 }
 
 impl SessionSettings {
@@ -2028,18 +2069,28 @@ impl SessionSettings {
     }
 }
 
-/// How long the derived search index keeps conversation events. Session
-/// headers, titles and summaries outlive the window, so an older session stays
-/// findable by what it was about; only its per-event text ages out. Unset
-/// keeps the compiled maximum so the index is always bounded.
+/// How long the derived search index keeps a session after its last
+/// activity. Past its window a session leaves the index entirely: header,
+/// conversation, summaries and bookkeeping. Agent sessions keep
+/// `retention_days`, which also ages conversation events out of sessions
+/// still kept; job sessions (shell and other commands) keep
+/// `job_retention_days`. Unset keeps the compiled defaults so the index is
+/// always bounded.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct SearchSettings {
     pub retention_days: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_retention_days: Option<u64>,
 }
 
 impl SearchSettings {
     pub fn retention_days(&self) -> u64 {
         self.retention_days.unwrap_or(MAX_SEARCH_RETENTION_DAYS)
+    }
+
+    pub fn job_retention_days(&self) -> u64 {
+        self.job_retention_days
+            .unwrap_or(DEFAULT_SEARCH_JOB_RETENTION_DAYS)
     }
 }
 
@@ -7010,6 +7061,16 @@ impl Loader {
                             entry.minimum_home_free_disk_gib,
                             1e6,
                         ),
+                        (
+                            "existing_agent_disk_reserve_percent",
+                            entry.existing_agent_disk_reserve_percent,
+                            100.0,
+                        ),
+                        (
+                            "maximum_external_disk_used_percent",
+                            entry.maximum_external_disk_used_percent,
+                            100.0,
+                        ),
                     ] {
                         validate(None, field, value, maximum);
                     }
@@ -7194,16 +7255,21 @@ impl Loader {
                     ));
                 }
             }
-            if let Some(days) = engine.value.search.retention_days
-                && (days == 0 || days > MAX_SEARCH_RETENTION_DAYS)
-            {
-                errors.push(ConfigError::new(
-                    &engine.path,
-                    "/search/retention_days",
-                    format!(
-                        "value must be between 1 and the engine maximum {MAX_SEARCH_RETENTION_DAYS}"
-                    ),
-                ));
+            for (field, days) in [
+                ("retention_days", engine.value.search.retention_days),
+                ("job_retention_days", engine.value.search.job_retention_days),
+            ] {
+                if let Some(days) = days
+                    && (days == 0 || days > MAX_SEARCH_RETENTION_DAYS)
+                {
+                    errors.push(ConfigError::new(
+                        &engine.path,
+                        format!("/search/{field}"),
+                        format!(
+                            "value must be between 1 and the engine maximum {MAX_SEARCH_RETENTION_DAYS}"
+                        ),
+                    ));
+                }
             }
             if let Some(reference) = engine.value.authorization.default_permissions.as_deref()
                 && resolve_definition_ref(reference, ConfigScope::Global, &self.permissions)

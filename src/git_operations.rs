@@ -355,6 +355,9 @@ pub struct CreateWorktree {
     /// exact directory name under the root instead of `<project>-<slug>`, so recovery can recreate a tree
     /// named under an earlier project name.
     pub directory: Option<String>,
+    /// check out `branch` while another registration still holds it: recovery moving off a tree whose
+    /// directory is unreachable keeps that registration for the volume's return.
+    pub force: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1924,26 +1927,15 @@ impl GitOperations {
             git_budget().as_secs()
         );
         let git_timeout = git_budget();
-        let add_args: Vec<&str> = if request.detach {
-            vec![
-                "worktree",
-                "add",
-                "--no-checkout",
-                "--detach",
-                "-q",
-                &path_str,
-                &base_oid,
-            ]
+        let mut add_args = vec!["worktree", "add", "--no-checkout", "-q"];
+        if request.force {
+            add_args.push("--force");
+        }
+        if request.detach {
+            add_args.extend(["--detach", &path_str, &base_oid]);
         } else {
-            vec![
-                "worktree",
-                "add",
-                "--no-checkout",
-                "-q",
-                &path_str,
-                &request.branch,
-            ]
-        };
+            add_args.extend([path_str.as_str(), &request.branch]);
+        }
         // claim the branch and directory atomically so failed-add cleanup only removes what this operation
         // created: a caller racing past the absent checks fails its claims instead of being deleted.
         let mut owns_branch = false;
@@ -2860,8 +2852,17 @@ impl GitOperations {
     }
 
     fn jail_for_managed(&self, managed: &ManagedWorktree) -> Result<PathBuf> {
-        match managed.managed_root.as_deref() {
-            Some(root) => crate::worktree_lifecycle::validate_managed_root(Path::new(root)),
+        if let Some(root) = managed.managed_root.as_deref() {
+            return crate::worktree_lifecycle::validate_managed_root(Path::new(root));
+        }
+        // a tree follows the root it was created under: a stalled volume's fallback root
+        // stays its jail after the volume answers again and the policy root moves back.
+        let path = Path::new(&managed.canonical_path);
+        match crate::worktree_lifecycle::configured_worktree_roots()?
+            .into_iter()
+            .find(|root| path != root && path.starts_with(root))
+        {
+            Some(root) => crate::worktree_lifecycle::validate_managed_root(&root),
             None => self.worktree_jail(),
         }
     }
