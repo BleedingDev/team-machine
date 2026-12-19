@@ -2368,16 +2368,16 @@ pub fn populate_install_cache(
         }
     };
     for relative in relatives {
-        if let Err(error) = validate_input() {
-            warnings.push(format!("could not cache install: {error:#}"));
-            break;
-        }
         if !is_node_modules_dir(relative) {
             continue;
         }
         let src = worktree.join(relative);
         if !src.is_dir() {
             continue;
+        }
+        if let Err(error) = validate_input() {
+            warnings.push(format!("could not cache install: {error:#}"));
+            break;
         }
         let parent = Path::new(relative).parent().unwrap_or(Path::new(""));
         let digest = match lockfile_digest(worktree, parent) {
