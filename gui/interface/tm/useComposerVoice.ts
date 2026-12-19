@@ -412,11 +412,11 @@ export function useComposerVoice({
 
     if (voiceButtonDisabled) return
 
-    if (voiceIsRecordingNow()) {
+    // a press while the mic is starting stops it once recording lands
+    if (voiceIsRecordingNow() || voiceIsBusyNow()) {
       voicePressStartedWhileRecordingRef.current = true
       return
     }
-    if (voiceIsBusyNow()) return
     if (!canOpenVoice) return
 
     void One.Haptics.selection()
@@ -432,20 +432,16 @@ export function useComposerVoice({
 
     if (stopTapRecording) {
       void stopVoiceFromLocalPress(false)
-      setTimeout(() => {
-        voiceTouchHandledRef.current = false
-      }, 0)
       return
     }
     if (held) {
       void stopVoiceFromLocalPress(true)
     }
-    setTimeout(() => {
-      voiceTouchHandledRef.current = false
-    }, 0)
   }
 
   function handleVoiceAccessibilityPress() {
+    // the click a touch ends with belongs to that touch, which the gesture already
+    // handled. it can land a tick after the release, so only the click clears it.
     if (voiceTouchHandledRef.current) {
       voiceTouchHandledRef.current = false
       return

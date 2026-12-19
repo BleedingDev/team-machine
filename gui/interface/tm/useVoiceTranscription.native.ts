@@ -99,6 +99,14 @@ export function useVoiceTranscription({
     if (clock.recordingMs > 2000) recordDiagnosticEvent('voice.late_start', { engine: activeEngineRef.current, recordingMs: clock.recordingMs })
     onRecordStartRef.current?.()
   }
+  const logStartAborted = (reason: string) => {
+    recordDiagnosticEvent('voice.start_aborted', {
+      engine: activeEngineRef.current,
+      reason,
+      phase: phaseRef.current,
+      elapsedMs: Math.round(performance.now() - startClockRef.current.at),
+    })
+  }
   const setPhase = (next: VoicePhase) => {
     phaseRef.current = next
     setPhaseState(next)
@@ -141,6 +149,7 @@ export function useVoiceTranscription({
 
   // bound the wait for a native transcription promise to settle.
   const cancel = async () => {
+    if (phaseRef.current === 'starting') logStartAborted('cancel')
     clearPartialThrottle()
     unregisterRecorderFinishRef.current?.()
     unregisterRecorderFinishRef.current = null
@@ -197,7 +206,7 @@ export function useVoiceTranscription({
 
   const abandonStart = (run: number) => {
     if (runRef.current !== run) return
-    recordDiagnosticEvent('voice.abandon', { engine: activeEngineRef.current, phase: phaseRef.current })
+    logStartAborted('abandoned')
     startingRef.current = false
     setPhase('idle')
   }
@@ -350,7 +359,10 @@ export function useVoiceTranscription({
   const start = async () => {
     const clock = { at: performance.now(), recordingMs: null as number | null }
     if (finishingRef.current) await finishingRef.current
-    if (phaseRef.current !== 'idle' || startingRef.current) return
+    if (phaseRef.current !== 'idle' || startingRef.current) {
+      recordDiagnosticEvent('voice.start_ignored', { engine: activeEngineRef.current, phase: phaseRef.current })
+      return
+    }
     startClockRef.current = clock
     recordPacedDiagnosticEvent('voice.start', 2000, () => ({ engine: activeEngineRef.current, recordingMs: clock.recordingMs }))
     ownerSessionIdRef.current = sessionIdRef.current

@@ -491,7 +491,7 @@ export const MobileComposerChrome = memo(function MobileComposerChrome({
           {voicePhase === 'stopping' || voicePhase === 'loading' ? (
             <progress aria-label="Voice input working" style={{ color: raised }} />
           ) : (
-            // busy phases still take a press (a press during them cancels), so
+            // busy phases still take a press (one while starting stops once recording lands), so
             // the mic paints the disabled ink only when it really cannot act.
             <MicrophoneIcon size={hardwareSkin ? 16 : 18} color={voiceVisuallyActive ? app.red10 : voiceButtonDisabled ? raisedDisabled : raised} />
           )}
