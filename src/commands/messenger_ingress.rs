@@ -1068,6 +1068,7 @@ mod tests {
                 Some(SecretRequest {
                     name: "password".into(),
                     public_key: "test".into(),
+                    url: None,
                 }),
             );
 

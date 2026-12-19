@@ -15,7 +15,7 @@ Commands:
   messenger  Manage connected Slack and Telegram bots
   open       Open the web app, or start its dev server from a source build
   relay      Manage relay access and phone pairing
-  secret     Print a password saved on the owner's phone once they approve it with Face ID
+  secret     Ask the owner for a secret, or show them one with --show
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -125,6 +125,7 @@ Arguments:
 Options:
       --route <MESSAGE_ID>    Accepted inbound route to reply to in its own channel thread
       --channel <CHANNEL_ID>  Channel for a top-level post (needs allowChannelPosts)
+      --thread <TS>           Reply in the thread whose parent message has this ts (with --channel)
       --text-stdin            Read post text from stdin
   -h, --help                  Print help
 ```
@@ -182,7 +183,6 @@ Commands:
   off      Turn off the relay across all machines
   on       Turn on the relay across all machines
   pair     Arm a short window so the designated phone can finish pairing remotely
-  spend    Inspect or change relay write limits
   status   Show relay status for this machine and the fleet
   writer   Start, stop, or repair the local relay writer
   help     Print this message or the help of the given subcommand(s)
@@ -382,22 +382,33 @@ Options:
 ## tm app secret
 
 ```text
-Print a password saved on the owner's phone once they approve it with Face ID.
+Ask the owner for a secret, or show them one, without it passing through chat, shares or logs.
 
-The request arrives as a question in the app; approving seals the password to this one command, which prints it to stdout. A denial or timeout prints nothing and exits 1. Use it inline in a script: `echo "$(tm app secret studio-sudo)" | sudo -S ...`.
+Asking posts a card where the owner types the value (or, on the phone, uses one saved behind Face ID). The answer is sealed to this one command, which prints it to stdout; a decline or timeout prints nothing and exits 1. Use it inline so the value stays out of your transcript: `OPENAI_API_KEY="$(tm app secret openai-key --reason 'Run the evals')" bun run eval`.
+
+`--show` reads a value from stdin, keeps it on this machine until `--ttl`, and posts a card where the owner reveals, copies or opens it: `printf %s "$code" | tm app secret "Codex device code" --show --url https://auth.openai.com/codex/device`. It prints a `<Secret id="…" />` tag that shows the same card inside a Markdown share.
 
 Usage: tm app secret [OPTIONS] <NAME>
 
 Arguments:
   <NAME>
-          The password's name as saved on the phone
+          The secret's name, shown as the card title
 
 Options:
       --reason <TEXT>
-          Why the password is needed, shown with the request
+          What the secret is for, shown on the card
+
+      --url <URL>
+          A sign-in or setup page, shown on the card as a button
+
+      --show
+          Show the owner the value read from stdin instead of asking for one
+
+      --ttl <DURATION>
+          How long a shown value stays available (default 15m, at most 24h)
 
       --timeout <SECONDS>
-          Give up after this long
+          Give up asking after this long
 
           [default: 300]
 

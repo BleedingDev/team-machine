@@ -1,11 +1,21 @@
 import { useCallback } from 'react'
 import type { FeedEntry } from '~/features/tm/feed/model'
+import type { InboxItemRow } from '~/features/tm/zeroSchema'
 import { answerInboxItem, markInboxRead } from '~/features/tm/inbox/inboxActions'
 import { useTeamMachineCommands } from '~/features/tm/store'
 import { notifySessionSend } from '~/features/tm/useTeamMachineActions'
 import { sharedItemReply, sharedItemSubject } from './floatingPipStack'
 import { feedPreviewText } from './textUtils'
 import { deliverReply } from './replyDelivery'
+
+// a secret request is answered only through its sealed form, never a plain-text reply or approval
+export function feedReplyMode(sessionId: string | undefined, question: InboxItemRow | undefined) {
+  const secretAsk = !!question?.payload?.secret_request
+  return {
+    canReply: (!!sessionId || !!question) && !secretAsk,
+    hasChoices: (question?.payload?.options?.length ?? 0) > 0 || secretAsk,
+  }
+}
 
 export function useFeedReply({ share, question: prompt, needsReply, body, sessionId, unreadInboxIds }: FeedEntry) {
   const commands = useTeamMachineCommands()

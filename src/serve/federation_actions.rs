@@ -516,7 +516,7 @@ pub(super) async fn dispatch_fed_server_frame(
                 if is_view {
                     drop(_permit);
                 }
-                send_data_ack(
+                send_data_ack_redacting(
                     &out,
                     request_id,
                     result,
@@ -525,6 +525,7 @@ pub(super) async fn dispatch_fed_server_frame(
                         semaphore_wait_us,
                         compute_us,
                     }),
+                    kind != DataRequestKind::Secret,
                 )
                 .await;
             });
@@ -1288,11 +1289,24 @@ async fn send_data_ack(
     result: Result<Json>,
     trace: Option<DataAckTrace>,
 ) {
+    send_data_ack_redacting(out_tx, request_id, result, trace, true).await
+}
+
+/// `redact` is false only for a shown secret, whose whole point is the exact value.
+async fn send_data_ack_redacting(
+    out_tx: &tokio::sync::mpsc::Sender<TungMessage>,
+    request_id: String,
+    result: Result<Json>,
+    trace: Option<DataAckTrace>,
+    redact: bool,
+) {
     let trace_request_id = request_id.clone();
     let prepare_started = Instant::now();
     let ack = match result {
         Ok(mut payload) => {
-            crate::redaction::redact_json_value(&mut payload);
+            if redact {
+                crate::redaction::redact_json_value(&mut payload);
+            }
             FedServerMsg::DataAck {
                 request_id,
                 ok: true,
@@ -3194,6 +3208,13 @@ pub(super) fn apply_local_data_request(
             let turns = crate::turns::build_turns(&events);
             serde_json::to_value(crate::turns::extract_final_output(session_id, &turns))
                 .context("serialize final output")
+        }
+        DataRequestKind::Secret => {
+            let id = params
+                .get("id")
+                .and_then(Json::as_str)
+                .context("secret read needs an id")?;
+            crate::commands::secret::shown_payload(session_id, id)
         }
         DataRequestKind::Changes => {
             let record = session::load_record(session_id)?;

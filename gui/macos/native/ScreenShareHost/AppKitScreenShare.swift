@@ -136,7 +136,9 @@ final class ScreenShareView: NSView, VNCConnectionDelegate {
         break
       case .disconnected:
         self.disconnect()
-        if let error = state.error as? VNCError, error.isAuthenticationError {
+        if let error = state.error as? VNCError, let reach = ScreenShareConnection.reach(error) {
+          self.onStatus?(reach, nil)
+        } else if let error = state.error as? VNCError, error.isAuthenticationError {
           self.onStatus?("error", "\(self.host) did not accept this login.")
         } else if let error = state.error {
           self.onStatus?("error", error.localizedDescription)

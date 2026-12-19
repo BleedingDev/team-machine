@@ -220,6 +220,7 @@ export type FleetCapabilityFetchKind =
   | 'session_turns'
   | 'session_output'
   | 'session_changes'
+  | 'session_secret'
   | 'session_transcript_detail'
   | 'session_transcript'
   | 'session_conversation_export'
@@ -1246,6 +1247,9 @@ function mapFetchRequest(input: CapabilityFetchRequest): {
       return sessionFetch(sessionTarget(), 'output', queryOf(args, []))
     case 'session_changes':
       return sessionFetch(sessionTarget(), 'changes', queryOf(args, []))
+    case 'session_secret':
+      assertExactArgs(args, ['id'])
+      return sessionFetch(sessionTarget(), `secrets/${encodeURIComponent(requiredID(args, 'id'))}`, '')
     case 'session_timeline':
       return sessionFetch(sessionTarget(), 'timeline', queryOf(args, ['since_seq', 'limit', 'aux_cursor']))
     case 'session_context':
@@ -2099,6 +2103,7 @@ function parseCapabilityFetchRequest(value: unknown, nowMs: number): CapabilityF
     'session_turns',
     'session_output',
     'session_changes',
+    'session_secret',
     'session_transcript_detail',
     'session_transcript',
     'session_conversation_export',

@@ -81,7 +81,7 @@ pub(super) struct ContextProposeResponse {
         accounts_handler, scopes_handler,
         sessions_handler, session_handler, context_handler, terminal_diag_handler, terminal_handler, transcript_handler,
         transcript_detail_handler, conversation_export_handler,
-        turns_handler, output_handler, timeline_handler, changes_handler, diff_handler, session_git_handler, session_commits_handler,
+        turns_handler, output_handler, timeline_handler, changes_handler, shown_secret_handler, diff_handler, session_git_handler, session_commits_handler,
         chunks_handler, chunks_write_handler, source_handler, session_servers_handler,
         projects_handler, project_handler, project_sessions_handler, project_servers_handler,
         project_worktrees_handler, project_worktree_create_handler,

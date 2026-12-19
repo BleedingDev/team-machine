@@ -14,6 +14,8 @@ export type FeedEntry = {
   messageId?: string
   share?: ShareItem
   question?: InboxItemRow
+  // a `tm app secret --show` card
+  secret?: InboxItemRow
   autoOpen?: boolean
   unread: boolean
   needsReply: boolean
@@ -46,7 +48,7 @@ export function buildFeedEntries({
   const entries = new Map<string, FeedEntry>()
   for (const row of inbox) {
     const question = row.kind === 'question' ? row : undefined
-    const text = row.kind === 'update' && row.payload?.auto_open === true
+    const text = row.kind === 'update' && (row.payload?.auto_open === true || !!row.payload?.secret_shown)
     if (!question && !text && row.kind !== 'share') continue
     const replaceKey = row.payload?.replace_key
     const part = text ? replaceKey?.match(UPDATE_PART) : undefined
@@ -108,6 +110,7 @@ export function buildFeedEntries({
       messageId: finalReplyMessageId(row),
       share,
       question,
+      secret: row.payload?.secret_shown ? row : undefined,
       autoOpen: row.payload?.auto_open ?? share?.autoOpen,
       unread: unreadInboxIds.length > 0,
       needsReply: !!question && question.answered_at_ms == null,

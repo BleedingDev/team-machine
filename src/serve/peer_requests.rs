@@ -621,6 +621,7 @@ pub(super) async fn route_remote_data_request(
         DataRequestKind::Turns => Some(crate::fleet::CapabilityFetchKind::SessionTurns),
         DataRequestKind::Output => Some(crate::fleet::CapabilityFetchKind::SessionOutput),
         DataRequestKind::Changes => Some(crate::fleet::CapabilityFetchKind::SessionChanges),
+        DataRequestKind::Secret => Some(crate::fleet::CapabilityFetchKind::SessionSecret),
         _ => None,
     };
     if let Some(cloud_kind) = cloud_kind

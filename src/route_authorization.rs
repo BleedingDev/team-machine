@@ -669,6 +669,13 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
     ),
     rule!(
         "GET",
+        "/api/sessions/{id}/secrets/{secret_id}",
+        Principal,
+        Session,
+        [SessionContentRead]
+    ),
+    rule!(
+        "GET",
         "/api/sessions/{id}/diff",
         Principal,
         Session,

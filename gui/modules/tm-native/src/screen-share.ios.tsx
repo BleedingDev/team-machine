@@ -8,7 +8,7 @@ export type ScreenShareViewRef = {
   toggleZoom: () => void
 }
 
-export type ScreenShareStatus = 'authenticating' | 'locked' | 'needsCredential' | 'connecting' | 'connected' | 'disconnected' | 'error'
+export type ScreenShareStatus = 'authenticating' | 'locked' | 'needsCredential' | 'connecting' | 'connected' | 'disconnected' | 'unreachable' | 'refused' | 'error'
 
 export const ScreenShareView = forwardRef<ScreenShareViewRef, {
   style?: CSSProperties

@@ -47,7 +47,7 @@ import {
   type FeedFilter,
   type FeedListRow,
 } from './feedPip'
-import { useFeedReply } from './feedReply'
+import { feedReplyMode, useFeedReply } from './feedReply'
 import { AssistantMarkdown } from './mobile/ChatMarkdown'
 import { useInboxAnswer } from './mobile/InboxThreadRow'
 import { savedPipEnabled, useSavedPipEnabled } from './savedPipState'
@@ -61,6 +61,7 @@ import {
 } from './shareCardContent'
 import { FEED_MINI_CARD_HEIGHT, FeedMiniCard } from './ShareCardPreview'
 import { ShareDecision } from './ShareDecision'
+import { SecretRequestForm, SecretReveal } from './secrets/SecretCards'
 import { ShareFileViewer, type ShareFileChrome, type ShareReplySubmitHandle } from './ShareFileViewer'
 import { ShareFolderBrowser } from './ShareFolderBrowser'
 import { shareIsImage, shareMimeType } from './shareMedia'
@@ -548,6 +549,7 @@ const FeedMessageBody = memo(function FeedMessageBody({
             messageId={entry.messageId}
           />
         ) : null}
+        {entry.secret ? <SecretReveal item={entry.secret} /> : null}
         {groups.length > 0 ? (
           <AttachmentGallery items={images}>
             {groups.map((group) => <AttachmentGroupView key={group.id} group={group} />)}
@@ -617,13 +619,12 @@ const FeedDetailStage = memo(function FeedDetailStage({
     [activeItem, connection, sites],
   )
 
-  const canReply = Boolean(entry.sessionId || question)
+  const { canReply, hasChoices } = feedReplyMode(entry.sessionId, question)
   const needsReply = entry.needsReply && !done
-  const hasChoices = (question?.payload?.options?.length ?? 0) > 0
   const showReplyBar = canReply && (replyOpen || replyReady)
 
   const originLabel = shareOriginLabel(entry.title, entry.sessionId)
-  const title = chrome?.title || activeItem?.title || entry.question?.title || originLabel || 'Share'
+  const title = chrome?.title || activeItem?.title || entry.question?.title || entry.secret?.title || originLabel || 'Share'
   const age = relativeTime(entry.timestamp, now)
   const pathMeta = activeItem
     ? (activeItem.kind === 'url' ? activeItem.url : displayPath(activeItem.path).trim())
@@ -1382,8 +1383,8 @@ function ShareCard({ entry, done, replying, onToggleReply, onOpenSession }: {
   const { wide } = useWorkspaceInsets()
   const { share: item, sessionId } = entry
   const { markRead, question, reply, approvalMessage } = useFeedReply(entry)
-  const canReply = !!sessionId || !!question
-  const hasChoices = (question?.payload?.options?.length ?? 0) > 0
+  const { canReply, hasChoices } = feedReplyMode(sessionId, question)
+  const secretAsk = !!question?.payload?.secret_request
   const openChat = sessionId ? () => {
     markRead()
     onOpenSession(sessionId)
@@ -1434,11 +1435,13 @@ function ShareCard({ entry, done, replying, onToggleReply, onOpenSession }: {
           done={done}
           saved={entry.saved}
         />
-        {entry.question ? <span {...shareCardText}>{entry.question.title}</span> : null}
+        {entry.question || entry.secret ? <span {...shareCardText}>{(entry.question ?? entry.secret)?.title}</span> : null}
         {entry.question?.body ? <AssistantMarkdown text={summarizeMarkupBlocks(entry.question.body)} /> : null}
         {entry.body && entry.body !== item?.subtitle ? (
           <AssistantMarkdown text={entry.body} allowBlocks sessionId={sessionId} messageId={entry.messageId} />
         ) : null}
+        {secretAsk && question ? <SecretRequestForm item={question} /> : null}
+        {entry.secret ? <SecretReveal item={entry.secret} /> : null}
       </CardBody>
       {item && inspect ? <div {...sharePreview}><SharePreviewCard item={item} onOpen={inspect} wide /></div> : null}
       <CardFooter question={question} approve={question && !hasChoices ? approve : undefined}>

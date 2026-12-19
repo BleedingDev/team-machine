@@ -489,7 +489,7 @@ export const FeedMiniCard = memo(function FeedMiniCard({
 }) {
   const item = entry.share
   const originLabel = shareOriginLabel(entry.title, entry.sessionId)
-  const title = item?.title || entry.question?.title || originLabel || 'Share'
+  const title = item?.title || entry.question?.title || entry.secret?.title || originLabel || 'Share'
   const age = relativeTime(entry.timestamp, now)
   const needsReply = entry.needsReply && !done
   const distinctOrigin = originLabel && originLabel !== title ? originLabel : undefined

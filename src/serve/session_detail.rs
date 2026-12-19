@@ -1551,6 +1551,60 @@ pub(super) async fn changes_handler(
     Ok(axum::Json(redact_response(body)?))
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(super) struct ShownSecretResponse {
+    pub(super) value: String,
+}
+
+/// a value `tm app secret --show` keeps on its machine. never redacted: the owner asked to see exactly this. `no-store` keeps it out of every cache.
+#[utoipa::path(get, path = "/api/sessions/{id}/secrets/{secret_id}", tag = "sessions",
+    params(("id" = String, Path, description = "session id"),
+        ("secret_id" = String, Path, description = "the inbox item that showed the secret")),
+    responses((status = 200, body = ShownSecretResponse), (status = 404, description = "expired or never shown")))]
+pub(super) async fn shown_secret_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    Path((id, secret_id)): Path<(String, String)>,
+) -> Result<axum::response::Response, ApiError> {
+    let id = resolve_session_ref(&state, &id).await?;
+    require_actor(
+        &actor,
+        crate::authorization::Action::SessionContentRead,
+        &session_authorization_resource(&state, &id).await,
+    )?;
+    let payload = if is_remote_session(&state, &id).await {
+        route_remote_data_request(
+            &state,
+            &actor,
+            &id,
+            DataRequestKind::Secret,
+            serde_json::json!({ "id": secret_id }),
+        )
+        .await
+        .map_err(|err| err.api(StatusCode::BAD_GATEWAY, "remote secret read failed"))?
+    } else {
+        let session_id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::commands::secret::shown_payload(&session_id, &secret_id)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?
+    };
+    let Some(value) = payload.get("value").and_then(Json::as_str) else {
+        return Err(ApiError::not_found("this secret expired".to_string()));
+    };
+    let mut response = axum::Json(ShownSecretResponse {
+        value: value.to_string(),
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
 #[derive(Deserialize, utoipa::ToSchema)]
 pub(super) struct MailSendBody {
     pub(super) from: String,

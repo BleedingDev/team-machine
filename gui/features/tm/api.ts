@@ -1328,6 +1328,15 @@ export class TeamMachineClient {
       : this.get<ApiChangeSet>(`${endpoint}${query}`, { signal })
   }
 
+  // a `tm app secret --show` value, fetched only when the owner reveals, copies or opens it.
+  async shownSecret(sessionId: string, itemId: string) {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/secrets/${encodeURIComponent(itemId)}`
+    type Shown = { value: string }
+    return cloudConnectionMode() === 'edge'
+      ? fetchActiveCloudSessionJSON<Shown>({ sessionID: sessionId, path, query: '' })
+      : this.get<Shown>(path)
+  }
+
   async worktreeGit(id: string, limit = 12, init: RequestInit = {}, remote = false) {
     // a cold remote read waits up to the daemon's own 30s bound; the 12s
     // default gave up first and stranded the Code tab on a timeout error

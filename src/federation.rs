@@ -1355,6 +1355,8 @@ pub enum DataRequestKind {
     Turns,
     Output,
     Changes,
+    /// a value `tm app secret --show` keeps on the owner; its answer skips redaction.
+    Secret,
     SessionGit,
     Handoff,
     WorkflowCatalog,

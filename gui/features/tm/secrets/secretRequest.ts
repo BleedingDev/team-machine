@@ -1,59 +1,58 @@
-import { Alert } from '~/interface/platform/alert'
+import { TeamMachineClient } from '../api'
 import { answerInboxItem } from '../inbox/inboxActions'
 import type { InboxPayload } from '../inboxPayload'
 import { encryptionRandomBytes } from '../encryption/random'
 import { sealSecret } from './sealSecret'
-import { readSecret, saveSecret, secretStoreAvailable } from './secretStore'
+import { listSecretNames, readSecret, saveSecret, secretStoreAvailable } from './secretStore'
 
-type SecretRequestItem = { item_id: string; payload?: InboxPayload | null }
-
-const APPROVE = 'Approve with Face ID'
-const DENY = 'Deny'
-
-/// a `tm app secret` question's choices. none once nobody is waiting on it: the
-/// command that holds the key has gone. the approve choice exists only where
-/// the passwords are, on the phone.
-export function secretRequestChoices(item: SecretRequestItem): { label: string }[] {
-  if (!item.payload?.secret_request || item.payload.awaiting_answer === false) return []
-  return (secretStoreAvailable ? [APPROVE, DENY] : [DENY]).map((label) => ({ label }))
+type SecretItem = {
+  item_id: string
+  session_id?: string | null
+  answered_at_ms?: number | null
+  payload?: InboxPayload | null
 }
 
-/// answers the choice at `index` of secretRequestChoices. approving reads the
-/// saved password behind Face ID (or asks for it once when none is saved) and
-/// sends it sealed to the asking command; false when nothing was sent.
-export async function answerSecretRequest(item: SecretRequestItem, index: number): Promise<boolean> {
+/// a `tm app secret` question the asking command still waits on: only that
+/// process holds the key that opens the answer.
+export function secretRequestOpen(item: SecretItem) {
+  return !!item.payload?.secret_request && item.payload.awaiting_answer !== false && item.answered_at_ms == null
+}
+
+/// a value saved under this name on this device, read behind Face ID.
+export async function hasSavedSecret(name: string) {
+  return secretStoreAvailable && (await listSecretNames()).includes(name)
+}
+
+/// sends `value` sealed to the asking command; `save` also keeps it on this phone.
+export async function sendSecret(item: SecretItem, value: string, save = false) {
   const request = item.payload?.secret_request
-  const label = secretRequestChoices(item)[index]?.label
-  if (!request || !label) return false
-  if (label === DENY) return answerInboxItem({ id: item.item_id, text: 'Denied' })
-  const secret =
-    (await readSecret(request.name, `Share “${request.name}” with an agent`).catch(() => null)) ??
-    (await promptForSecret(request.name))
-  if (secret == null) return false
+  if (!request || !value) return false
+  if (save && secretStoreAvailable) await saveSecret(request.name, value)
   return answerInboxItem({
     id: item.item_id,
-    text: sealSecret(request.public_key, item.item_id, secret, encryptionRandomBytes),
+    text: sealSecret(request.public_key, item.item_id, value, encryptionRandomBytes),
   })
 }
 
-function promptForSecret(name: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    Alert.prompt(
-      `No “${name}” password saved`,
-      'Type it to send it once, or save it on this phone for next time.',
-      [
-        { text: 'Cancel', style: 'cancel', onPress: () => resolve(null) },
-        { text: 'Send Once', onPress: (value?: string) => resolve(value || null) },
-        {
-          text: 'Save and Send',
-          isPreferred: true,
-          onPress: (value?: string) => {
-            if (!value) return resolve(null)
-            void saveSecret(name, value).finally(() => resolve(value))
-          },
-        },
-      ],
-      'secure-text'
-    )
-  })
+/// sends the value saved under the request's name; false when Face ID was cancelled.
+export async function sendSavedSecret(item: SecretItem) {
+  const name = item.payload?.secret_request?.name
+  if (!name) return false
+  const value = await readSecret(name, `Send “${name}” to an agent`).catch(() => null)
+  return value ? sendSecret(item, value) : false
+}
+
+export function declineSecret(item: SecretItem) {
+  return answerInboxItem({ id: item.item_id, text: 'Declined' })
+}
+
+/// a `tm app secret --show` value from the machine that keeps it. throws once it expired.
+export async function fetchShownSecret(item: SecretItem) {
+  if (!item.session_id) throw new Error('This secret has no session')
+  const { value } = await new TeamMachineClient().shownSecret(item.session_id, item.item_id)
+  return value
+}
+
+export function isLink(value: string) {
+  return /^https?:\/\/\S+$/.test(value)
 }

@@ -4580,13 +4580,17 @@ fn respawn_record_unlocked(
             )
         })?;
     }
-    // a relocation that cut a turn short restarts it in the new tree. the
-    // adopted launch drops its composed first prompt by design, so the
+    // a resumed relocation that cut a turn short restarts it in the new tree.
+    // the adopted launch drops its composed first prompt by design, so the
     // executor sends the restart itself; without this a self-relocated
     // session would sit idle in its new tree with nobody left to prompt it.
     // plain resume keeps its drop: auto-starting a healed or limit-wedged
-    // turn is a wider behavior change than this relocation owns.
-    if relocation.is_some()
+    // turn is a wider behavior change than this relocation owns. a fresh
+    // replacement has no conversation to continue, and its staged first
+    // prompt starts its turn once custody settles; a send here would reach a
+    // staged candidate that refuses input until then.
+    if resume
+        && relocation.is_some()
         && let Some(restart) = &mid_turn_restart
     {
         crate::control::send(

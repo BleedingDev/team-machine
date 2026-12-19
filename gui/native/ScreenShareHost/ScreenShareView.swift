@@ -1,4 +1,5 @@
 import LocalAuthentication
+import Network
 import RoyalVNCKit
 import UIKit
 
@@ -241,6 +242,10 @@ public final class ScreenShareView: UIView, VNCConnectionDelegate, UIScrollViewD
       case .disconnecting: break
       case .disconnected:
         self.connection = nil
+        if let error = connectionState.error as? VNCError, let reach = ScreenShareFailure.reach(error) {
+          self.emit(reach)
+          return
+        }
         switch connectionState.error {
         case let error as VNCError where error.isAuthenticationError:
           self.emit("error", message: "\(self.host) did not accept this login.")
@@ -548,6 +553,17 @@ public final class ScreenShareView: UIView, VNCConnectionDelegate, UIScrollViewD
 
   public func toggleKeyboard() {
     if isFirstResponder { resignFirstResponder() } else { becomeFirstResponder() }
+  }
+}
+
+// a connection that never reached the mac: "refused" when nothing listens on 5900
+// (screen sharing off), "unreachable" when nothing answers (tailscale off on this
+// device, or the mac asleep). anything else came from the mac itself.
+enum ScreenShareFailure {
+  static func reach(_ error: VNCError) -> String? {
+    guard case .connection(.failed(let underlying)) = error else { return nil }
+    if case .posix(.ECONNREFUSED)? = underlying as? NWError { return "refused" }
+    return "unreachable"
   }
 }
 

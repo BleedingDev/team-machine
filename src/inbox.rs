@@ -72,12 +72,25 @@ pub struct InboxPayload {
     pub awaiting_answer: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_request: Option<SecretRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_shown: Option<SecretShown>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SecretRequest {
     pub name: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// `tm app secret --show`: the value stays on the posting machine under this item's id; the row carries only what the card draws before a reveal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SecretShown {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub expires_at_ms: u64,
 }
 
 impl InboxPayload {
@@ -572,10 +585,11 @@ fn post_identified_in(
         });
     }
 
-    // repeat collapse: identical content from one thread bumps a counter instead of inserting, so a watcher firing every 30 seconds is one row marked ×14. `repeat_count` is also what an escalation rule watches. explicit shares and questions are distinct deliveries.
+    // repeat collapse: identical content from one thread bumps a counter instead of inserting, so a watcher firing every 30 seconds is one row marked ×14. `repeat_count` is also what an escalation rule watches. explicit shares, questions and shown secrets are distinct deliveries.
     if identity.is_none()
         && !matches!(kind, InboxKind::Question | InboxKind::Share)
         && !(kind == InboxKind::Update && new.payload.auto_open == Some(true))
+        && new.payload.secret_shown.is_none()
         && let Some(prior) = existing
             .iter()
             .find(|item| item.digest == digest && item.thread_key == thread_key)

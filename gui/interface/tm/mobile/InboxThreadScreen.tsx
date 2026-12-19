@@ -63,6 +63,7 @@ import { rankedWorkspaceProjectOptions } from './workspacePickerModel'
 import { queueMobileNewChatRequest } from './mobileNewChatRequest'
 import { openMobileChat } from './openMobileChat'
 import { answerDisplayText } from '~/features/tm/secrets/sealSecret'
+import { SecretRequestForm, SecretReveal } from '../secrets/SecretCards'
 import { column, fill, row, singleLine, textSize } from '~/interface/layout'
 
 const mobileInboxThreadScreen = style(column, fill, { backgroundColor: 'var(--color1)' })
@@ -710,6 +711,9 @@ function InboxItemCard({
       ) : null}
 
       <InboxItemAttachments groups={attachmentGroups} />
+
+      {unanswered && item.payload?.secret_request ? <SecretRequestForm item={item} /> : null}
+      {item.payload?.secret_shown ? <SecretReveal item={item} /> : null}
 
       {unanswered && options.length > 0 ? (
         <div {...inboxItemAnswerChoices}>

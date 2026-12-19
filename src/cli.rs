@@ -1303,7 +1303,7 @@ pub enum Invocation {
     Update(crate::commands::inbox::MarkdownPost),
     /// Read and act on the user's inbox.
     Inbox(crate::commands::inbox::InboxRequest),
-    /// Ask the owner's phone for a saved password.
+    /// Ask the owner for a secret, or show them one.
     Secret(crate::commands::secret::SecretGetRequest),
     /// Share a final reply or a target with the mobile app.
     Share(ShareRequest),
@@ -1773,7 +1773,7 @@ enum Command {
     Classify(ClassifyArgs),
 }
 
-const SECRET_LONG_ABOUT: &str = "Print a password saved on the owner's phone once they approve it with Face ID.\n\nThe request arrives as a question in the app; approving seals the password to this one command, which prints it to stdout. A denial or timeout prints nothing and exits 1. Use it inline in a script: `echo \"$(tm app secret studio-sudo)\" | sudo -S ...`.";
+const SECRET_LONG_ABOUT: &str = "Ask the owner for a secret, or show them one, without it passing through chat, shares or logs.\n\nAsking posts a card where the owner types the value (or, on the phone, uses one saved behind Face ID). The answer is sealed to this one command, which prints it to stdout; a decline or timeout prints nothing and exits 1. Use it inline so the value stays out of your transcript: `OPENAI_API_KEY=\"$(tm app secret openai-key --reason 'Run the evals')\" bun run eval`.\n\n`--show` reads a value from stdin, keeps it on this machine until `--ttl`, and posts a card where the owner reveals, copies or opens it: `printf %s \"$code\" | tm app secret \"Codex device code\" --show --url https://auth.openai.com/codex/device`. It prints a `<Secret id=\"…\" />` tag that shows the same card inside a Markdown share.";
 
 #[derive(Args, Debug)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -1896,7 +1896,7 @@ enum AppCommand {
     #[command(about = "Alert the user in connected apps; --strong also uses system notifications")]
     Alert(AlertArgs),
     #[command(
-        about = "Print a password saved on the owner's phone once they approve it with Face ID",
+        about = "Ask the owner for a secret, or show them one with --show",
         long_about = SECRET_LONG_ABOUT
     )]
     Secret(crate::commands::secret::SecretGetRequest),

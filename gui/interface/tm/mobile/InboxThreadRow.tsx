@@ -11,7 +11,7 @@ import {
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { InboxThread } from '~/features/tm/inbox/inboxModel'
 import type { InboxItemRow } from '~/features/tm/zeroSchema'
-import { answerSecretRequest, secretRequestChoices } from '~/features/tm/secrets/secretRequest'
+import { SecretRequestForm } from '../secrets/SecretCards'
 import { Glass } from '~/ui/Glass'
 import { hideFeedback, showFeedback } from '~/interface/platform/toastFeedback'
 import { repoThemeName } from '../repoTheme'
@@ -292,12 +292,9 @@ export const InboxQuestionOptions = memo(function InboxQuestionOptions({
   onAnswer: AnswerOptionFn
   fillLabel?: boolean
 }) {
-  const secret = !!item.payload?.secret_request
-  const options = secret ? secretRequestChoices(item) : (item.payload?.options ?? [])
-  const { selection, press } = useInboxAnswer(
-    item.item_id,
-    secret ? (_id, index) => answerSecretRequest(item, index) : onAnswer
-  )
+  const options = item.payload?.options ?? []
+  const { selection, press } = useInboxAnswer(item.item_id, onAnswer)
+  if (item.payload?.secret_request) return <SecretRequestForm item={item} />
   if (options.length === 0) return null
   const settled = selection?.phase === 'sent'
   return (

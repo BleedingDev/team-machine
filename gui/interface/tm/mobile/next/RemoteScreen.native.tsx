@@ -43,7 +43,16 @@ const STATUS_TEXT: Record<Status, string> = {
   connecting: 'Connecting',
   connected: '',
   disconnected: 'Disconnected',
+  unreachable: 'Could not reach the Mac',
+  refused: 'Screen Sharing is off',
   error: 'Could not connect',
+}
+
+// the two ways a connection never reaches the mac, each with the one fix.
+const REACH_ADVICE: Partial<Record<Status, (host: string) => string>> = {
+  unreachable: (host) =>
+    `Show Screen reaches ${host} over Tailscale. Open Tailscale on this ${IS_MACOS ? 'Mac' : 'phone'}, turn it on, and check that ${host} is awake. Then try again.`,
+  refused: (host) => `Turn on Screen Sharing on ${host} in System Settings > General > Sharing, then try again.`,
 }
 
 // a fleet mac's screen inside a floating card. trackpad mode steers the mac's
@@ -115,7 +124,7 @@ export function RemoteScreen({ host, onClose }: { host: string; onClose?: () => 
         pointerMode={pointerMode}
         onStatus={(status, message) => {
           setStatus(status)
-          setMessage(message ?? undefined)
+          setMessage(REACH_ADVICE[status]?.(host) ?? message ?? undefined)
         }}
         onZoom={setZoomed}
       />
@@ -223,7 +232,7 @@ export function RemoteScreen({ host, onClose }: { host: string; onClose?: () => 
           {status === 'authenticating' || status === 'connecting' ? <Loader color="white" /> : null}
           <span {...statusText}>{STATUS_TEXT[status]}</span>
           {message ? <span {...messageText}>{message}</span> : null}
-          {status === 'locked' || status === 'error' || status === 'disconnected' ? (
+          {status === 'locked' || status === 'error' || status === 'disconnected' || REACH_ADVICE[status] ? (
             <div {...remoteScreenRow}>
               <UI.Button {...primaryButton} onClick={retry}>
                 <span {...buttonText}>Try again</span>

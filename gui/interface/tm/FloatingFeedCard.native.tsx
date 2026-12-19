@@ -1,7 +1,7 @@
 import { memo, useMemo } from 'react'
 import type { FeedEntry } from '~/features/tm/feed/model'
 import { useHoldFeedSession } from '~/features/tm/feed/focus'
-import { useFeedReply } from './feedReply'
+import { feedReplyMode, useFeedReply } from './feedReply'
 import { FloatingPipCard } from './FloatingPipCard'
 import type { FloatingPipStackProps } from './floatingPipStack'
 import { AssistantMarkdown } from './mobile/ChatMarkdown'
@@ -13,6 +13,7 @@ import { buildAttachmentFeedGroups } from './sessionAttachments'
 import { shareIsImage } from './shareMedia'
 import { sharedMarkdownIds } from '~/features/tm/feed/sharedMarkdown'
 import { ShareDecision } from './ShareDecision'
+import { SecretReveal } from './secrets/SecretCards'
 import { style } from 'one'
 import { column, fill, quietScroll, scrollY } from '~/interface/layout'
 
@@ -28,7 +29,7 @@ export const FloatingFeedCard = memo(function FloatingFeedCard({ entry, ...stack
   const age = relativeTime(entry.timestamp)
   const subtitle = entry.needsReply ? `Needs you, ${age}` : age
   const bandTitle = useMemo(() => ({ title, subtitle }), [title, subtitle])
-  const canReply = !!question || !!entry.sessionId
+  const { canReply } = feedReplyMode(entry.sessionId, question)
   return (
     <FloatingPipCard
       closeLabel="Close share"
@@ -84,6 +85,7 @@ export const ShareCaption = memo(function ShareCaption({ entry, topInset = 0, bo
             messageId={entry.messageId}
           />
         ) : null}
+        {entry.secret ? <SecretReveal item={entry.secret} /> : null}
         {groups.map((group) => <AttachmentGroupView key={group.id} group={group} />)}
       </div>
     </AttachmentGallery>

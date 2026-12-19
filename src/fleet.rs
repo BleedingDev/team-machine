@@ -1113,6 +1113,7 @@ pub enum CapabilityFetchKind {
     SessionTurns,
     SessionOutput,
     SessionChanges,
+    SessionSecret,
     SessionTranscriptDetail,
     SessionTranscript,
     SessionConversationExport,

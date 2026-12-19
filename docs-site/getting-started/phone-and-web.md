@@ -24,7 +24,7 @@ The desktop apps and the web app use the same multi-pane workspace. Shortcuts us
 - **Switch to the raw terminal.** The terminal button in the composer flips between the chat view and the live PTY on iPhone, Mac, Linux and web.
 - **Dictate and keep drafts.** Dictation audio goes to your daemon for transcription and is deleted afterward. The composer's `+` menu keeps reusable drafts and your recently sent or cleared messages.
 - **Answer shares and approvals.** Screenshots, videos, proxied localhost dev servers and Markdown approval cards arrive in your inbox. Answering a card unblocks the waiting agent on whatever machine it runs on.
-- **Approve secrets with Face ID.** When a script or agent runs `tm app secret <name>`, your phone asks for Face ID and seals the value to that one command.
+- **Send and receive secrets.** When a script or agent runs `tm app secret <name>`, type the value (or use one saved on your phone behind Face ID) and it is sealed to that one command. When an agent runs `tm app secret <name> --show`, reveal, copy or open the value it shows you until it expires. Neither value enters chat, shares or logs.
 - **Start and steer sessions on any machine.** Launch on any online machine, switch models or accounts, or send a priority message that skips an agent's mail throttle.
 
 ## Web app

@@ -27,6 +27,7 @@ const requiredProps: Readonly<Record<string, string>> = {
   Task: 'id',
   Session: 'id',
   Machine: 'id',
+  Secret: 'id',
   Image: 'shareId',
   Bar: 'label',
   Series: 'name',

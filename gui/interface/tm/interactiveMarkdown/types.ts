@@ -9,6 +9,7 @@ export const SHARE_MARKDOWN_COMPONENT_NAMES = [
   'Task',
   'Session',
   'Machine',
+  'Secret',
   'ImageGallery',
   'Image',
   'Chart',

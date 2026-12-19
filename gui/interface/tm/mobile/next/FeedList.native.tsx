@@ -461,7 +461,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
   const title = item?.title || originLabel || 'Share'
   const look = item ? shareLook(item) : { symbol: 'text.bubble' as const, tint: 'systemBlue' as const }
   const previewText = entry.question?.body || entry.body
-  const body = [entry.question?.title, previewText].filter(Boolean).join('\n\n')
+  const body = [entry.question?.title ?? entry.secret?.title, previewText].filter(Boolean).join('\n\n')
   const copyText = (item?.kind === 'url' ? item.url : item ? displayPath(item.path) : body)?.trim()
   const distinctOrigin = originLabel && originLabel !== title ? originLabel : undefined
   const subtitle = entry.needsReply && !done

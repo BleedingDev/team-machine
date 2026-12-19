@@ -41,5 +41,5 @@ export function sealSecret(
 
 /// an answer as the owner reads it back: a sealed password is never shown.
 export function answerDisplayText(answer: string) {
-  return answer.startsWith(SEALED_SECRET_PREFIX) ? 'Shared the password' : answer
+  return answer.startsWith(SEALED_SECRET_PREFIX) ? 'Sent' : answer
 }

@@ -1118,6 +1118,10 @@ fn routed_app(state: &AppState) -> RoutedApp {
         .route("/api/sessions/{id}/output", get(output_handler))
         .route("/api/sessions/{id}/timeline", get(timeline_handler))
         .route("/api/sessions/{id}/changes", get(changes_handler))
+        .route(
+            "/api/sessions/{id}/secrets/{secret_id}",
+            get(shown_secret_handler),
+        )
         .route("/api/sessions/{id}/diff", get(diff_handler))
         .route("/api/sessions/{id}/git", get(session_git_handler))
         .route("/api/sessions/{id}/commits", get(session_commits_handler))

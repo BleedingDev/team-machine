@@ -175,6 +175,8 @@ function blockSummary(root: MarkupTag, children: readonly MarkupTag[]): string {
         return [root.attrs.prompt, `${root.attrs.yesLabel || 'Yes'} or ${root.attrs.noLabel || 'No'}`]
       case 'Metric':
         return [[root.attrs.label, root.attrs.value].filter(Boolean).join(' ')]
+      case 'Secret':
+        return ['Secret']
       case 'MetricGrid':
         return children.filter((tag) => tag.name === 'Metric').slice(0, 3)
           .map((tag) => [tag.attrs.label, tag.attrs.value].filter(Boolean).join(' '))
