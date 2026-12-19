@@ -3,7 +3,7 @@ export const nativeEngine = 'bun'
 
 export const nativeUpdates = {
   url: 'https://ota.teammachine.sh',
-  runtimeVersion: '117',
+  runtimeVersion: '118',
 }
 
 const directNativeKey = process.env.TM_IOS_DIRECT_NATIVE_KEY

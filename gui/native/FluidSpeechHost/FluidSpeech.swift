@@ -111,6 +111,9 @@ private func joinTranscript(_ committed: String, _ tail: String) -> String {
 // owns the loaded manager and the bounded capture buffer
 private actor FluidSpeechEngine {
   private static let partialInterval = 24_000         // 1.5 s at 16 kHz
+  // the first passes that return words run every 0.5 s so speech shows as soon as the model reads it
+  private static let quickPartialInterval = 8_000     // 0.5 s
+  private static let quickPartials = 4
   private static let pauseSamples = 9_600             // 0.6 s
   private static let commitTriggerSamples = 288_000   // 18 s live tail cap
   private static let commitSearchStart = 192_000      // 12 s
@@ -125,6 +128,7 @@ private actor FluidSpeechEngine {
   private var committedText = ""
   private var lastPartialCount = 0
   private var lastSpeechEnd = 0
+  private var wordPartials = 0
   private var generation: UInt64 = 0
   private var transcribing = false
 
@@ -168,6 +172,7 @@ private actor FluidSpeechEngine {
     committedText = ""
     lastPartialCount = 0
     lastSpeechEnd = 0
+    wordPartials = 0
   }
 
   func partial(model id: String) async throws -> String? {
@@ -183,10 +188,13 @@ private actor FluidSpeechEngine {
     }
     let paused = samples.count - lastSpeechEnd >= Self.pauseSamples
     let needsTail = lastSpeechEnd > 0 && lastPartialCount < lastSpeechEnd + Self.pauseSamples
+    let interval = wordPartials < Self.quickPartials ? Self.quickPartialInterval : Self.partialInterval
     guard samples.count >= Self.commitTriggerSamples ||
-      (needsTail && (paused || samples.count - lastPartialCount >= Self.partialInterval))
+      (needsTail && (paused || samples.count - lastPartialCount >= interval))
     else { return nil }
-    return try await transcribe(model: id)
+    let text = try await transcribe(model: id)
+    if !text.isEmpty { wordPartials += 1 }
+    return text
   }
 
   func final(model id: String) async throws -> String {
@@ -394,7 +402,7 @@ private final class AudioCapture: @unchecked Sendable {
     lastPartial = ""
     partialTask = Task { [weak self] in
       while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        try? await Task.sleep(nanoseconds: 100_000_000)
         guard let self, !Task.isCancelled, let model = self.recordingModel else { return }
         if let text = try? await self.engine.partial(model: model), !Task.isCancelled, text != self.lastPartial {
           self.lastPartial = text
