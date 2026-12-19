@@ -292,10 +292,6 @@ const PATTERNS: &[PatternSpec] = &[
         regex: r"(?i)(?-u:\b)Bearer\s+[A-Za-z0-9._~+/=-]{20,}(?-u:\b)",
     },
     PatternSpec {
-        kind: "authorization-bearer",
-        regex: r"(?i)(?-u:\b)authorization:\s*Bearer\s+[A-Za-z0-9._~+/=-]{20,}(?-u:\b)",
-    },
-    PatternSpec {
         kind: "jdbc-url",
         regex: r#"(?i)(?-u:\b)jdbc:[a-z0-9_]+://[^\s'"<>:@/]+:[^\s'"<>:@/]+@[^\s'"<>\\]+"#,
     },
@@ -313,16 +309,12 @@ const PATTERNS: &[PatternSpec] = &[
         regex: r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----",
     },
     PatternSpec {
-        kind: "private-key",
-        regex: r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
-    },
-    PatternSpec {
         kind: "docker-registry-auth",
         regex: r#"auth":\s*"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)""#,
     },
     PatternSpec {
         kind: "generic-secret-assignment",
-        regex: r#"(?im)(?P<keep>(?-u:\b)[A-Z0-9_-]*(?:API[_-]?KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CLIENT[_-]?SECRET|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|AUTH[_-]?TOKEN|DATABASE[_-]?URL|REDIS[_-]?URL|WEBHOOK)[A-Z0-9_-]*["']?\s*[:=]\s*["']?)(?P<value>[^\s"'{}\[\]]{8,})"#,
+        regex: r#"(?im)(?P<keep>(?-u:\b)[A-Z0-9_-]*(?:API[_-]?KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CLIENT[_-]?SECRET|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|AUTH[_-]?TOKEN|DATABASE[_-]?URL|REDIS[_-]?URL|WEBHOOK)[A-Z0-9_-]*["']?\s*[:=]\s*["']?)(?P<value>[^\s"'{}\[\]&]{8,})"#,
     },
     PatternSpec {
         // supports single/double/escaped quotes, `$'...'`, and adjacent shell quote fragments; bare KEY/PAT/DSN require uppercase
@@ -1617,5 +1609,19 @@ mod tests {
             assert_eq!(redacted.lines().count(), 8);
             let _ = secrets;
         }
+    }
+
+    #[test]
+    fn oauth_authorize_urls_survive_while_real_tokens_redact() {
+        let url = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&code_challenge=Jer9eE2OWCNkoF8sJ2E338bAEw0EyYF2fIRDnkBaE6w&code_challenge_method=S256&state=SK_h_OvkVgyzqWDNcE4ss3sFk12Sb91zAofICyVWl_M&scope=openid+profile+email+offline_access+api.connectors.read+api.connectors.invoke&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=codex_cli_rs";
+        let markdown = format!("Open this:\n\n```\n{url}\n```\n");
+        assert_eq!(redact_counted(&markdown), (markdown.clone(), 0));
+
+        let callback =
+            "http://localhost:1455/auth/callback?access_token=ya8Zq3kP0wLr7TnB2vXc&state=abc";
+        assert_eq!(
+            redact(callback),
+            "http://localhost:1455/auth/callback?access_token=[REDACTED:generic-secret-assignment]&state=abc"
+        );
     }
 }
