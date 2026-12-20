@@ -1133,34 +1133,17 @@ fn finish_retirement(
         &repository,
         &["worktree", "unlock", &pending.canonical_path],
     )?;
-    // recovery custody is durable. drain regenerable output now; a deferred
-    // drain stays for the sweep, without delaying this removal or touching tree.
-    if !ignored_output.is_empty() && ProcessPins::load().hold_detail(&dest).is_none() {
-        match configured_worktree_delete() {
-            Ok(hook) => {
-                let mut command = match hook {
-                    Some(hook) => {
-                        let output = dest.join(RETIRED_OUTPUT_DIR);
-                        let mut command = guarded_delete_command(&output);
-                        command.arg(hook).arg("--entries").arg(output);
-                        command
-                    }
-                    None => archive_strip_command(&dest, &[RETIRED_OUTPUT_DIR.to_string()]),
-                };
-                std::os::unix::process::CommandExt::process_group(&mut command, 0);
-                match command
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
-                    Ok(mut child) => {
-                        std::thread::spawn(move || child.wait());
-                    }
-                    Err(error) => {
-                        tracing::warn!(entry = %dest.display(), %error, "retired output drain left for the sweep")
-                    }
-                }
+    // the guarded drain checks holders after admission, when a queued delete can actually run.
+    if !ignored_output.is_empty() {
+        let mut guard = guarded_delete_command(&dest);
+        guard
+            .arg(crate::worktree_delete_guard::RETIRED_OUTPUT)
+            .arg(&pending.managed_worktree_id);
+        let mut command = strip_command(guard, &dest, &[RETIRED_OUTPUT_DIR.to_string()]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        match command.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
             }
             Err(error) => {
                 tracing::warn!(entry = %dest.display(), %error, "retired output drain left for the sweep")
@@ -1168,6 +1151,35 @@ fn finish_retirement(
         }
     }
     Ok(dest)
+}
+
+pub(crate) fn check_retired_output(entry: &Path, id: &str) -> Result<()> {
+    let bin = entry.parent().context("missing retirement bin")?;
+    anyhow::ensure!(
+        trash_is_directory(bin)
+            && plain_directory(entry)
+            && plain_directory(&entry.join(RETIRED_OUTPUT_DIR)),
+        "retired output changed"
+    );
+    let marker = trash_marker(entry).context("missing retirement marker")?;
+    anyhow::ensure!(
+        marker.worktree_id.as_deref() == Some(id),
+        "retirement identity changed"
+    );
+    let service = open_retired_entry_repository(&marker, entry)?;
+    let _registry = service.try_lock()?.context("repository busy")?;
+    let _fence = service
+        .try_retirement_fence(id)?
+        .context("retirement busy")?;
+    let retired = retired_trash_record(&service, &marker, entry)?;
+    anyhow::ensure!(
+        record_belongs_to_active_state(&retired),
+        "foreign retirement"
+    );
+    if let Some(detail) = ProcessPins::load().hold_detail(entry) {
+        bail!("{detail}");
+    }
+    Ok(())
 }
 
 fn retirement_entry_landed(entry: &Path) -> bool {
@@ -2266,7 +2278,10 @@ fn strip_retired_output(
 /// remove tree-relative paths at background priority. rm never follows a
 /// link, so a linked dependency directory loses only its link.
 fn archive_strip_command(tree: &Path, paths: &[String]) -> Command {
-    let mut command = guarded_delete_command(tree);
+    strip_command(guarded_delete_command(tree), tree, paths)
+}
+
+fn strip_command(mut command: Command, tree: &Path, paths: &[String]) -> Command {
     match configured_worktree_delete() {
         Ok(Some(hook)) => {
             command.arg(hook).arg("--entries");

@@ -1336,10 +1336,9 @@ fn start(
     let job = match (&inline, session.as_deref()) {
         (Some(marker), Some(caller)) => {
             let settled = hold_for_settlement(&job.id, caller, inline_hold_ms);
-            let claimed = settled
-                .as_ref()
-                .is_ok_and(|job| job.state != WaitState::Running)
-                && claim_inline_result(&job.id).unwrap_or(false);
+            let claimed = settled.as_ref().is_ok_and(|job| {
+                job.state != WaitState::Running && claim_result(job, caller).unwrap_or(false)
+            });
             let _ = fs::remove_file(marker);
             if claimed {
                 let code = status(&job.id, false, json)?;
@@ -2046,16 +2045,22 @@ fn await_inline_claim(job_id: &str) {
     let _ = fs::remove_file(marker);
 }
 
-fn claim_inline_result(job_id: &str) -> Result<bool> {
-    let path = record_path(job_id)?;
+fn claim_result(observed: &WaitJob, reader: &str) -> Result<bool> {
+    let path = record_path(&observed.id)?;
     let _wake_lock = crate::session_id::FileLock::acquire(&path.with_extension("wake.lock"))?;
     let _record_lock = lock_record(&path)?;
     let mut job = read_job_unlocked(&path)?;
-    if !wake_eligible(&job) || !job.wake_pending || job.wake.is_some() {
+    if job.session.as_deref() != Some(reader)
+        || job.finished_at_ms != observed.finished_at_ms
+        || job.message.is_some()
+        || !wake_eligible(&job)
+        || !job.wake_pending
+        || job.wake.is_some()
+    {
         return Ok(false);
     }
     job.wake_pending = false;
-    job.wake = Some("none: the arming call returned this result".to_string());
+    job.wake = Some("none: the waiting session read this result".to_string());
     write_job_unlocked(&path, &job)?;
     pending_marker(&job.id, false)?;
     Ok(true)
@@ -2567,6 +2572,15 @@ fn publish_wake_metadata(job: &WaitJob) -> Result<WaitJob> {
     Ok(current)
 }
 
+fn wake_message_id(job: &WaitJob) -> String {
+    let prefix = if job.message.is_some() {
+        crate::pause::WAKE_MESSAGE_ID_PREFIX
+    } else {
+        "wait-wake:"
+    };
+    format!("{prefix}{}:{}", job.id, job.finished_at_ms.unwrap_or(0))
+}
+
 fn deliver_result_wake(job: &mut WaitJob) -> Result<()> {
     let path = record_path(&job.id)?;
     let wake_lock_path = path.with_extension("wake.lock");
@@ -2595,12 +2609,7 @@ fn deliver_result_wake(job: &mut WaitJob) -> Result<()> {
         }
         let message = result_message(job);
         // one id per terminal result: the wrapper answers a resend of a delivered wake without writing it twice.
-        let prefix = if job.message.is_some() {
-            crate::pause::WAKE_MESSAGE_ID_PREFIX
-        } else {
-            "wait-wake:"
-        };
-        let client_message_id = format!("{prefix}{}:{}", job.id, job.finished_at_ms.unwrap_or(0));
+        let client_message_id = wake_message_id(job);
         let delivery = crate::commands::federated::post_send_before_dispatch(
             &session_id,
             None,
@@ -3040,6 +3049,18 @@ fn hold_for_settlement(job_id: &str, caller: &str, cap_ms: u64) -> Result<WaitJo
     }
 }
 
+// the supervisor may still be sending, or the reminder may already be in a throttle window.
+fn acknowledge_result(job: &WaitJob, reader: &str, scope: &str) -> Result<()> {
+    if job.session.as_deref() != Some(reader) || job.message.is_some() || !wake_eligible(job) {
+        return Ok(());
+    }
+    if job.wake.is_none() && claim_result(job, reader)? {
+        return Ok(());
+    }
+    crate::mailbox::withdraw(scope, reader, &wake_message_id(job))?;
+    Ok(())
+}
+
 fn status(job_id: &str, full: bool, json: bool) -> Result<i32> {
     let mut job = load_job(job_id)?;
     let held = caller_reads_own_running(&job);
@@ -3095,8 +3116,17 @@ fn status(job_id: &str, full: bool, json: bool) -> Result<i32> {
         }
     }
     job.read_bytes = log_length(&job.id);
-    job = store_job(&job)?;
-    Ok(exit_code_for(&job))
+    let stored = store_job(&job)?;
+    if job.state != WaitState::Running
+        && job.session.is_some()
+        && job.session == crate::authorization::current_session()
+        && let Ok(actor) = crate::authorization::local_actor(session::now_ms())
+        && actor.kind == crate::authorization::ActorKind::AgentSession
+        && let Ok(record) = session::load_record_readonly(&actor.id)
+    {
+        let _ = acknowledge_result(&job, &actor.id, &record.scope);
+    }
+    Ok(exit_code_for(&stored))
 }
 
 fn result_header(job: &WaitJob, elapsed: &str) -> String {
@@ -4679,33 +4709,9 @@ mod tests {
                 assert!(!shown_command(input).contains(secret), "{input}");
             }
             let job = WaitJob {
-                id: "w-shown".to_string(),
-                command: "sleep 600".to_string(),
-                cwd: "/".to_string(),
                 label: Some("TOKEN=labelsecret".to_string()),
                 message: Some("wake with KEY=msgsecret".to_string()),
-                session: None,
-                started_at_ms: 0,
-                timeout_ms: 660_000,
-                wall_timeout_ms: None,
-                state: WaitState::Running,
-                pid: None,
-                pid_started_ms: None,
-                supervisor_pid: None,
-                supervisor_started_ms: None,
-                supervisor_armed_at_ms: None,
-                exit_code: None,
-                signal: None,
-                signal_name: None,
-                finished_at_ms: None,
-                wake: None,
-                read_bytes: None,
-                wake_pending: false,
-                recovery: None,
-                progress_at_ms: None,
-                observed_at_ms: None,
-                observed_summary: None,
-                remote_commands: Vec::new(),
+                ..wait_job("w-shown", "sleep 600", None, WaitState::Running, None, 0)
             };
             let printed = serde_json::to_string(&job.shown()).unwrap();
             assert!(
@@ -4769,6 +4775,44 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn result_read_claims_only_its_own_reminder() {
+        crate::test_env::with_temp_team_machine_home(|_| {
+            let owner = "p-waiter";
+            let mut job = wait_job("w-read", "true", Some(owner), WaitState::Finished, None, 1);
+            job.finished_at_ms = Some(2);
+            job.wake_pending = true;
+            store_job(&job).unwrap();
+            acknowledge_result(&job, "p-peer", "scope").unwrap();
+            assert!(load_job(&job.id).unwrap().wake_pending);
+            acknowledge_result(&job, owner, "scope").unwrap();
+            assert!(!load_job(&job.id).unwrap().wake_pending);
+
+            job.wake = Some("held".into());
+            let key = wake_message_id(&job);
+            let unread = || crate::mailbox::read_unread("scope", owner).unwrap();
+            for id in ["wait-wake:w-read:1", key.as_str()] {
+                crate::mailbox::deliver(
+                    "scope",
+                    "team-machine",
+                    owner,
+                    "done",
+                    Some(id),
+                    Some(u64::MAX),
+                )
+                .unwrap();
+            }
+            let seq = unread()[1].seq;
+            crate::mailbox::claim_nudge_batch("scope", owner, &[seq]).unwrap();
+            acknowledge_result(&job, owner, "scope").unwrap();
+            assert_eq!(unread().len(), 2);
+            crate::mailbox::clear_nudge_claim("scope", owner).unwrap();
+            acknowledge_result(&job, owner, "scope").unwrap();
+            assert_eq!(unread().len(), 1);
+            assert_ne!(unread()[0].seq, seq);
+        });
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { dlopen, FFIType } from 'bun:ffi'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
@@ -46,17 +46,28 @@ async function run(args: string[], cwd: string, env = process.env) {
   if (status !== 0) throw new Error(`${args.slice(0, 3).join(' ')} exited with ${status}`)
 }
 
-async function installDependencies(cwd: string, framework: boolean) {
+export async function iosFramework(dev: boolean) {
+  const root = process.env.ONE_V3_ROOT
+  if (!root) throw new Error('Set ONE_V3_ROOT to the One v3 checkout')
+  const framework = realpathSync(root)
+  // leave a developer's full Contrast install alone. a bare pin only needs the locked packages.
+  if (dev) await installDependencies(framework, 'dev')
+  return framework
+}
+
+async function installDependencies(cwd: string, target: 'app' | 'framework' | 'dev') {
+  const modules = join(cwd, 'node_modules')
+  const receipt = join(modules, '.ios-v3-install')
+  if (target === 'dev' && existsSync(modules) && !existsSync(receipt)) return
   const inputs = execFileSync('git', [
     'ls-files', '--stage', '-z', '--', 'bun.lock', 'bun.lockb', 'bunfig.toml',
-    'package.json', ':(glob)**/package.json', 'patches', ...(framework ? [] : ['modules']),
+    'package.json', ':(glob)**/package.json', 'patches', ...(target === 'app' ? ['modules'] : []),
   ], { cwd, env: gitEnv })
   const key = createHash('sha256').update(`${process.versions.bun}\0`).update(inputs).digest('hex')
-  const receipt = join(cwd, 'node_modules', '.ios-v3-install')
   if (existsSync(receipt) && readFileSync(receipt, 'utf8') === key) return
-  rmSync(receipt, { force: true })
+  mkdirSync(modules, { recursive: true })
+  writeFileSync(receipt, '')
   await run([process.execPath, 'install', '--frozen-lockfile', '--ignore-scripts'], cwd)
-  mkdirSync(join(cwd, 'node_modules'), { recursive: true })
   writeFileSync(receipt, key)
 }
 
@@ -126,7 +137,7 @@ async function runJob(job: Job) {
       console.error('Phone source fetch on ' + policy.label + ' timed out: ' + error.message)
       process.exit(75)
     }
-    await Promise.all([installDependencies(framework, true), installDependencies(gui, false)])
+    await Promise.all([installDependencies(framework, 'framework'), installDependencies(gui, 'app')])
     const environment = { ...process.env, ONE_V3_ROOT: framework, MISE_TRUSTED_CONFIG_PATHS: `${framework}:${app}` }
     if (!job.build) {
       await run([process.execPath, 'scripts/typecheck-one-ui.ts', framework, '--ios'], gui, environment)
