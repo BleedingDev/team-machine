@@ -302,6 +302,9 @@ pub struct ExecutionSettings {
     /// resolves against HOME). absent means no dispatcher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatcher: Option<PathBuf>,
+    /// environment defaults for direct peer commands, resolved on the destination at launch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peer_environment: BTreeMap<String, String>,
     /// executable registered as an extra shell `PreToolUse` hook in every
     /// Claude and Codex launch (relative resolves against HOME). it may
     /// answer with a rewritten command. absent means no hook.
@@ -327,6 +330,7 @@ impl ExecutionSettings {
     fn is_default(&self) -> bool {
         self.local_label.is_none()
             && self.dispatcher.is_none()
+            && self.peer_environment.is_empty()
             && self.shell_hook.is_none()
             && self.linux_shell_slice.is_none()
             && self.landing_checks.is_empty()
@@ -4109,7 +4113,7 @@ impl EffectiveConfigSnapshot {
         let mut value = index.values.get(&normalized)?.clone();
         if normalized
             .split('/')
-            .any(|segment| segment == "environment")
+            .any(|segment| matches!(segment, "environment" | "peer_environment"))
         {
             value = serde_json::Value::String("<redacted>".to_string());
         }
@@ -7140,15 +7144,26 @@ impl Loader {
                 "/windows/mac_dispatcher",
                 "dispatcher path must not be empty",
             );
-            for (name, value) in &engine.value.windows.local_heavy_environment {
-                errors.push_if(
-                    !valid_environment_name(name)
-                    || value.contains('\0')
-                    || matches!(name.as_str(), "TM_WINDOW" | "TM_HEAVY_DATA_DIR"),
-                    &engine.path,
-                        format!("/windows/local_heavy_environment/{name}"),
+            for (path, environment) in [
+                (
+                    "windows/local_heavy_environment",
+                    &engine.value.windows.local_heavy_environment,
+                ),
+                (
+                    "execution/peer_environment",
+                    &engine.value.execution.peer_environment,
+                ),
+            ] {
+                for (name, value) in environment {
+                    errors.push_if(
+                        !valid_environment_name(name)
+                            || value.contains('\0')
+                            || matches!(name.as_str(), "TM_WINDOW" | "TM_HEAVY_DATA_DIR"),
+                        &engine.path,
+                        format!("/{path}/{name}"),
                         "environment requires a valid name, a value without null bytes, and cannot replace window protocol fields",
-                );
+                    );
+                }
             }
             errors.push_if(
                 engine

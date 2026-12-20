@@ -953,17 +953,16 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
         const snapshot = itemsRef.current
         const curFront = frontIndexRef.current
         const idx = snapshot.findIndex((candidate) => candidate.id === id)
-        if (idx >= 0) {
+        if (idx === curFront) {
           const rest = snapshot.filter((candidate) => candidate.id !== id)
           const removed = snapshot[idx]
-          const presentedTask = idx === curFront && removed?.kind === 'task' ? removed : undefined
+          const presentedTask = removed?.kind === 'task' ? removed : undefined
           const parentIdx = presentedTask?.parentCardId
             ? rest.findIndex((candidate) => candidate.id === presentedTask.parentCardId)
             : -1
           const leavingRootTask = Boolean(presentedTask && !presentedTask.parentCardId)
           if (!leavingRootTask && rest.length > 0) {
-            const slide = idx < curFront ? 1 : 0
-            const nextFront = parentIdx >= 0 ? parentIdx : (curFront - slide) % rest.length
+            const nextFront = parentIdx >= 0 ? parentIdx : curFront % rest.length
             arrivingExpandedId = rest[nextFront]?.id
           }
         }
@@ -982,6 +981,9 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
         const presented = parentIndex >= 0
           ? parentIndex
           : next.length > 0 ? (current.frontIndex - slide) % next.length : 0
+        // a card leaving from behind the presented one, as one zooming back while a
+        // newer card opened, leaves that card presented as it is.
+        if (index !== current.frontIndex) return { ...current, items: next, frontIndex: presented }
         const arriving = next[presented]
         return {
           ...current,

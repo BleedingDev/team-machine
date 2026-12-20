@@ -43,6 +43,11 @@ export function shareFloatingSurface(item: ShareItem | undefined): ShareFloating
   return null
 }
 
+// the url a floating file card reads its file from; the cloud path reads through the edge instead
+export function sharePipViewUrl(connection: TeamMachineConnection, item: ShareItem) {
+  return cloudConnectionMode() === 'edge' ? undefined : shareFileViewUrl(connection, item)
+}
+
 export function resolveSharePipOptions({
   connection,
   sites,
@@ -53,9 +58,7 @@ export function resolveSharePipOptions({
   item: ShareItem
 }): ResolvedSharePipOptions {
   const cloud = cloudConnectionMode() === 'edge'
-  if (item.kind === 'file') {
-    return { viewUrl: cloud ? undefined : shareFileViewUrl(connection, item) }
-  }
+  if (item.kind === 'file') return { viewUrl: sharePipViewUrl(connection, item) }
   if (item.kind === 'folder') {
     return { browseUrl: cloud ? undefined : shareFolderBrowseUrl(connection, item) }
   }

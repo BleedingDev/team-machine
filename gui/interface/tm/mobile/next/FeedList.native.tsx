@@ -18,6 +18,10 @@ import { PortraitSharePreview, RowExcerpt, rowExcerptOf, ShareRowPreview, shareL
 import { HostedSymbol } from '../../HostedSymbol.native'
 import { SegmentChoice } from './SegmentChoice.native'
 import { displayPath } from '../../displayPath'
+import { prefetchShareText } from '../../shareFileResource.native'
+import { shareMimeType } from '../../shareMedia'
+import { sharePipViewUrl } from '../../sharePip'
+import { useOptionalTeamMachineConnectionValue } from '~/features/tm/store'
 import { relativeTime } from '../../textUtils'
 import { useNowTick } from '../../useNowTick'
 import { useStableCallback } from '../../useStableCallback'
@@ -369,6 +373,15 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, limit = 10
     const needed = new Set(needs.map((entry) => entry.key))
     return [...needs, ...entries.filter((entry) => !needed.has(entry.key))].slice(0, limit)
   }, [cleared, entries, limit])
+  const connection = useOptionalTeamMachineConnectionValue()
+  // a report a card shows is read before its tap, so the card zooms open on the report
+  // instead of an empty sheet that fills in after it lands
+  useEffect(() => {
+    if (!active || !connection) return
+    for (const { share } of shown) {
+      if (share?.kind === 'file' && shareMimeType(share).startsWith('text/markdown')) prefetchShareText(share, sharePipViewUrl(connection, share))
+    }
+  }, [active, connection, shown])
   const open = useStableCallback((entry: FeedEntry, explicitOrigin?: PipOrigin) => {
     void One.Haptics.selection()
     pip.openFeedEntry(entry, { origin: explicitOrigin ?? surfaces.origin(entry.key), presentation: 'expanded' })

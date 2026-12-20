@@ -2173,6 +2173,13 @@
             "null"
           ]
         },
+        "peer_environment": {
+          "description": "environment defaults for direct peer commands, resolved on the destination at launch.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "shell_hook": {
           "description": "executable registered as an extra shell `PreToolUse` hook in every\nClaude and Codex launch (relative resolves against HOME). it may\nanswer with a rewritten command. absent means no hook.",
           "type": [

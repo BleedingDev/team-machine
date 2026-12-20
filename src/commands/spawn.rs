@@ -6670,18 +6670,25 @@ fn resolve_spawn_candidate(
     let runs_claude = crate::config::command_runs_claude(&plan.command);
     let harness = crate::harness::Harness::detect(&plan.command);
     let mut env = plan.env;
+    let machine_policy = snapshot.local_machine_policy();
+    if request.is_raw_command() {
+        if let Some(policy) = &machine_policy {
+            policy.check_exec(&request.command)?;
+        }
+        // peer exec is a hidden, machine-targeted command. the receiver owns its defaults.
+        if request.machine.is_some()
+            && request.env.contains_key(session::ROSTER_HIDDEN_ENV)
+            && let Some(engine) = &snapshot.engine
+        {
+            env.extend(engine.value.execution.peer_environment.clone());
+        }
+    }
     for (key, value) in request.env.clone() {
         if plan.compact_at.is_some() && session::RUNNER_COMPACTION_ENV_KEYS.contains(&key.as_str())
         {
             continue;
         }
         env.insert(key, value);
-    }
-    let machine_policy = snapshot.local_machine_policy();
-    if request.is_raw_command()
-        && let Some(policy) = &machine_policy
-    {
-        policy.check_exec(&request.command)?;
     }
     if machine_policy.is_some_and(|policy| policy.allowed_accounts.is_some())
         && let Some(account) = &plan.account

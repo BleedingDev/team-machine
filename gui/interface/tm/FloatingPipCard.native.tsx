@@ -370,7 +370,8 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   const lastEntry = useRef<PipOrigin | null | undefined>(undefined)
   useLayoutEffect(() => {
     const entry = origin ?? null
-    if (!stackActive && entry && enter.get() !== 1) {
+    // a card zooming back into its source finishes leaving when another card takes the front.
+    if (!stackActive && entry && !returning && enter.get() !== 1) {
       enter.set(1)
       enterFade.set(1)
       setSettledOrigin(entry)
@@ -402,7 +403,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     // let the source rect and docked deck paint before advancing either spring.
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(start) })
     return () => cancelAnimationFrame(frame)
-  }, [enter, enterFade, origin, stackActive])
+  }, [enter, enterFade, origin, returning, stackActive])
   // the row the card grew out of hides while the card stands in for it, as a
   // native zoom hides its source view, and shows again once the card docks or
   // leaves.
@@ -1332,7 +1333,10 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     () => (showBody ? children({ minimize, archive, minimized: false }) : null),
     [archive, children, minimize, showBody]
   )
-  const live = minimized ? 'none' : 'auto'
+  // a card zooming back into its source no longer takes touches, so a tap on the
+  // screen it uncovers lands there, as after a native zoom dismissal.
+  const live = minimized || returning ? 'none' : 'auto'
+  const contentLive = contentArmed && !returning ? 'auto' : 'none'
   const viewportStyle = { left: dockInsets.left, right: dockInsets.right }
   const cardStyle = { width: ef.w, height: frameH }
   const sheetStyle = { height: frameH, borderRadius: DECK_SHEET_RADIUS, overflow: 'hidden' } as const
@@ -1374,7 +1378,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   const card = (
     <div
       className="tm-pip-host"
-      style={{ zIndex: baseZ - stackDepth }}
+      style={{ zIndex: baseZ - stackDepth, pointerEvents: returning ? 'none' : undefined }}
       motion={motion.dropped}
       aria-modal={!minimized && stackActive}
     >
@@ -1423,13 +1427,13 @@ export const FloatingPipCard = memo(function FloatingPipCard({
                 <div className="tm-pip-clip" style={surfaceStyle} motion={motion.bodyClip}>
                   <div
                     className="tm-pip-content"
-                    style={{ width: ef.w, height: ef.h, paddingBottom: keyboardOverlap, pointerEvents: contentArmed ? 'auto' : 'none' }}
+                    style={{ width: ef.w, height: ef.h, paddingBottom: keyboardOverlap, pointerEvents: contentLive }}
                   >
                     {renderedChildren}
                   </div>
                   {stackActive && expandedTree && contentControls ? (
                     <div className="tm-pip-content-controls" motion={motion.expandedChrome}>
-                      <div className="tm-pip-pass" style={{ pointerEvents: contentArmed ? 'auto' : 'none' }}>
+                      <div className="tm-pip-pass" style={{ pointerEvents: contentLive }}>
                         {contentControls}
                       </div>
                     </div>

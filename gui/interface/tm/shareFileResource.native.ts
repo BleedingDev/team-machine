@@ -94,6 +94,70 @@ function rememberResolvedResource(key: string, value: { uri?: string; content?: 
   }
 }
 
+function shareResourceKey(item: ShareItem, mode: string, viewUrl: string | undefined) {
+  return `${item.id}:${item.createdAtMs}:${item.sourceShareId ?? ''}:${item.path ?? ''}:${shareIsText(item) ? 'text' : 'bin'}:${mode}:${viewUrl ?? ''}`
+}
+
+type LoadedShareFile = { uri: string; content?: string } | { error: string }
+const loadingResources = new Map<string, Promise<LoadedShareFile>>()
+
+// one load per share at a time, so a viewer that mounts behind a prefetch takes its result
+function loadShareFile(
+  key: string,
+  item: ShareItem,
+  viewUrl: string | undefined,
+  cloud: boolean,
+  forceRefresh: boolean,
+  onProgress?: (progress: CachedShareFileProgress) => void,
+): Promise<LoadedShareFile> {
+  const pending = forceRefresh ? undefined : loadingResources.get(key)
+  if (pending) return pending
+  const load = readShareFile(item, viewUrl, cloud, forceRefresh, onProgress).then((loaded) => {
+    if (!('error' in loaded)) rememberResolvedResource(key, loaded)
+    return loaded
+  }).finally(() => {
+    if (loadingResources.get(key) === load) loadingResources.delete(key)
+  })
+  loadingResources.set(key, load)
+  return load
+}
+
+async function readShareFile(
+  item: ShareItem,
+  viewUrl: string | undefined,
+  cloud: boolean,
+  forceRefresh: boolean,
+  onProgress?: (progress: CachedShareFileProgress) => void,
+): Promise<LoadedShareFile> {
+  if (forceRefresh) await evictCachedShareFile(item)
+  const cached = forceRefresh ? undefined : await getCachedShareFile(item)
+  const result =
+    cached ??
+    (cloud
+      ? await cacheCloudShareFile(item, { forceRefresh, onProgress })
+      : viewUrl
+      ? await cacheShareFile(item, viewUrl, { forceRefresh, onProgress })
+      : undefined)
+  if (!result) return { error: 'No cached copy is available' }
+  if (shareIsText(item)) {
+    if (result.cached) return { uri: result.uri, content: await new One.FileSystem.File(result.uri).text() }
+    const response = await fetch(result.uri)
+    if (!response.ok) return { error: loadFailureMessage(item, new Error(`HTTP ${response.status}`)) }
+    return { uri: result.uri, content: await response.text() }
+  }
+  if (shareIsVideo(item) && !result.cached) return { error: 'Couldn’t transfer shared video to this device' }
+  return { uri: result.uri }
+}
+
+// a text share about to be opened loads ahead, so its viewer mounts with the content
+export function prefetchShareText(item: ShareItem, viewUrl: string | undefined) {
+  if (!shareIsText(item) || frozenDemo || getFixtureShareViewUrl(item.id)) return
+  const mode = cloudConnectionMode()
+  const key = shareResourceKey(item, mode, viewUrl)
+  if (resolvedResources.has(key)) return
+  loadShareFile(key, item, viewUrl, mode === 'edge', false).catch(() => {})
+}
+
 export function useShareFileResource({
   item: share,
   viewUrl: requestedViewUrl,
@@ -112,7 +176,7 @@ export function useShareFileResource({
   const viewUrl = fixtureUrl ?? (frozenDemo ? undefined : requestedViewUrl)
   const mode = useSyncExternalStore(subscribeCloudConnectionMode, cloudConnectionMode, cloudConnectionMode)
   const isText = shareIsText(item)
-  const resourceKey = `${item.id}:${item.createdAtMs}:${item.sourceShareId ?? ''}:${item.path ?? ''}:${isText ? 'text' : 'bin'}:${mode}:${viewUrl ?? ''}`
+  const resourceKey = shareResourceKey(item, mode, viewUrl)
   const [attempt, setAttempt] = useState(0)
   const [playbackError, setPlaybackError] = useState<string>()
   const syncResource = useMemo<ShareFileResourceState | undefined>(() => {
@@ -208,66 +272,18 @@ export function useShareFileResource({
       })
 
       try {
-        if (forceRefresh) {
-          await evictCachedShareFile(item)
-        }
-        const cached = forceRefresh ? undefined : await getCachedShareFile(item)
-        const result =
-          cached ??
-          (cloud
-            ? await cacheCloudShareFile(item, {
-                forceRefresh,
-                onProgress: (progress) => {
-                  if (!active) return
-                  startTransition(() => setResource({
-                    loading: true,
-                    transfer: transferState(progress),
-                  }))
-                },
-              })
-            : viewUrl
-            ? await cacheShareFile(item, viewUrl, {
-                forceRefresh,
-                onProgress: (progress) => {
-                  if (!active) return
-                  setResource({
-                    loading: true,
-                    transfer: transferState(progress),
-                  })
-                },
-              })
-            : undefined)
+        const loaded = await loadShareFile(resourceKey, item, viewUrl, cloud, forceRefresh, (progress) => {
+          if (!active) return
+          const update = () => setResource({ loading: true, transfer: transferState(progress) })
+          if (cloud) startTransition(update)
+          else update()
+        })
         if (!active) return
-        if (!result) {
-          setResource({ loading: false, error: 'No cached copy is available' })
+        if ('error' in loaded) {
+          setResource({ loading: false, error: loaded.error })
           return
         }
-        if (shareIsText(item) && result.cached) {
-          const content = await new One.FileSystem.File(result.uri).text()
-          rememberResolvedResource(resourceKey, { uri: result.uri, content })
-          if (active) startTransition(() => setResource({ uri: result.uri, content, loading: false }))
-          return
-        }
-        if (shareIsText(item) && !result.cached) {
-          const response = await fetch(result.uri)
-          if (!response.ok) {
-            if (active) setResource({ loading: false, error: loadFailureMessage(item, new Error(`HTTP ${response.status}`)) })
-            return
-          }
-          const content = await response.text()
-          rememberResolvedResource(resourceKey, { uri: result.uri, content })
-          if (active) startTransition(() => setResource({ uri: result.uri, content, loading: false }))
-          return
-        }
-        if (shareIsVideo(item) && !result.cached) {
-          setResource({
-            loading: false,
-            error: 'Couldn’t transfer shared video to this device',
-          })
-          return
-        }
-        rememberResolvedResource(resourceKey, { uri: result.uri })
-        startTransition(() => setResource({ uri: result.uri, loading: false }))
+        startTransition(() => setResource({ ...loaded, loading: false }))
       } catch (error) {
         if (active) setResource({ loading: false, error: loadFailureMessage(item, error) })
       }

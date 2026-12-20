@@ -279,6 +279,7 @@ Automatic `tm run` job routing. Empty is neutral: no dispatcher is invoked and a
 | `landing_checks` | map<string, object> | receiver-owned landing recipes, keyed by the exact authority project id. |
 | `linux_shell_slice` | string | Memory-capped systemd user slice for headless shells launched by the daemon. |
 | `local_label` | string |  |
+| `peer_environment` | map<string, string> | environment defaults for direct peer commands, resolved on the destination at launch. |
 | `prune_admission_command` | string[] | argv a builder runs exec workspace pruning under (read by the exec backend's builder-prune script); empty prunes directly. |
 | `receipts` | object | Fields: `acknowledgement_secs`, `heartbeat_secs`, `stale_secs`, `retention_secs` |
 | `shell_hook` | string | executable registered as an extra shell `PreToolUse` hook in every Claude and Codex launch (relative resolves against HOME). it may answer with a rewritten command. absent means no hook. |
