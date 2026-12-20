@@ -6,14 +6,14 @@ pub mod bootstrap;
 mod bootstrap_tests;
 pub(crate) mod machine_resources;
 pub mod mutation;
-mod schema;
+pub(crate) mod schema;
 #[cfg(test)]
 mod tests;
 pub mod writer;
 #[cfg(test)]
 mod writer_tests;
 
-/// the one namespace the daemon keeps: a single machine-local data set, so multiplexing would only split reads across stores.
+/// only the local fleet namespace is reachable through the public sync routes.
 pub const NAMESPACE: &str = "zero";
 
 use std::path::PathBuf;
@@ -195,6 +195,49 @@ impl SyncEngine {
 
     pub fn router(&self) -> Router {
         self.public_router.clone()
+    }
+
+    // the only pull a member can make is for their own sealed catalog. the
+    // caller supplies neither a namespace, a query nor an upstream auth header.
+    pub(crate) async fn member_catalog(
+        &self,
+        person: &str,
+        packet: crate::access::Packet,
+    ) -> anyhow::Result<crate::access::Packet> {
+        let namespace = format!("access{}", crate::federation::sha256_hex(person.as_bytes()));
+        self.sql(&namespace,
+            "INSERT INTO machine_config_catalog (machine_config_catalog_id,machine_id,agent_catalog,workflow_catalog,fleet_configuration)
+            VALUES ('shared','owner','{}','{}',?) ON CONFLICT (machine_config_catalog_id) DO UPDATE SET fleet_configuration=excluded.fleet_configuration",
+            &[SqlValue::Text(serde_json::to_string(&packet)?)]
+        ).await?;
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/{namespace}/pull"))
+            .header(INTERNAL_SYNC_AUTH_HEADER, INTERNAL_SYNC_USER_ID)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&json!({
+                "clientID":"shared","clientGroupID":"shared","cookie":null,
+                "queries":query_registration("shared", json!({"table":"machine_config_catalog"}))
+            }))?))?;
+        let response = self.router.clone().oneshot(request).await?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "member projection unavailable"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        let row = payload["rowsPatch"]
+            .as_array()
+            .and_then(|patch| {
+                patch
+                    .iter()
+                    .find(|row| row["op"] == "put" && row["tableName"] == "machine_config_catalog")
+            })
+            .ok_or_else(|| anyhow::anyhow!("missing catalog"))?;
+        let catalog: crate::access::Packet =
+            serde_json::from_value(row["value"]["fleet_configuration"].clone())?;
+        anyhow::ensure!(catalog == packet, "member projection changed");
+        Ok(catalog)
     }
 
     pub async fn health(&self) -> Result<(), SyncError> {

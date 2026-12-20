@@ -2948,9 +2948,9 @@ impl WorktreeDiskGuard {
                 .with_context(|| format!("find volume for {}", path.display()))?;
             let real = fs::canonicalize(ancestor)?;
             let device = fs::metadata(&real)?.dev();
-            let volume = crate::disk_cache::mount_point(&real, device);
+            let volume = || crate::disk_cache::mount_point(&real, device);
             let (total, free) = tm_machine::storage::capacity_at(&real)
-                .with_context(|| format!("read free disk space on {}", volume.display()))?;
+                .with_context(|| format!("read free disk space on {}", volume().display()))?;
             let headroom = if Some(device) == destination_dev {
                 estimated_bytes
             } else {
@@ -2974,6 +2974,7 @@ impl WorktreeDiskGuard {
                 whole_host_idle_percent: None,
             };
             if let Some(reason) = crate::admission::disk_blocker(reading, floors) {
+                let volume = volume();
                 let reason = if headroom > 0 {
                     format!(
                         "{:.3} GiB free, estimated checkout and hydration need {:.3} MiB ({reason} after estimated writes); write not started",

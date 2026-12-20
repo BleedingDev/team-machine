@@ -1,3 +1,4 @@
+import { grantsFor, useAccess } from '~/features/tm/access/access'
 import { nowMs } from '~/features/tm/now'
 import { IS_MACOS, IS_MOBILE, IS_WEB } from '~/features/tm/platform'
 import { LoadingSurface, PlaceholderLines } from '~/interface/Loader'
@@ -960,10 +961,24 @@ const SessionFeedBody = memo(function SessionFeedBody({
   const revealingEarlierRef = useRef<Set<string>>(new Set())
   const liveKey = liveSlot?.id
   const predecessorRows = usePredecessorChatRows(sessionId, !hasMore)
+  const access = useAccess()
   const listRows = useMemo(() => {
     const own = chat.timelineRows.filter((row) => !row.workId || toggledRowIds.has(row.workId))
-    return rowsWithLiveReply(withPredecessorRows(predecessorRows, own), chat.pendingRows, liveSlot)
-  }, [chat, liveSlot, predecessorRows, toggledRowIds])
+    const rows = rowsWithLiveReply(withPredecessorRows(predecessorRows, own), chat.pendingRows, liveSlot)
+    const grants = grantsFor(access, sessionId)
+    if (!grants.length) return rows
+    const timeline = rows.slice()
+    for (const grant of grants) {
+      const person = access.people.find(row => row.id === grant.person)
+      if (!person || (hasMore && timeline[0]?.tsMs > grant.since)) continue
+      const index = timeline.findIndex(row => row.tsMs > grant.since)
+      timeline.splice(index < 0 ? timeline.length : index, 0, {
+        type: 'notice', id: 'sharing-' + person.id, tsMs: grant.since,
+        text: 'Shared with ' + person.name + ' from here',
+      })
+    }
+    return timeline
+  }, [access, chat, hasMore, liveSlot, predecessorRows, sessionId, toggledRowIds])
   const rows = useStableChatRows(listRows)
   const trailingGroup = useMemo(() => trailingToolGroup(chat.timelineRows), [chat.timelineRows])
   // history stays collapsed. a tool group opens by default only when it is the

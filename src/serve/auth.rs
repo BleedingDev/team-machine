@@ -1736,7 +1736,11 @@ pub(super) async fn auth_middleware(
     // webview subresources carry the path-scoped proxy cookie set on initial navigation.
     let cookie_token = token_from_cookie(req.headers());
     // zero and orez wake websockets carry auth in Sec-WebSocket-Protocol.
-    let sync_token = token_from_sync_subprotocol(req.headers());
+    let sync_token = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok())
+        .and_then(token_from_sync_subprotocol);
     let browser_session = state
         .token
         .as_deref()
@@ -2683,8 +2687,7 @@ pub(super) fn token_from_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 /// decode Sec-WebSocket-Protocol token (zero: urlencoded base64 json, orez wake: orez-auth.<base64url>).
-pub(super) fn token_from_sync_subprotocol(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get("sec-websocket-protocol")?.to_str().ok()?;
+pub(crate) fn token_from_sync_subprotocol(raw: &str) -> Option<String> {
     for part in raw.split(',') {
         let part = part.trim();
         if part.is_empty() {

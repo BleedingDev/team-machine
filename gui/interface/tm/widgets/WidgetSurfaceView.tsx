@@ -1,8 +1,7 @@
 import { style } from 'one'
 import * as UI from 'one/ui'
 import { useState } from 'react'
-import { widgetDefinition } from '~/features/widgets/builtinWidgets'
-import { WIDGET_SIZES, type WidgetPlacement, type WidgetSurface } from '~/features/widgets/widgetModel'
+import { WIDGET_SIZES, type WidgetDefinition, type WidgetPlacement, type WidgetSurface } from '~/features/widgets/widgetModel'
 import { column } from '~/interface/layout'
 import { renderMenuActions, type MenuAction } from '../menuActions'
 import { PlacedWidget } from './PlacedWidget'
@@ -21,13 +20,13 @@ export function WidgetSurfaceView({ surface, frame, active, openSession }: {
   const [editing, setEditing] = useState(false)
   return (
     <>
-      {placements.map((placement) => (
-        <UI.ContextMenu.Root key={placement.id}>
+      {placements.map(({ placement, definition }) => (
+        <UI.ContextMenu.Root key={JSON.stringify([placement.id, definition.data])}>
           <UI.ContextMenu.Trigger {...trigger} data-testid={`widget:${placement.id}`}>
-            <PlacedWidget surface={surface} placement={placement} frame={frame} active={active} openSession={openSession} />
+            <PlacedWidget definition={definition} surface={surface} placement={placement} frame={frame} active={active} openSession={openSession} />
           </UI.ContextMenu.Trigger>
           <UI.ContextMenu.Popup className="tm-menu">
-            {renderMenuActions(placementMenu(surface, placement, () => setEditing(true)))}
+            {renderMenuActions(placementMenu(surface, placement, definition, () => setEditing(true)))}
           </UI.ContextMenu.Popup>
         </UI.ContextMenu.Root>
       ))}
@@ -36,8 +35,8 @@ export function WidgetSurfaceView({ surface, frame, active, openSession }: {
   )
 }
 
-function placementMenu(surface: WidgetSurface, placement: WidgetPlacement, edit: () => void): MenuAction[] {
-  const sizes = WIDGET_SIZES.filter((size) => widgetDefinition(placement.widget)!.sources[size])
+function placementMenu(surface: WidgetSurface, placement: WidgetPlacement, definition: WidgetDefinition, edit: () => void): MenuAction[] {
+  const sizes = WIDGET_SIZES.filter((size) => definition.sources[size])
   return [
     { id: 'edit', title: 'Edit Widgets', icon: 'square.grid.2x2', onSelect: edit },
     ...(sizes.length > 1

@@ -1,6 +1,5 @@
 import { useMemo } from 'react'
-import { widgetDefinition } from '~/features/widgets/builtinWidgets'
-import type { WidgetOptions, WidgetPlacement, WidgetSurface } from '~/features/widgets/widgetModel'
+import type { WidgetDefinition, WidgetOptions, WidgetPlacement, WidgetSurface } from '~/features/widgets/widgetModel'
 import { renderShareMarkdownBlockSync } from '../interactiveMarkdown/registry'
 import { useWidgetValues, WidgetInstanceContext, type WidgetFrame } from './widgetData'
 import { widgetActions } from './widgetLayout'
@@ -8,15 +7,15 @@ import { widgetActions } from './widgetLayout'
 const NO_OPTIONS: WidgetOptions = {}
 
 // one placed widget: its markdown at the placed size, reading the data it names
-export function PlacedWidget({ surface, placement, frame, active, openSession }: {
+export function PlacedWidget({ surface, definition, placement, frame, active, openSession }: {
+  definition: WidgetDefinition
   surface: WidgetSurface
   placement: WidgetPlacement
   frame: WidgetFrame
   active: boolean
   openSession?: (id: string) => void
 }) {
-  const definition = widgetDefinition(placement.widget)!
-  const values = useWidgetValues(definition.data, placement.options ?? NO_OPTIONS, active)
+  const values = useWidgetValues(definition, placement.options ?? NO_OPTIONS, active)
   const source = definition.sources[placement.size] ?? Object.values(definition.sources)[0]!
   const body = useMemo(() => renderShareMarkdownBlockSync(source), [source])
   const instance = useMemo(() => ({

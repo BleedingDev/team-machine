@@ -195,7 +195,7 @@ pub fn interrupt_with_actor(
 /// a named session whose bytes cannot be delivered errors naming the target, so a delivery failure
 /// is never read as "no live agents"; a broadcast skips undeliverable sessions. only a delivered
 /// injection records a receipt.
-fn interrupt_records(
+pub(crate) fn interrupt_records(
     target: &Target,
     targets: &[SessionRecord],
     actor: &crate::events::ActionActor,

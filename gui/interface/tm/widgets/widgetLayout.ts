@@ -11,23 +11,41 @@ import {
   type WidgetSize,
   type WidgetSurface,
 } from '~/features/widgets/widgetModel'
-import { BUILTIN_WIDGETS, widgetDefinition } from '~/features/widgets/builtinWidgets'
+import { useQuery } from '~/features/tm/zeroClient'
+import { useFixtureRows } from '~/features/tm/conformanceScenarioContext'
+import { machineConfigCatalogs, machineConfigCatalogGlobals } from '~/features/tm/data/machineConfigCatalog/queries'
+import type { WidgetDefinition } from '~/features/widgets/widgetModel'
 import { nowMs } from '~/features/tm/now'
 import { uiState } from '../uiState'
 
-// where this device places its widgets. the widgets' code is the catalog; this
-// is only how to show them.
 const widgetLayouts = uiState<WidgetLayouts>('widgetLayouts', DEFAULT_WIDGET_LAYOUTS, isWidgetLayouts)
+
+const legacy: Record<string, string> = { 'tasks.summary': 'tasks-summary', 'code.commits': 'code-commits', 'fleet.summary': 'fleet-summary' }
 
 const useWidgetLayouts = () => widgetLayouts.use()
 
-export function useSurfaceWidgets(surface: WidgetSurface): readonly WidgetPlacement[] {
+function useWidgets(surface: WidgetSurface, editing = false) {
   const layouts = useWidgetLayouts()
-  return useMemo(
-    () => layouts[surface].filter((placement) => !!widgetDefinition(placement.widget)),
-    [layouts, surface],
-  )
+  const projects = editing || layouts[surface].some(placement => placement.widget.includes(':'))
+  const [rows] = useQuery(projects ? machineConfigCatalogs : machineConfigCatalogGlobals)
+  const catalogs = useFixtureRows()?.machineConfigCatalogs ?? rows
+  return useMemo(() => {
+    const catalog = new Map<string, WidgetDefinition>()
+    for (const row of catalogs ?? []) {
+      for (const widget of row.widget_catalog ?? []) {
+        const id = widget.scope === 'global' ? widget.id : `${widget.scope}:${widget.id}`
+        if (!catalog.has(id)) catalog.set(id, { ...widget, id })
+      }
+    }
+    const placed = layouts[surface].flatMap(placement => {
+      const definition = catalog.get(legacy[placement.widget] ?? placement.widget)
+      return definition ? [{ placement, definition }] : []
+    })
+    return { catalog, placed }
+  }, [layouts, catalogs, surface])
 }
+
+export const useSurfaceWidgets = (surface: WidgetSurface) => useWidgets(surface).placed
 
 export const widgetActions = {
   add(surface: WidgetSurface, widget: string, size: WidgetSize) {
@@ -53,11 +71,13 @@ export const WIDGET_SURFACES: readonly WidgetSurface[] = ['dashboard', 'tasks', 
 export const NO_WIDGETS = 'No widgets. Add some with Edit.'
 
 // the editor's two lists: what sits on the surface, and what can be added to it
-export function useWidgetEditor(surface: WidgetSurface) {
-  const placements = useSurfaceWidgets(surface)
+export function useWidgetEditor(surface: WidgetSurface, open = true) {
+  const { placed, catalog } = useWidgets(surface, open)
+  const order = Object.values(legacy)
+  const rank = (id: string) => order.includes(id) ? order.indexOf(id) : order.length
   return {
-    placed: placements.map((placement) => ({ placement, definition: widgetDefinition(placement.widget)! })),
-    addable: BUILTIN_WIDGETS.map((definition) => ({
+    placed,
+    addable: [...catalog.values()].sort((a, b) => rank(a.id) - rank(b.id)).map((definition) => ({
       definition,
       size: WIDGET_SIZES.find((size) => definition.sources[size])!,
     })),

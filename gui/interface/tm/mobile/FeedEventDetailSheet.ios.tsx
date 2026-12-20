@@ -80,7 +80,7 @@ function FeedEventDetailPresentation({ detail, open, onDismiss }: {
       }}
       title={title}
       size={useLargeSheet ? 'large' : 'form'}
-      dismiss={taskTrail.length > 1 ? 'cancel' : 'done'}
+      dismiss="done"
       onBack={taskTrail.length > 1 ? popTask : undefined}
       leading={detail && taskTrail.length <= 1 ? {
         label: 'Copy',

@@ -110,7 +110,7 @@ export function NativeFormSheet({
       >
         <Swift.Toolbar>
           {active.principal ? <Swift.ToolbarItem placement="principal">{active.principal}</Swift.ToolbarItem> : null}
-          {active.dismiss === 'cancel' ? (
+          {active.dismiss === 'cancel' || active.onBack ? (
             <Swift.ToolbarItem placement="cancellationAction">
               <Swift.Button
                 testID={active.closeTestID}

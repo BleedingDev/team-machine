@@ -1446,6 +1446,7 @@ pub enum Invocation {
     },
     /// start/stop/status the headless encrypted cloud writer.
     CloudWriter(i32),
+    Access(crate::commands::access::Command),
     /// configure external messenger identities and Team Machine bindings.
     Messenger(crate::commands::messenger::MessengerRequest),
     MessengerSetup(crate::commands::messenger::MessengerSetupRequest),
@@ -1479,6 +1480,7 @@ pub enum Invocation {
     /// Inspect artifact manifests and run manual rclone sync.
     Artifacts(ArtifactsRequest),
     /// Run the web app's dev server against this machine's daemon.
+    Widget(crate::commands::widget::WidgetCommand),
     Gui(GuiRequest),
     /// Show host load and governor status, reniced processes, and recent actions.
     Load(crate::commands::load::LoadRequest),
@@ -1889,6 +1891,10 @@ enum GitCommand {
 
 #[derive(Subcommand, Debug)]
 enum AppCommand {
+    #[command(subcommand, about = "Publish, inspect or run widgets")]
+    Widget(crate::commands::widget::WidgetCommand),
+    #[command(subcommand, about = "Invite people and manage shared chats")]
+    Access(crate::commands::access::Command),
     #[command(about = "Pair the Team Machine phone app to this machine and print a QR and link")]
     Connect(ConnectRequest),
     #[command(about = "Manage relay access and phone pairing")]
@@ -7238,7 +7244,9 @@ fn app_invocation(command: AppCommand) -> Result<Invocation> {
             }))
         }
         AppCommand::Secret(request) => Ok(Invocation::Secret(request)),
+        AppCommand::Access(cmd) => Ok(Invocation::Access(cmd)),
         AppCommand::Messenger(request) => Ok(Invocation::Messenger(request)),
+        AppCommand::Widget(request) => Ok(Invocation::Widget(request)),
         AppCommand::Open(args) => Ok(Invocation::Gui(GuiRequest { args: args.args })),
     }
 }

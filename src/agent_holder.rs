@@ -43,6 +43,7 @@ impl std::fmt::Display for HolderExists {
 impl std::error::Error for HolderExists {}
 
 pub(crate) struct Reservation {
+    pub(crate) holder: Option<String>,
     helper: bool,
     _lock: FileLock,
 }
@@ -111,10 +112,8 @@ pub(crate) fn reserve(
         .adopt_session_id
         .as_deref()
         .or_else(|| request.env.get(SUCCEEDS_ENV).map(String::as_str));
-    let lock_path = AGENT_HOLDERS.prepare()?.join(format!(
-        "{}.lock",
-        crate::federation::sha256_hex(identity.as_bytes())
-    ));
+    let identity = crate::federation::sha256_hex(identity.as_bytes());
+    let lock_path = AGENT_HOLDERS.prepare()?.join(format!("{identity}.lock"));
     let deadline = Instant::now() + LOCK_WAIT;
     let lock = loop {
         if let Some(lock) = FileLock::try_acquire(&lock_path)? {
@@ -169,6 +168,19 @@ pub(crate) fn reserve(
     }
     Ok(Some(Reservation {
         helper,
+        holder: if helper {
+            None
+        } else {
+            // a new definition at the same path must not inherit an old grant.
+            std::fs::metadata(&agent.path)
+                .and_then(|m| m.created())
+                .ok()
+                .map(|created| {
+                    crate::federation::sha256_hex(
+                        format!("{identity}\n{}\n{created:?}", agent.path.display()).as_bytes(),
+                    )
+                })
+        },
         _lock: lock,
     }))
 }

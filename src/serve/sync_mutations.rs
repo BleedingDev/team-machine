@@ -602,6 +602,16 @@ pub(super) async fn apply_sync_mutation(
             )
             .await?;
         }
+        DaemonMutation::Access(input) => {
+            access::owner(&state, &actor)?;
+            tokio::task::spawn_blocking(move || {
+                crate::access::apply(input.edit, Some(input.revision))
+            })
+            .await
+            .map_err(|_| ApiError::internal("access writer failed"))?
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            *state.reference_projection_next_reconcile.lock().await = Instant::now();
+        }
         DaemonMutation::MachineAppendFleetPolicy(input) => {
             let _ = fleet_policy_append_handler(
                 State(state),

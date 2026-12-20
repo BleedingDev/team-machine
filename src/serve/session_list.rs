@@ -664,6 +664,8 @@ mod backend_identity_projection_tests {
         model: &str,
     ) -> crate::config_engine::LaunchReceipt {
         crate::config_engine::LaunchReceipt {
+            launch_parent: None,
+            holder: None,
             lane_task: None,
             task_id: None,
             compact_at: None,

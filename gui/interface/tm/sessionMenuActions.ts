@@ -9,7 +9,8 @@ import { runZeroQuery } from '~/features/tm/zeroClient'
 import { ACTIVE_TASK_STATUSES, ACTIVE_TASK_WINDOW, taskAssignmentsByStatuses } from '~/features/tm/data/task/queries'
 import { setTaskStatus, updateTask } from '~/features/tasks/taskActions'
 import { openTasksBySession } from '~/features/tasks/taskView'
-import { isLive } from '~/features/tm/sessionView'
+import { openPeopleSheet } from './access/PeopleSheet'
+import { isLive, sessionTitle } from '~/features/tm/sessionView'
 import type { CompactTaskRow, MachineRow, SessionRow } from '~/features/tm/zeroSchema'
 import type { MenuAction } from './menuActions'
 import type { FloatingPipApi } from './FloatingPip'
@@ -212,6 +213,19 @@ export function sessionMenuActions({
       id: addChildAction.id,
       title: addChildAction.title,
       onSelect: addChildAction.onSelect,
+    })
+  }
+
+  if (One.platform === 'ios' && isLive(session) && session.harness !== 'shell') {
+    actions.push({
+      id: 'people',
+      title: 'People…',
+      onSelect: () => openPeopleSheet({
+        id: sessionId,
+        title: sessionTitle(session),
+        kind: session.launch_receipt?.holder ? 'bot' : 'chat',
+        helpers: getSessions().some(row => row.parent_id === sessionId),
+      }),
     })
   }
 

@@ -22,7 +22,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use base64::Engine as _;
 
 use crate::config::{Config, TunnelConfig};
 use crate::crypto::constant_time_eq;
@@ -1637,7 +1636,10 @@ fn handle_connection(
         let presented = header_value(&header_block, "x-team-machine-pin")
             .map(str::to_string)
             .or_else(|| request_query_pin(&header_block).map(str::to_string))
-            .or_else(|| zero_subprotocol_pin(&header_block))
+            .or_else(|| {
+                header_value(&header_block, "sec-websocket-protocol")
+                    .and_then(crate::serve::token_from_sync_subprotocol)
+            })
             .or_else(|| authorization_bearer(&header_block).map(str::to_string));
         let authorized = if pin.is_empty() {
             false
@@ -2059,57 +2061,6 @@ fn authorization_bearer(headers: &str) -> Option<&str> {
     let value = header_value(headers, "authorization")?;
     let bearer = value.strip_prefix("Bearer ")?.trim();
     (!bearer.is_empty()).then_some(bearer)
-}
-
-/// Zero cannot put auth in a custom WebSocket header or query string, so the mobile client puts the PIN in the encoded subprotocol field Zero uses for its token.
-fn zero_subprotocol_pin(headers: &str) -> Option<String> {
-    let raw = header_value(headers, "sec-websocket-protocol")?;
-    for part in raw.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let decoded = match percent_decode(part) {
-            Some(s) => s,
-            None => continue,
-        };
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(decoded.as_bytes()) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
-        };
-        let json: serde_json::Value = match serde_json::from_slice(&bytes) {
-            Ok(json) => json,
-            Err(_) => continue,
-        };
-        if let Some(pin) = json.get("authToken").and_then(|v| v.as_str())
-            && !pin.is_empty()
-        {
-            return Some(pin.to_string());
-        }
-    }
-    None
-}
-
-fn percent_decode(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(b);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 fn gate_for(attempt: &mut Attempt, class: CredentialClass) -> &mut Gate {

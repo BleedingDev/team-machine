@@ -1,0 +1,116 @@
+[
+  {
+    "id": "code-commits",
+    "title": "Commits",
+    "symbol": "arrow.triangle.branch",
+    "sources": {
+      "medium": "<Widget size=\"medium\" title=\"Commits\" symbol=\"arrow.triangle.branch\" to=\"/code\">\n  <Chart data=\"code.commits\" />\n  <List data=\"code.repos\" />\n  <MetricGrid data=\"code.stats\" />\n  <List data=\"code.agents\" title=\"Most active\" collapsed />\n</Widget>"
+    },
+    "data": [
+      "code"
+    ],
+    "preview": {
+      "code.commits": {
+        "kind": "chart",
+        "caption": "Commits",
+        "unit": "commits",
+        "series": [
+          {
+            "label": "Commits",
+            "color": 0
+          }
+        ],
+        "ranges": {
+          "day": {
+            "start_ms": 0,
+            "bin_ms": 3600000,
+            "counts": [
+              [
+                1,
+                2,
+                3
+              ]
+            ]
+          }
+        }
+      },
+      "code.repos": [],
+      "code.stats": [
+        {
+          "label": "Commits",
+          "value": 6,
+          "unit": "count"
+        }
+      ],
+      "code.agents": []
+    },
+    "scope": "global"
+  },
+  {
+    "id": "fleet-summary",
+    "title": "Fleet",
+    "symbol": "server.rack",
+    "sources": {
+      "medium": "<Widget size=\"medium\" title=\"Fleet\" symbol=\"server.rack\" to=\"/fleet\">\n  <MetricGrid data=\"fleet.stats\" />\n  <List data=\"fleet.accounts\" title=\"Usage left\" />\n</Widget>"
+    },
+    "data": [
+      "fleet"
+    ],
+    "preview": {
+      "fleet.stats": [
+        {
+          "label": "Fleet",
+          "value": 6,
+          "unit": "count"
+        }
+      ],
+      "fleet.accounts": []
+    },
+    "scope": "global"
+  },
+  {
+    "id": "tasks-summary",
+    "title": "Tasks",
+    "symbol": "checklist",
+    "sources": {
+      "medium": "<Widget size=\"medium\" title=\"Tasks\" symbol=\"checklist\" to=\"/tasks\">\n  <Chart data=\"tasks.finished\" />\n  <MetricGrid data=\"tasks.counts\" />\n</Widget>"
+    },
+    "data": [
+      "tasks"
+    ],
+    "preview": {
+      "tasks.finished": {
+        "kind": "chart",
+        "caption": "Tasks",
+        "unit": "tasks",
+        "series": [
+          {
+            "label": "Tasks",
+            "color": 0
+          }
+        ],
+        "ranges": {
+          "day": {
+            "start_ms": 0,
+            "bin_ms": 3600000,
+            "counts": [
+              [
+                1,
+                2,
+                3
+              ]
+            ]
+          }
+        }
+      },
+      "tasks.counts": [
+        {
+          "label": "Tasks",
+          "value": 6,
+          "unit": "count"
+        }
+      ]
+    },
+    "scope": "global"
+  }
+]

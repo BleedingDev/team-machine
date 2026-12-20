@@ -1352,6 +1352,53 @@ pub(super) async fn permissions_grant_handler(
     Ok(axum::Json(status))
 }
 
+pub(super) async fn widget_rows_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+) -> Result<axum::Json<Vec<serde_json::Value>>, ApiError> {
+    require_actor(
+        &actor,
+        crate::authorization::Action::FleetObserve,
+        &crate::authorization::Resource::machine(state.machine_id.as_ref()),
+    )?;
+    state
+        .sync_writer
+        .widget_rows()
+        .await
+        .map(axum::Json)
+        .map_err(ApiError::from)
+}
+
+pub(super) async fn widget_publish_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    axum::Json(request): axum::Json<crate::commands::widget::Publication>,
+) -> Result<axum::Json<()>, ApiError> {
+    require_actor(
+        &actor,
+        crate::authorization::Action::AutomationWrite,
+        &crate::authorization::Resource::machine(state.machine_id.as_ref()),
+    )?;
+    let publication =
+        tokio::task::spawn_blocking(move || crate::commands::widget::validate(request))
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    if !state
+        .sync_writer
+        .publish_widget(
+            &state.machine_id,
+            &publication.scope,
+            &publication.widget,
+            publication.result,
+        )
+        .await
+    {
+        return Err(ApiError::internal("widget publish failed"));
+    }
+    Ok(axum::Json(()))
+}
+
 pub(super) async fn alert_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,

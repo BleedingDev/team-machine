@@ -3355,31 +3355,32 @@ fn cow_clone_guarded(
     let _ = copy_if_unsupported;
     let meta = hydration_source_metadata(src)?;
     observe_hydration_entry(&meta);
+    // the macOS subtree estimate includes the directory itself.
+    #[cfg(target_os = "macos")]
+    if meta.is_dir() {
+        return clone_directory_tree(src, dst, disk, block);
+    }
     check_hydration_allocation(disk, block)?;
     if meta.file_type().is_symlink() {
         let target = fs::read_link(src).with_context(|| format!("read link {}", src.display()))?;
         std::os::unix::fs::symlink(&target, dst)?;
         return Ok(());
     }
+    #[cfg(not(target_os = "macos"))]
     if meta.is_dir() {
-        #[cfg(target_os = "macos")]
-        return clone_directory_tree(src, dst, disk, block);
-        #[cfg(not(target_os = "macos"))]
-        {
-            fs::create_dir(dst).with_context(|| format!("mkdir {}", dst.display()))?;
-            for entry in fs::read_dir(src)? {
-                let entry = entry?;
-                cow_clone_guarded(
-                    &entry.path(),
-                    &dst.join(entry.file_name()),
-                    disk,
-                    block,
-                    copy_if_unsupported,
-                )?;
-            }
-            finish_directory_clone(src, dst, &meta)?;
-            return Ok(());
+        fs::create_dir(dst).with_context(|| format!("mkdir {}", dst.display()))?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            cow_clone_guarded(
+                &entry.path(),
+                &dst.join(entry.file_name()),
+                disk,
+                block,
+                copy_if_unsupported,
+            )?;
         }
+        finish_directory_clone(src, dst, &meta)?;
+        return Ok(());
     }
     if !meta.is_file() {
         bail!("unsupported hydration source: {}", src.display());

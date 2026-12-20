@@ -5,9 +5,8 @@ import UIKit
 
 // on-device speech to text through FluidAudio: Parakeet Ultra (`ultra`) and
 // Phonon-2 (`phonon2`). models download only when the user asks for them in
-// speech settings; recording keeps 16 kHz mono samples, commits quiet-split
-// prefixes once the live tail reaches 18s so long dictations stay O(1) on the
-// Neural Engine, and skips partial passes across silent intervals.
+// speech settings. split 16 kHz mono audio at pauses to keep long dictations
+// within one model window per pass.
 
 private enum FluidSpeechError: LocalizedError {
   case unknownModel(String)
@@ -115,9 +114,7 @@ private actor FluidSpeechEngine {
   private static let quickPartialInterval = 8_000     // 0.5 s
   private static let quickPartials = 4
   private static let pauseSamples = 9_600             // 0.6 s
-  private static let commitTriggerSamples = 288_000   // 18 s live tail cap
   private static let commitSearchStart = 192_000      // 12 s
-  private static let commitSearchEnd = 256_000        // 16 s
   private static let silenceRmsFloor: Float = 0.0025  // ~ -52 dBFS
 
   private let buffer: SampleBuffer
@@ -175,7 +172,7 @@ private actor FluidSpeechEngine {
     wordPartials = 0
   }
 
-  func partial(model id: String) async throws -> String? {
+  func partial(model id: String, background: Bool) async throws -> String? {
     guard !transcribing else { return nil }
     let previousCount = samples.count
     buffer.drain(into: &samples)
@@ -189,10 +186,11 @@ private actor FluidSpeechEngine {
     let paused = samples.count - lastSpeechEnd >= Self.pauseSamples
     let needsTail = lastSpeechEnd > 0 && lastPartialCount < lastSpeechEnd + Self.pauseSamples
     let interval = wordPartials < Self.quickPartials ? Self.quickPartialInterval : Self.partialInterval
-    guard samples.count >= Self.commitTriggerSamples ||
-      (needsTail && (paused || samples.count - lastPartialCount >= interval))
+    // offscreen, commit full chunks but leave the live tail for resume or stop.
+    guard samples.count >= ASRConstants.maxModelSamples ||
+      (!background && needsTail && (paused || samples.count - lastPartialCount >= interval))
     else { return nil }
-    let text = try await transcribe(model: id)
+    let text = try await transcribe(model: id, includeTail: !background)
     if !text.isEmpty { wordPartials += 1 }
     return text
   }
@@ -210,12 +208,13 @@ private actor FluidSpeechEngine {
     return text
   }
 
-  private func transcribe(model id: String) async throws -> String {
+  private func transcribe(model id: String, includeTail: Bool = true) async throws -> String {
     let startGen = generation
     transcribing = true
     defer { transcribing = false }
-    while samples.count >= Self.commitTriggerSamples {
-      let split = findQuietSplit(in: samples, from: Self.commitSearchStart, to: Self.commitSearchEnd)
+    // a longer input makes fluidaudio split the same audio into overlapping windows again.
+    while samples.count >= ASRConstants.maxModelSamples {
+      let split = findQuietSplit(in: samples, from: Self.commitSearchStart, to: ASRConstants.maxModelSamples)
       let chunkText = try await run(model: id, audio: Array(samples[..<split]))
       guard generation == startGen else { return "" }
       committedText = joinTranscript(committedText, chunkText)
@@ -223,6 +222,7 @@ private actor FluidSpeechEngine {
       lastSpeechEnd = max(0, lastSpeechEnd - split)
       lastPartialCount = 0
     }
+    guard includeTail else { return committedText }
     let tail = samples
     let text = tail.count > 1600 ? try await run(model: id, audio: tail) : ""
     guard generation == startGen else { return "" }
@@ -404,7 +404,8 @@ private final class AudioCapture: @unchecked Sendable {
       while !Task.isCancelled {
         try? await Task.sleep(nanoseconds: 100_000_000)
         guard let self, !Task.isCancelled, let model = self.recordingModel else { return }
-        if let text = try? await self.engine.partial(model: model), !Task.isCancelled, text != self.lastPartial {
+        let background = UIApplication.shared.applicationState == .background
+        if let text = try? await self.engine.partial(model: model, background: background), !Task.isCancelled, text != self.lastPartial {
           self.lastPartial = text
           self.partialTranscript?(text)
         }

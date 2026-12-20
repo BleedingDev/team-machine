@@ -58,24 +58,23 @@ export function useRestoredScroll(
       if (!element || target === undefined) return
       pending.current = target
       applied.current = []
-      const observer = new ResizeObserver(() => attempt())
       const finish = () => {
         pending.current = undefined
         stopRestoring.current = undefined
         observer.disconnect()
       }
-      const attempt = () => {
+      // the initial resize delivers the first layout without forcing it during mount.
+      const observer = new ResizeObserver(() => {
         if (pending.current === undefined) return
         element.scrollTop = pending.current
         const reached = element.scrollTop
         applied.current.push(reached)
         if (Math.abs(reached - pending.current) <= 1) finish()
-      }
+      })
       stopRestoring.current = finish
       observer.observe(element)
       const content = element.children[0]
       if (content) observer.observe(content)
-      attempt()
     },
     [id, write],
   )

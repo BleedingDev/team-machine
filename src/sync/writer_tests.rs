@@ -1725,6 +1725,8 @@ async fn session_dismiss_removes_local_and_emits_cloud_deletion() {
 
 fn roster_launch_receipt(route_id: &str) -> LaunchReceipt {
     LaunchReceipt {
+        launch_parent: None,
+        holder: None,
         lane_task: None,
         task_id: None,
         compact_at: None,

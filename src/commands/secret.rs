@@ -72,6 +72,11 @@ pub struct SecretGetRequest {
 }
 
 pub fn run(request: SecretGetRequest) -> Result<i32> {
+    if let Some(session) = crate::authorization::current_session()
+        && crate::access::shared(&session)?
+    {
+        bail!("secret requests are disabled in shared chats")
+    }
     let name = request.name.trim().to_string();
     if name.is_empty() {
         bail!("tm app secret needs a name");

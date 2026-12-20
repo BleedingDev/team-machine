@@ -1,5 +1,7 @@
 import { createContext, useContext, useMemo } from 'react'
-import type { WidgetChartData, WidgetMetricData, WidgetOptions, WidgetRowData } from '~/features/widgets/widgetModel'
+import { useQuery } from '~/features/tm/zeroClient'
+import { widgetData } from '~/features/tm/data/machine/queries'
+import type { WidgetDefinition, WidgetChartData, WidgetMetricData, WidgetOptions, WidgetRowData } from '~/features/widgets/widgetModel'
 import { useConformanceScenario } from '~/features/tm/conformanceScenarioContext'
 import { useTeamMachineBoardMetaRows, useTeamMachineConnectionValue, useTeamMachineMachineRows } from '~/features/tm/store'
 import { accountLabel, STATUS, usage, useAccounts } from '~/features/dashboard/dashboardModel'
@@ -187,13 +189,28 @@ const PROVIDERS: Readonly<Record<string, Provider>> = {
 }
 
 // a widget's namespaces are fixed by its definition, so the hook calls stay in one order
-export function useWidgetValues(namespaces: readonly string[], options: WidgetOptions, active: boolean) {
-  const parts = namespaces.map((namespace) => (PROVIDERS[namespace] ?? noValues)(options, active))
-  return useMemo(() => Object.assign({}, ...parts) as Record<string, unknown>, parts)
+export function useWidgetValues(definition: WidgetDefinition, options: WidgetOptions, active: boolean) {
+  const providers = definition.data.flatMap(namespace => Object.hasOwn(PROVIDERS, namespace) ? [PROVIDERS[namespace]!] : [])
+  const parts = providers.map(useProvider => useProvider(options, active))
+  const id = definition.scope === 'global' ? 'global:' + definition.id : definition.id
+  const [published] = useQuery(widgetData, { id }, { enabled: active && providers.length < definition.data.length })
+  return useMemo(() => {
+    const values: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(published?.values ?? {})) {
+      if (Array.isArray(value)) {
+        values[key] = value.map(item => 'label' in item
+          ? { label: item.label, value: item.value === null ? '–' : String(item.value) + (item.unit === 'percent' ? '%' : '') }
+          : { ...item, progress: typeof item.progress === 'number' ? item.progress : undefined })
+      } else {
+        const range = value.ranges[options.window ?? ''] ?? Object.values(value.ranges)[0]
+        if (!range) continue
+        const bins = (range.counts[0] ?? []).map((_, x) => ({ x, y: range.counts.reduce((sum, series) => sum + (series[x] ?? 0), 0) }))
+        values[key] = { caption: value.caption, unit: value.unit, bins, count: bins.reduce((sum, bin) => sum + bin.y, 0) }
+      }
+    }
+    return Object.assign(values, ...parts) as Record<string, unknown>
+  }, [published, options, ...parts])
 }
-
-const noValues: Provider = () => EMPTY_VALUES
-const EMPTY_VALUES = {}
 
 export function chartAxis(start: number, now: number, hourly: boolean): string[] {
   const label = hourly ? hourLabel : clockTime

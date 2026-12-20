@@ -118,6 +118,7 @@ pub struct SyncWriter {
     /// local rows are dropped, so no upsert that passed the check before the
     /// retirement can land a row after the drop.
     retirement: tokio::sync::RwLock<()>,
+    widget_write: Mutex<()>,
 }
 
 /// the last cloud row published per `(table, key)`, as a content hash. the reconcile tick rewrites every machine, local_server and worktree row on a timer and the cloud lane charges one write unit per row, so one idle machine can exhaust the fleet's daily budget and close writes for everyone. callers coarsen jittering fields so an unchanged row is byte-identical; this memo is what acts on that.
@@ -313,6 +314,7 @@ impl SyncWriter {
             session_skills: Mutex::new(HashMap::new()),
             federated: Mutex::new(HashMap::new()),
             cloud_sent: Mutex::new(CloudSent::default()),
+            widget_write: Mutex::new(()),
             retirement: tokio::sync::RwLock::new(()),
         }
     }
@@ -523,6 +525,7 @@ impl SyncWriter {
             session_skills: Mutex::new(HashMap::new()),
             federated: Mutex::new(HashMap::new()),
             cloud_sent: Mutex::new(CloudSent::default()),
+            widget_write: Mutex::new(()),
             retirement: tokio::sync::RwLock::new(()),
         }
     }
@@ -3538,26 +3541,76 @@ impl SyncWriter {
         machine_changed || storage_changed
     }
 
-    pub async fn write_machine_dashboard(
+    pub(crate) async fn widget_rows(&self) -> anyhow::Result<Vec<Value>> {
+        let mut rows = self
+            .engine
+            .sql(NAMESPACE, "SELECT * FROM widget_data", &[])
+            .await?;
+        for row in &mut rows {
+            for key in ["values", "sources"] {
+                if let Some(raw) = row[key].as_str() {
+                    row[key] = serde_json::from_str(raw)?;
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(crate) async fn publish_widget(
         &self,
-        machine_id: &str,
-        updated_at_ms: u64,
-        metrics: &[DashboardMetric],
+        machine: &str,
+        scope: &str,
+        widget: &str,
+        result: Result<Value, String>,
     ) -> bool {
+        let _write = self.widget_write.lock().await;
+        let id = format!("{scope}:{widget}");
+        let now = crate::events::now_ms() as i64;
+        let (values, sources, published, error) = match result {
+            Ok(data) => (
+                data["values"].clone(),
+                data.get("sources")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([])),
+                now,
+                None,
+            ),
+            Err(error) => {
+                let Ok(rows) = self.widget_rows().await else {
+                    return false;
+                };
+                let last = rows
+                    .into_iter()
+                    .find(|row| row["id"] == id)
+                    .unwrap_or_else(|| serde_json::json!({"values": {}, "sources": []}));
+                (
+                    last["values"].clone(),
+                    last["sources"].clone(),
+                    last["published_at_ms"].as_i64().unwrap_or(0),
+                    Some(error),
+                )
+            }
+        };
         self.upsert(
             Upsert {
-                table: "machine_dashboard",
-                key: "machine_id",
+                table: "widget_data",
+                key: "id",
                 insert_only: &[],
                 frozen_by: None,
                 cloud_authority: CloudAuthority::SourceOwned,
                 rows: vec![vec![
-                    ("machine_id", text(machine_id)),
-                    ("updated_at_ms", int(updated_at_ms as i64)),
-                    ("metrics", json(&metrics)),
+                    ("id", text(&id)),
+                    ("widget", text(widget)),
+                    ("scope", text(scope)),
+                    ("machine_id", text(machine)),
+                    ("values", values),
+                    ("sources", sources),
+                    ("published_at_ms", int(published)),
+                    ("run_at_ms", int(now)),
+                    ("error", opt_text(error.as_deref())),
                 ]],
             },
-            "upsert machine dashboard",
+            "publish widget",
         )
         .await
     }
@@ -3732,15 +3785,6 @@ impl SyncWriter {
                 "prune machine resource history",
             )
             .await;
-        let dashboard_changed = self
-            .prune_to(
-                "machine_dashboard",
-                "machine_id",
-                keep,
-                keep,
-                "prune machine dashboard",
-            )
-            .await;
         let accounts_changed = self
             .prune_to(
                 "machine_account",
@@ -3763,7 +3807,6 @@ impl SyncWriter {
             .await
             || storage_changed
             || resources_changed
-            || dashboard_changed
             || accounts_changed
             || slots_changed
     }
@@ -3829,6 +3872,14 @@ impl SyncWriter {
             ("project_id", opt_text(target.project_id)),
             ("agent_catalog", json(target.agent_catalog)),
             ("workflow_catalog", json(target.workflow_catalog)),
+            (
+                "widget_catalog",
+                if target.widget_catalog.is_empty() {
+                    Value::Null
+                } else {
+                    json(&target.widget_catalog)
+                },
+            ),
         ];
         if let Some(configuration) = target.fleet_configuration {
             row.push(("fleet_configuration", json(configuration)));
@@ -5322,12 +5373,6 @@ pub struct TaskListFlags {
     pub hot: bool,
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-pub struct DashboardMetric {
-    pub label: String,
-    pub value: String,
-}
-
 #[derive(Clone, Copy)]
 pub struct LegacyInboxProjection<'a> {
     pub enabled: bool,
@@ -5353,6 +5398,7 @@ pub struct MachineConfigCatalogUpsert<'a> {
     pub project_id: Option<&'a str>,
     pub agent_catalog: &'a crate::agents::AgentCatalog,
     pub workflow_catalog: &'a crate::config_engine::WorkflowCatalog,
+    pub widget_catalog: &'a [Value],
     pub fleet_configuration: Option<&'a crate::fleet_policies::FleetConfiguration>,
 }
 

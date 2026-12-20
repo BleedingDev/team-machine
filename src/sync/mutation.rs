@@ -24,6 +24,7 @@ pub enum DaemonMutation {
     SessionAnswer(SessionAnswer),
     SessionCommand(SessionCommand),
     MachineAccountStatus(MachineAccountStatus),
+    Access(AccessMutation),
     MachineAppendFleetPolicy(MachineAppendFleetPolicy),
     WorktreeSpawn(WorktreeSpawn),
     TaskCreate(TaskCreate),
@@ -33,6 +34,13 @@ pub enum DaemonMutation {
     InboxRead(InboxRead),
     InboxAnswer(InboxAnswer),
     InboxMute(InboxMute),
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessMutation {
+    pub revision: u64,
+    pub edit: crate::access::Edit,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -298,6 +306,7 @@ impl DaemonMutation {
             | DaemonMutation::SessionStop(_)
             | DaemonMutation::SessionChatControls(_)
             | DaemonMutation::MachineAccountStatus(_)
+            | DaemonMutation::Access(_)
             | DaemonMutation::MachineAppendFleetPolicy(_)
             | DaemonMutation::TaskUpdate(_)
             | DaemonMutation::TaskLink(_)
@@ -357,6 +366,11 @@ impl DaemonMutation {
                 session_id: None,
                 client_id: Some(input.operation_id.clone()),
             },
+            DaemonMutation::Access(_) => MutationSubject {
+                name: "machine|access",
+                session_id: None,
+                client_id: None,
+            },
             DaemonMutation::MachineAppendFleetPolicy(input) => MutationSubject {
                 name: "machine|appendFleetPolicy",
                 session_id: None,
@@ -411,6 +425,7 @@ pub fn parse(name: &str, args: &Value) -> Result<DaemonMutation, String> {
         "message|send" => decode(input).map(DaemonMutation::SessionSend),
         "message|discard" => decode(input).map(DaemonMutation::MessageDiscard),
         "machine|setAccountStatus" => decode(input).map(DaemonMutation::MachineAccountStatus),
+        "machine|access" => decode(input).map(DaemonMutation::Access),
         "machine|appendFleetPolicy" => {
             let mut policy: MachineAppendFleetPolicy = decode(input)?;
             if policy.machine_id.trim().is_empty() {

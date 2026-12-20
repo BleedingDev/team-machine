@@ -1173,6 +1173,23 @@ pub fn command(request: CommandRequest) -> Result<i32> {
     send_message(&socket_path, &message)
 }
 
+pub(crate) fn answer_shared(
+    id: &str,
+    request: &str,
+    text: &str,
+    actor: crate::events::ActionActor,
+) -> Result<()> {
+    let socket = session::live_socket_path(id)?;
+    let message = ControlMessage::Answer {
+        text: text.to_owned(),
+        enter: true,
+        request_id: Some(request.to_owned()),
+        actor: Some(actor),
+    };
+    anyhow::ensure!(send_message(&socket, &message)? == 0, "answer refused");
+    Ok(())
+}
+
 pub fn answer(request: AnswerRequest) -> Result<i32> {
     answer_with_request(request, None)
 }

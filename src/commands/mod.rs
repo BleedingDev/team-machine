@@ -27,6 +27,7 @@ pub(crate) fn format_age(ms: u64) -> String {
     }
 }
 
+pub mod access;
 pub mod account;
 pub mod account_login_audit;
 pub mod alert;
@@ -110,6 +111,7 @@ pub mod turns;
 pub mod usage;
 pub mod wait;
 pub mod whoami;
+pub mod widget;
 pub mod window;
 pub mod workflow;
 pub mod worktree;

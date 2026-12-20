@@ -80,6 +80,41 @@ pub const WS_OPERATION_ACTIONS: &[Action] = &[
 
 /// exact method and path inventory for every daemon route. a `GET` rule also covers the `HEAD` form axum installs; `*` is used only where a nested protocol or reverse proxy accepts arbitrary verbs.
 pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
+    rule!(
+        "POST",
+        "/api/access",
+        Principal,
+        LocalMachine,
+        [MachineAdmin]
+    ),
+    rule!(
+        "POST",
+        "/api/access/request",
+        Principal,
+        LocalMachine,
+        [MachineAdmin]
+    ),
+    rule!(
+        "POST",
+        "/api/access/member",
+        SelfAuthenticated,
+        HandlerResolved,
+        []
+    ),
+    rule!(
+        "GET",
+        "/api/access/member",
+        SelfAuthenticated,
+        HandlerResolved,
+        []
+    ),
+    rule!(
+        "GET",
+        "/api/access/request",
+        Principal,
+        LocalMachine,
+        [MachineAdmin]
+    ),
     rule!("GET", "/health", Public, ActionPublic, []),
     rule!("GET", "/doc", Transport, ActionPublic, []),
     rule!("GET", "/api/version", Transport, ActionPublic, []),
@@ -412,6 +447,20 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
         Principal,
         LocalMachine,
         [AccountRead, AccountWrite]
+    ),
+    rule!(
+        "GET",
+        "/api/widgets",
+        Principal,
+        LocalMachine,
+        [FleetObserve]
+    ),
+    rule!(
+        "POST",
+        "/api/widgets",
+        Principal,
+        LocalMachine,
+        [AutomationWrite]
     ),
     rule!(
         "POST",

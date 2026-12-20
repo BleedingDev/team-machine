@@ -169,6 +169,8 @@ pub struct FleetConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) local_status: Option<crate::local_health::AppStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) access: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending_device_approval: Option<crate::cloud_devices::PendingApproval>,
 }
 
@@ -199,6 +201,7 @@ pub fn configuration(
         automations: crate::tree::automations().unwrap_or_default(),
         models: crate::tree::models().unwrap_or_default(),
         local_status: crate::local_health::cached_status(),
+        access: None,
         pending_device_approval: None,
         policies: if participant {
             read_synced_summary().unwrap_or_else(|error| {

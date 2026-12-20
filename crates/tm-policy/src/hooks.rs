@@ -255,12 +255,13 @@ impl HookFile {
             let entry: Hook = serde_json::from_value(value.clone())
                 .with_context(|| format!("invalid hook {}", index + 1))?;
             ensure!(
-                !entry.id.is_empty()
-                    && entry
-                        .id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)),
-                "hook {} needs an id containing letters, digits, hyphens, underscores or dots",
+                entry.id.split('/').all(|part| {
+                    !matches!(part, "" | "." | "..")
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                }),
+                "hook {} needs slash-separated id segments of letters, digits, hyphens, underscores or dots",
                 index + 1
             );
             ensure!(

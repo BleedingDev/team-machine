@@ -231,9 +231,9 @@ export const TEAM_MACHINE_CLOUD_COLUMNS = {
     clear: ['id', 'machine_id', 'session_id', 'started_at_ms'],
     local: [],
   },
-  machine_dashboard: {
-    encrypted: ['metrics'],
-    clear: ['machine_id', 'updated_at_ms'],
+  widget_data: {
+    encrypted: ['values', 'sources', 'error'],
+    clear: ['id', 'widget', 'scope', 'machine_id', 'published_at_ms', 'run_at_ms'],
     local: [],
   },
   machine_agent: {
@@ -260,10 +260,10 @@ export const TEAM_MACHINE_CLOUD_COLUMNS = {
     ],
   },
   machine_config_catalog: {
-    encrypted: ['agent_catalog', 'workflow_catalog', 'fleet_configuration'],
+    encrypted: ['agent_catalog', 'workflow_catalog', 'widget_catalog', 'fleet_configuration'],
     clear: ['machine_config_catalog_id', 'machine_id', 'project_id'],
     local: [],
-    defaulted: ['fleet_configuration'],
+    defaulted: ['widget_catalog', 'fleet_configuration'],
   },
   site: {
     encrypted: ['name', 'url', 'origin'],

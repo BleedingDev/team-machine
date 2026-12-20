@@ -317,15 +317,19 @@ const machine = table('machine')
   })
   .primaryKey('machine_id')
 
-export type DashboardMetric = { label: string; value: string }
-
-const machine_dashboard = table('machine_dashboard')
+const widget_data = table('widget_data')
   .columns({
+    id: string(),
+    widget: string(),
+    scope: string(),
     machine_id: string(),
-    updated_at_ms: number(),
-    metrics: json<DashboardMetric[]>(),
+    values: json<import('../../../packages/team-machine/src/widgets').WidgetPublish['values']>(),
+    sources: json<import('../../../packages/team-machine/src/widgets').WidgetSource[]>(),
+    published_at_ms: number(),
+    run_at_ms: number(),
+    error: string().optional(),
   })
-  .primaryKey('machine_id')
+  .primaryKey('id')
 
 // provider accounts and the scheduled harness inventory for each machine.
 const machine_account = table('machine_account')
@@ -430,6 +434,7 @@ const machine_config_catalog = table('machine_config_catalog')
     project_id: string().optional(),
     agent_catalog: json<ApiAgentCatalog>(),
     workflow_catalog: json<ApiWorkflowCatalog>(),
+    widget_catalog: json<import('../widgets/widgetModel').WidgetDefinition[]>().optional(),
     fleet_configuration: json<import('./fleetPolicy').FleetConfiguration>().optional(),
   })
   .primaryKey('machine_config_catalog_id')
@@ -740,7 +745,7 @@ export const teamMachineZeroSchema = createSchema({
     machine,
     machine_storage,
     machine_resource_history,
-    machine_dashboard,
+    widget_data,
     machine_account,
     mutation_receipt,
     machine_task_slots,

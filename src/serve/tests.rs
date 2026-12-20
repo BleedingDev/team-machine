@@ -7382,49 +7382,28 @@ impl IsolatedHome {
 /// `@rocicorp/zero`'s WS upgrade ships its auth as `Sec-WebSocket-Protocol: urlencoded(base64(JSON({initConnectionMessage, authToken})))`; auth_middleware must decode it because Zero forbids `?token=` and the JS WebSocket API forbids custom headers.
 #[test]
 fn token_from_sync_subprotocol_decodes_zero_and_orez_bearers() {
-    use axum::http::{HeaderMap, HeaderValue};
-    use base64::Engine as _;
-    let payload = serde_json::json!({
+    use base64::{
+        Engine as _,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
+    let payload = json!({
         "initConnectionMessage": ["initConnection", {"desiredQueriesPatch": []}],
         "authToken": "zeRo-test-bearer-Aa1"
     });
-    let b64 = base64::engine::general_purpose::STANDARD.encode(payload.to_string());
-    let encoded: String = b64
-        .chars()
-        .flat_map(|c| match c {
-            '+' | '/' | '=' => format!("%{:02X}", c as u8).chars().collect::<Vec<_>>(),
-            _ => vec![c],
-        })
-        .collect();
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "sec-websocket-protocol",
-        HeaderValue::from_str(&encoded).unwrap(),
-    );
+    let encoded = crate::url_encoding::encode(&STANDARD.encode(payload.to_string()), true);
     assert_eq!(
-        token_from_sync_subprotocol(&headers),
-        Some("zeRo-test-bearer-Aa1".to_string())
+        token_from_sync_subprotocol(&encoded).as_deref(),
+        Some("zeRo-test-bearer-Aa1")
     );
 
-    let wake_bearer = "orez-wake-bearer-Aa1";
-    let wake_encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(wake_bearer);
-    headers.insert(
-        "sec-websocket-protocol",
-        HeaderValue::from_str(&format!("orez-auth.{wake_encoded}")).unwrap(),
-    );
+    let wake = URL_SAFE_NO_PAD.encode("orez-wake-bearer-Aa1");
     assert_eq!(
-        token_from_sync_subprotocol(&headers),
-        Some(wake_bearer.to_string())
+        token_from_sync_subprotocol(&format!("other, orez-auth.{wake}")).as_deref(),
+        Some("orez-wake-bearer-Aa1")
     );
-
-    let empty = HeaderMap::new();
-    assert_eq!(token_from_sync_subprotocol(&empty), None);
-    let mut malformed = HeaderMap::new();
-    malformed.insert(
-        "sec-websocket-protocol",
-        HeaderValue::from_static("not-base64-at-all!!!"),
-    );
-    assert_eq!(token_from_sync_subprotocol(&malformed), None);
+    for invalid in ["", "not-base64-at-all!!!", "orez-auth.", "orez-auth.!!"] {
+        assert_eq!(token_from_sync_subprotocol(invalid), None);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

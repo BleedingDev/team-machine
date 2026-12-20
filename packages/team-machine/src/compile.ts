@@ -4,6 +4,7 @@
 // project's .team-machine); a later file at the same path replaces an earlier
 // one, and fleet.ts files merge key by key.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { widgetDefinition, type WidgetSpec } from './widgets.js'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { KIND, type AgentSpec, type ScriptSpec, type FleetSpec, type MachineSpec, type ModelSpec, type ProviderSpec, type RuleSpec, type ScheduleSpec, type EventSpec, type ChannelSpec } from './index.js'
@@ -112,6 +113,14 @@ function collect(roots: string[]) {
         for (const event of subdirs(dir)) {
           for (const name of tsFiles(join(dir, event))) put(`events/${event}/${basename(name, '.ts')}`, join(dir, event, name))
         }
+      }
+    }
+    for (const id of subdirs(join(root, 'widgets'))) {
+      const dir = join(root, 'widgets', id)
+      const parts = readdirSync(dir).sort()
+      if (!parts.length) fail(dir, 'empty widget folder')
+      for (const name of parts) {
+        if (name.endsWith('.md') || name === 'preview.json' || name === 'widget.ts') put(`widgets/${id}/${name}`, join(dir, name))
       }
     }
     const agents = join(root, 'agents')
@@ -353,6 +362,8 @@ export async function compile(roots: string[], machine: { id: string; label: str
     if (existsSync(written)) {
       sources.add(written)
       const recorded = JSON.parse(readFileSync(written, 'utf8')) ?? {}
+      // only the owner writer reads access policy, outside the override merge
+      delete recorded.access
       engine = merge(engine, recorded)
       // removing an account also removes it as its provider's default
       for (const [provider, settings] of Object.entries((recorded.accounts?.providers ?? {}) as Record<string, Obj>)) {
@@ -429,6 +440,46 @@ export async function compile(roots: string[], machine: { id: string; label: str
   }
 
   const hooks: Obj[] = []
+  const widgets = []
+  const folders = new Map<string, Map<string, string>>()
+  for (const { name, file } of byFolder('widgets')) {
+    sources.add(file)
+    const [id, part] = name.split('/') as [string, string]
+    if (!ID.test(id)) fail(file, 'invalid widget id')
+    if (!folders.has(id)) folders.set(id, new Map())
+    folders.get(id)!.set(part, file)
+  }
+  const scriptNames = new Set(byFolder('scripts').map(script => script.name))
+  for (const [id, parts] of folders) {
+    const file = parts.get('widget.ts') ?? fail(id, 'missing widget.ts')
+    const spec: WidgetSpec = await load(file, 'widget')
+    const files = new Map([...parts].filter(([key]) => key !== 'widget.ts').map(([key, path]) => [key, readFileSync(path, 'utf8')]))
+    try {
+      const { definition, kinds } = widgetDefinition(id, spec, files, scriptNames)
+      const collect = spec.collect
+      const every = collect && seconds(collect.every)
+      const timeout = seconds(collect?.timeout ?? '1m')
+      const stale = collect?.staleAfter ? seconds(collect.staleAfter) : (every ?? 0) * 2
+      if (collect) {
+        if (!every || !timeout || !stale) fail(file, 'collector durations must be positive')
+        hooks.push({
+          id: `widget/${id}`, on: 'schedule', run: ['tm', 'app', 'widget', 'run', id, '--publish'],
+          ...hookOptions(collect),
+          // the collector has its own deadline. leave time to publish a timeout heartbeat.
+          timeout: `${timeout + 15}s`,
+        })
+      }
+      widgets.push({
+        file, timeout, kinds, env: collect?.env ?? {},
+        definition: {
+          ...definition, every: collect?.every, staleAfter: collect && `${stale}s`,
+          machines: collect && (collect.machines?.length ? collect.machines : Object.keys(plainFleet.machines ?? {})),
+        },
+      })
+    } catch (error) {
+      fail(file, (error as Error).message)
+    }
+  }
   const automations: Obj = {}
   for (const [name, layers] of schedules) {
     const shipped = join(roots[0]!, 'schedules', `${name}.ts`) === layers[0] && roots.length > 1
@@ -541,6 +592,7 @@ export async function compile(roots: string[], machine: { id: string; label: str
     permissions,
     agents,
     automations,
+    widgets,
     hooks,
     rules,
     policy,

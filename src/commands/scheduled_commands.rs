@@ -85,7 +85,7 @@ fn list(json: bool) -> Result<i32> {
         let scope = if here { "here" } else { "other" };
         println!(
             "{:<24} {:<8} {:<14} {:<14} {scope}",
-            entry.hook.id,
+            entry.key,
             entry
                 .options()
                 .every
@@ -113,7 +113,7 @@ fn run_once(id: &str) -> Result<i32> {
             let known: Vec<&str> = setup
                 .schedule
                 .iter()
-                .map(|entry| entry.hook.id.as_str())
+                .map(|entry| entry.key.as_str())
                 .collect();
             format!("no scheduled command `{id}` (known: {})", known.join(", "))
         })?;

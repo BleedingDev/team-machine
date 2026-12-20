@@ -3027,6 +3027,7 @@ pub(super) fn machine_config_catalog_projection(
         project_id: context.project_id.clone(),
         agent_catalog: context.catalog.clone(),
         workflow_catalog: context.workflow_catalog.clone(),
+        widget_catalog: context.widget_catalog.clone(),
         fleet_configuration: None,
     }
 }

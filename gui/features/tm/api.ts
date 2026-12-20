@@ -240,6 +240,8 @@ export type ApiProviderCapabilityCatalog = {
 }
 
 export type ApiSessionCapabilityReceipt = {
+  launch_parent?: string
+  holder?: string
   schema: number
   route_id?: string
   machine_id: string
@@ -1153,6 +1155,10 @@ export class TeamMachineClient {
   readonly token?: string
   readonly pin?: string
   private readonly route: 'active' | 'daemon'
+
+  async invitePerson(name: string, scope: string) {
+    return this.post<{ link: string }>('/api/access', { op: 'invite', name, scope, level: 'read' })
+  }
 
   async appendFleetPolicy(draft: PolicyDraft) {
     return this.post<PolicyUpdate>('/api/fleet/policies', draft)

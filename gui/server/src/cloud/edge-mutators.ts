@@ -33,6 +33,7 @@ import { FLEET_TASK_CONFLICT, parseFleetTaskPut } from '../../../features/tm/clo
 import {
   CLOUD_PRIMARY_KEYS,
   isSessionOwnedCloudTable,
+  replacesPublisher,
   planCloudBatch,
   refusedSessionID,
   type CloudJSONObject,
@@ -643,7 +644,7 @@ async function assertRowsOwned(
     } else {
       plannedExistence.set(identity, false)
     }
-    if (!stored) continue
+    if (!stored || replacesPublisher(row)) continue
     if (isSessionOwnedCloudTable(row.table)) {
       const sessionID = requiredString(stored, 'session_id')
       const owner = sessionOwners.get(sessionID) ?? (await storedSessionOwner(tx, sessionID))

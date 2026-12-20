@@ -20,6 +20,7 @@ export type WidgetPlacement = {
 export type WidgetLayouts = Readonly<Record<WidgetSurface, readonly WidgetPlacement[]>>
 
 export type WidgetDefinition = {
+  scope: string
   id: string
   title: string
   symbol: string
@@ -59,12 +60,12 @@ export type WidgetRowData = {
 }
 
 export const DEFAULT_WIDGET_LAYOUTS: WidgetLayouts = {
-  tasks: [{ id: 'tasks-summary', widget: 'tasks.summary', size: 'medium' }],
-  code: [{ id: 'code-commits', widget: 'code.commits', size: 'medium' }],
+  tasks: [{ id: 'tasks-summary', widget: 'tasks-summary', size: 'medium' }],
+  code: [{ id: 'code-commits', widget: 'code-commits', size: 'medium' }],
   dashboard: [
-    { id: 'fleet-summary', widget: 'fleet.summary', size: 'medium' },
-    { id: 'tasks-summary', widget: 'tasks.summary', size: 'medium' },
-    { id: 'code-commits', widget: 'code.commits', size: 'medium' },
+    { id: 'fleet-summary', widget: 'fleet-summary', size: 'medium' },
+    { id: 'tasks-summary', widget: 'tasks-summary', size: 'medium' },
+    { id: 'code-commits', widget: 'code-commits', size: 'medium' },
   ],
 }
 

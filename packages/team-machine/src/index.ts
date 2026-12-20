@@ -1,5 +1,6 @@
 // the public API of a Team Machine tree: a file's folder says what it is,
 // its name is its id, and its default export is one of these define* calls.
+import type { WidgetSpec } from './widgets.js'
 import type { TeamMachine } from './client.js'
 import type {
   HookMessage,
@@ -159,6 +160,9 @@ export interface AgentSpec {
 
 export type Agent = Defined<'agent', AgentSpec>
 export const defineAgent = (agent: AgentSpec): Agent => brand('agent', agent)
+
+export type { WidgetPublish, WidgetSource, WidgetValue } from './widgets.js'
+export const defineWidget = (widget: WidgetSpec) => brand('widget', widget)
 
 // ---------------------------------------------------------------- schedules/<name>.ts
 

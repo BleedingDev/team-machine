@@ -136,6 +136,7 @@ export function fakeMachineConfigCatalog(
       agents: [],
     },
     workflow_catalog: { revision: 'test-workflow-catalog-v1', workflows: [] },
+    widget_catalog: null,
     fleet_configuration: null,
     ...overrides,
   }

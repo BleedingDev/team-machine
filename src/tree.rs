@@ -40,6 +40,7 @@ pub(crate) struct Document {
     pub agents: BTreeMap<String, Agent>,
     #[serde(default)]
     pub automations: BTreeMap<String, Automation>,
+    pub widgets: Vec<Widget>,
     pub hooks: Vec<Value>,
     pub rules: BTreeMap<String, PathBuf>,
     pub policy: serde_json::Map<String, Value>,
@@ -47,6 +48,15 @@ pub(crate) struct Document {
     pub channels: BTreeMap<String, Value>,
     pub skills: BTreeMap<String, PathBuf>,
     pub instructions: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct Widget {
+    pub timeout: u64,
+    pub kinds: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
+    pub file: PathBuf,
+    pub definition: Value,
 }
 
 impl Document {
@@ -320,7 +330,7 @@ pub(crate) fn fleet_base() -> Result<Arc<Document>> {
 
 /// A project's own tree (`<project>/.team-machine`), compiled alone: a
 /// repository adds agents, commands, events and tool-call guards, never fleet
-/// rules, models or schedules.
+/// rules, models or arbitrary schedules.
 pub(crate) fn project(root: &Path, sources: Option<&mut SourceStamps>) -> Result<Arc<Document>> {
     load(&[root.to_path_buf()], Kind::Project, sources)
 }

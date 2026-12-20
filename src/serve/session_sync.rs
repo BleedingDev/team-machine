@@ -32,6 +32,9 @@ async fn reconcile_fanouts(
             .exited_history_reconciled
             .load(std::sync::atomic::Ordering::Acquire);
     let (records, versions, recent_exited, waits) = tokio::task::spawn_blocking(move || {
+        if let Err(e) = crate::access::member::drain() {
+            tracing::error!("deliver collaborator prompt: {e}")
+        }
         let filter = ScopeFilter {
             scope: None,
             all_scopes: true,
@@ -936,28 +939,12 @@ async fn refresh_peer_inventories(state: &AppState) {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct DashboardMetrics {
-    updated_at_ms: u64,
-    metrics: Vec<crate::sync::writer::DashboardMetric>,
-}
-
 async fn mirror_projects_and_machines_to_sync(
     state: &AppState,
     live: &[crate::session::SessionRecord],
     config: Option<&crate::config::Config>,
     resources: &mut crate::sync::machine_resources::FleetResourceHistory,
 ) {
-    if let Some(report) = paths::state_dir()
-        .ok()
-        .and_then(|root| std::fs::read(root.join("dashboard-metrics.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<DashboardMetrics>(&bytes).ok())
-    {
-        state
-            .sync_writer
-            .write_machine_dashboard(&state.machine_id, report.updated_at_ms, &report.metrics)
-            .await;
-    }
     mirror_accounts_to_sync(state).await;
     // fold cloud projection over self row on participants
     let machines = if state.reads_fleet_from_cloud() {
@@ -1093,6 +1080,10 @@ async fn mirror_projects_and_machines_to_sync(
         let participant = state.participant;
         tokio::task::spawn_blocking(move || {
             let mut config = crate::fleet_policies::configuration(&label, &id, participant);
+            config.access = crate::access::projection().unwrap_or_else(|e| {
+                tracing::error!("project access: {e}");
+                None
+            });
             config.pending_device_approval =
                 crate::cloud_devices::pending_approval(crate::session::now_ms());
             config
@@ -1109,6 +1100,7 @@ async fn mirror_projects_and_machines_to_sync(
                 project_id: target.project_id.as_deref(),
                 agent_catalog: &target.agent_catalog,
                 workflow_catalog: &target.workflow_catalog,
+                widget_catalog: &target.widget_catalog,
                 fleet_configuration: if target.machine_id == state.machine.id()
                     && target.project_id.is_none()
                 {

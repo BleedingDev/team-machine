@@ -333,6 +333,7 @@ function quoteIdentifier(value: string) {
  * Idempotent: a current table is untouched.
  */
 export function rotateCloudTablesAside(sql: SyncSql) {
+  sql.exec('DROP TABLE IF EXISTS "machine_dashboard"')
   // drop the obsolete index before host initialization can trigger a cell scan.
   sql.exec('DROP INDEX IF EXISTS "session_last_state_change_ms_idx"')
   const taken = new Set(

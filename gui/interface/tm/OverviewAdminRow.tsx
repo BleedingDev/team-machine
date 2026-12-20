@@ -1,4 +1,5 @@
-import { Check, ChevronDown, ChevronRight, GitBranch, Terminal } from '~/interface/icons/lucide'
+import { Check, ChevronDown, ChevronRight, GitBranch, Terminal, Users } from '~/interface/icons/lucide'
+import { grantsFor, useAccess } from '~/features/tm/access/access'
 import { IS_MACOS, IS_WEB } from '~/features/tm/platform'
 import { AgentPauseButton, useAgentPauseControl } from './agentPause'
 import { ParkedResumeButton } from './parkedResume'
@@ -663,10 +664,12 @@ function SessionRowCells({
   children?: ReactNode
 }) {
   const density = useDensity()
+  const shared = grantsFor(useAccess(), card.sessionId).length > 0
   return (
     <>
       <div {...rowTitleCell}>
         {title}
+        {shared ? <Users size={SHARED_GLYPH} color={GLYPH_COLOR} style={FIXED_GLYPH} aria-label="Shared" /> : null}
         {disclosure}
         {/* a Needs attention row says Needs approval on its status line instead */}
         {POINTER_ROWS && !attention && card.session.awaiting_answer && card.session.pending_question?.approval && !card.session.exited_at_ms && (
@@ -931,6 +934,7 @@ const jobsText = style(branchText)
 const statusText = style(branchText, { flexShrink: 0 })
 const activityText = style(branchText, { display: { default: 'block', touch: 'none' } })
 const BRANCH_GLYPH = IS_MACOS ? 9 : NATIVE_TOUCH ? 11 : 10
+const SHARED_GLYPH = IS_MACOS ? 11 : NATIVE_TOUCH ? 14 : 12
 const JOBS_GLYPH = IS_MACOS ? 9 : 11
 const GLYPH_COLOR = IS_MACOS ? rowDetailColor : 'color9'
 // the jobs follow the branch on touch and close the line in a source list

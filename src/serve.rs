@@ -1,5 +1,6 @@
 //! `tm serve` is the local HTTP and WebSocket daemon: optional, and it does not replace the per-session control socket; it fans out events.jsonl, pty.log and summaries.jsonl over WS and exposes REST for status and list.
 
+mod access;
 mod auth;
 mod client_api;
 mod context_sync;
@@ -62,7 +63,10 @@ use task_routes::*;
 use terminal_ws::*;
 use tunnel::*;
 
-pub(crate) use auth::{ApiError, FLEET_ERROR_BODY_PREFIX, log_stop_request, matches_daemon_bearer};
+pub(crate) use auth::{
+    ApiError, FLEET_ERROR_BODY_PREFIX, log_stop_request, matches_daemon_bearer,
+    token_from_sync_subprotocol,
+};
 pub(crate) use federation_client::read_new_event_rows;
 pub(crate) use federation_server::{
     MACHINE_LOOKUP_TIMEOUT, REMOTE_SPAWN_ANSWER_WORST_CASE, SPAWN_NEVER_REACHED,
@@ -670,6 +674,7 @@ struct MachineConfigCatalogProjection {
     project_id: Option<String>,
     agent_catalog: crate::agents::AgentCatalog,
     workflow_catalog: crate::config_engine::WorkflowCatalog,
+    widget_catalog: Vec<serde_json::Value>,
     fleet_configuration: Option<crate::fleet_policies::FleetConfiguration>,
 }
 
@@ -934,6 +939,15 @@ fn routed_app(state: &AppState) -> RoutedApp {
             "/api/machines/{id}/landing-check",
             post(machine_landing_check_handler),
         )
+        .route("/api/access", post(access::edit))
+        .route(
+            "/api/access/member",
+            post(access::member).get(access::stream),
+        )
+        .route(
+            "/api/access/request",
+            post(access::request).get(access::subscribe),
+        )
         .route("/health", get(health))
         .route("/doc", get(doc_handler))
         .route("/api/version", get(version))
@@ -1059,6 +1073,10 @@ fn routed_app(state: &AppState) -> RoutedApp {
                 .layer(DefaultBodyLimit::max(512 * 1024)),
         )
         .route("/api/accounts", get(accounts_handler))
+        .route(
+            "/api/widgets",
+            get(widget_rows_handler).post(widget_publish_handler),
+        )
         .route("/api/alerts", post(alert_handler))
         .route("/api/permissions", get(permissions_status_handler))
         .route("/api/permissions/grant", post(permissions_grant_handler))

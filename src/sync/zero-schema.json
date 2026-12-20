@@ -1,5 +1,5 @@
 {
-  "clientFingerprint": "zsf1-787f2352-ldo",
+  "clientFingerprint": "zsf1-b12571e5-lqq",
   "publicationTables": [
     "cloud_command",
     "cloud_machine_route",
@@ -12,7 +12,6 @@
     "machine_account",
     "machine_agent",
     "machine_config_catalog",
-    "machine_dashboard",
     "machine_resource_history",
     "machine_storage",
     "machine_task_slots",
@@ -30,6 +29,7 @@
     "task_assignment",
     "transcript_part",
     "turn",
+    "widget_data",
     "worktree"
   ],
   "cloudColumns": {
@@ -326,13 +326,19 @@
       ],
       "local": []
     },
-    "machine_dashboard": {
+    "widget_data": {
       "encrypted": [
-        "metrics"
+        "values",
+        "sources",
+        "error"
       ],
       "clear": [
+        "id",
+        "widget",
+        "scope",
         "machine_id",
-        "updated_at_ms"
+        "published_at_ms",
+        "run_at_ms"
       ],
       "local": []
     },
@@ -363,6 +369,7 @@
       "encrypted": [
         "agent_catalog",
         "workflow_catalog",
+        "widget_catalog",
         "fleet_configuration"
       ],
       "clear": [
@@ -372,6 +379,7 @@
       ],
       "local": [],
       "defaulted": [
+        "widget_catalog",
         "fleet_configuration"
       ]
     },
@@ -639,6 +647,23 @@
         "record"
       ],
       "local": []
+    }
+  },
+  "accessLevels": {
+    "read": {
+      "label": "View only",
+      "allows": [
+        "view"
+      ]
+    },
+    "write": {
+      "label": "Can message",
+      "allows": [
+        "view",
+        "message",
+        "interrupt",
+        "answer"
+      ]
     }
   },
   "sqliteIndexes": {
@@ -1741,27 +1766,57 @@
         "machine_id"
       ]
     },
-    "machine_dashboard": {
-      "name": "machine_dashboard",
+    "widget_data": {
+      "name": "widget_data",
       "columns": {
+        "id": {
+          "type": "string",
+          "optional": false,
+          "customType": null
+        },
+        "widget": {
+          "type": "string",
+          "optional": false,
+          "customType": null
+        },
+        "scope": {
+          "type": "string",
+          "optional": false,
+          "customType": null
+        },
         "machine_id": {
           "type": "string",
           "optional": false,
           "customType": null
         },
-        "updated_at_ms": {
+        "values": {
+          "type": "json",
+          "optional": false,
+          "customType": null
+        },
+        "sources": {
+          "type": "json",
+          "optional": false,
+          "customType": null
+        },
+        "published_at_ms": {
           "type": "number",
           "optional": false,
           "customType": null
         },
-        "metrics": {
-          "type": "json",
+        "run_at_ms": {
+          "type": "number",
           "optional": false,
+          "customType": null
+        },
+        "error": {
+          "type": "string",
+          "optional": true,
           "customType": null
         }
       },
       "primaryKey": [
-        "machine_id"
+        "id"
       ]
     },
     "machine_account": {
@@ -1912,6 +1967,11 @@
         "workflow_catalog": {
           "type": "json",
           "optional": false,
+          "customType": null
+        },
+        "widget_catalog": {
+          "type": "json",
+          "optional": true,
           "customType": null
         },
         "fleet_configuration": {

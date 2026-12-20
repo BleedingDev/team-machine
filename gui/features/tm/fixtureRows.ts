@@ -8,6 +8,7 @@
 // the ONLY place a view→row conversion lives, and only for fixtures — never the
 // live data path.
 
+import fixtureWidgets from './fixtureWidgets.json'
 import { envValue } from './env'
 import { FIXTURE_NOW_MS } from './mock'
 import { fixtureSampleFiles, FRAME_CHART_DIMENSIONS } from './fixtureShareAssets'
@@ -309,6 +310,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
     project_id,
     agent_catalog: FIXTURE_AGENT_CATALOG,
     workflow_catalog: FIXTURE_WORKFLOW_CATALOG,
+    widget_catalog: null,
     fleet_configuration: null,
   }))
   const standingPolicy = {
@@ -325,6 +327,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
     project_id: null,
     agent_catalog: FIXTURE_AGENT_CATALOG,
     workflow_catalog: FIXTURE_WORKFLOW_CATALOG,
+    widget_catalog: fixtureWidgets,
     fleet_configuration: {
       local_status: {
         checks: [

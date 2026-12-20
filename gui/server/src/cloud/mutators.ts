@@ -24,6 +24,7 @@ import { TEAM_MACHINE_CLOUD_SCHEMA_ID } from './schema'
 import {
   CLOUD_PRIMARY_KEYS,
   isSessionOwnedCloudTable,
+  replacesPublisher,
   planCloudBatch,
   refusedSessionID,
   validateCloudBatchEnvelope,
@@ -222,10 +223,7 @@ async function assertCloudRowsOwned(tx: any, batch: CloudRowBatch) {
       continue
     }
 
-    if (row.op === 'put') {
-      const existing = await readCloudRow(tx, row)
-      if (existing) assertDirectOwner(row, existing, batch.sourceID)
-    } else {
+    if (!replacesPublisher(row)) {
       const existing = await readCloudRow(tx, row)
       if (existing) assertDirectOwner(row, existing, batch.sourceID)
     }
@@ -271,7 +269,7 @@ async function readCloudRow(tx: any, row: CloudRowOp): Promise<CloudJSONObject |
     case 'project_git_overview': return tx.run(zql.project_git_overview.where('project_id', id).one())
     case 'machine': return tx.run(zql.machine.where('machine_id', id).one())
     case 'machine_resource_history': return tx.run(zql.machine_resource_history.where('machine_id', id).one())
-    case 'machine_dashboard': return tx.run(zql.machine_dashboard.where('machine_id', id).one())
+    case 'widget_data': return tx.run(zql.widget_data.where('id', id).one())
     case 'machine_account': return tx.run(zql.machine_account.where('machine_id', id).one())
     case 'machine_task_slots': return tx.run(zql.machine_task_slots.where('machine_id', id).one())
     case 'machine_agent': return tx.run(zql.machine_agent.where('machine_agent_id', id).one())
@@ -316,7 +314,7 @@ async function applyCloudRow(mutate: any, row: CloudRowOp) {
     case 'project_git_overview': return mutate.project_git_overview[action](value)
     case 'machine': return mutate.machine[action](value)
     case 'machine_resource_history': return mutate.machine_resource_history[action](value)
-    case 'machine_dashboard': return mutate.machine_dashboard[action](value)
+    case 'widget_data': return mutate.widget_data[action](value)
     case 'machine_account': return mutate.machine_account[action](value)
     case 'machine_task_slots': return mutate.machine_task_slots[action](value)
     case 'machine_agent': return mutate.machine_agent[action](value)

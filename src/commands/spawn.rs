@@ -779,9 +779,14 @@ fn spawn_detached_inner(
     } else {
         agent_lane.map(str::to_owned)
     };
-    if let Some(receipt) = receipt.as_mut()
-        && (task_context.is_some() || receipt.lane_task.is_some() || lane.is_some())
-    {
+    if let Some(receipt) = receipt.as_mut() {
+        receipt.launch_parent = match request.adopt_session_id.as_deref() {
+            Some(id) => session::load_record_readonly(id)?
+                .launch_receipt
+                .and_then(|prior| prior.launch_parent),
+            None => parent_id.clone(),
+        };
+        receipt.holder = reservation.as_ref().and_then(|role| role.holder.clone());
         receipt.lane_task.clone_from(&lane);
         if let Some(task) = &task_context {
             receipt.task_id = Some(task.record.id.clone());

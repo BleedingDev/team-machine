@@ -101,6 +101,8 @@ pub struct AgentCatalogContext {
     pub project_id: Option<String>,
     pub catalog: AgentCatalog,
     pub workflow_catalog: crate::config_engine::WorkflowCatalog,
+    #[serde(default)]
+    pub widget_catalog: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1434,6 +1436,21 @@ fn static_catalog(
             project_id: key.clone(),
             catalog,
             workflow_catalog: snapshot.workflow_catalog(),
+            widget_catalog: snapshot
+                .widgets
+                .get(&if project_id.is_some() {
+                    crate::config_engine::ConfigScope::Project
+                } else {
+                    crate::config_engine::ConfigScope::Global
+                })
+                .into_iter()
+                .flatten()
+                .map(|widget| {
+                    let mut definition = widget.definition.clone();
+                    definition["scope"] = project_id.unwrap_or("global").into();
+                    definition
+                })
+                .collect(),
         },
         project_context,
     };

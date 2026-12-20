@@ -1,4 +1,5 @@
 #![allow(clippy::disallowed_methods)] // denied per module that must not hold pipes (see clippy.toml)
+mod access;
 mod account_credentials;
 mod accounts;
 pub mod activity;
@@ -847,6 +848,7 @@ fn run() -> Result<i32> {
         cli::Invocation::Mcp { http } => commands::mcp::run(http),
         cli::Invocation::Permissions { grant } => commands::permissions::run(grant),
         cli::Invocation::CloudWriter(code) => Ok(code),
+        cli::Invocation::Access(cmd) => commands::access::run(cmd),
         cli::Invocation::Messenger(request) => commands::messenger::run(request),
         cli::Invocation::MessengerSetup(request) => commands::messenger::run_setup(request),
         cli::Invocation::Cloud(code) => Ok(code),
@@ -863,6 +865,7 @@ fn run() -> Result<i32> {
         cli::Invocation::Network(request) => commands::network::run(request),
         cli::Invocation::Connect(request) => commands::connect::run(request),
         cli::Invocation::Artifacts(request) => commands::artifacts::run(request),
+        cli::Invocation::Widget(request) => commands::widget::run(request),
         cli::Invocation::Gui(request) => commands::gui::run(request),
         cli::Invocation::ReleaseUpdate(channel) => commands::release_update::run(channel),
         cli::Invocation::Load(request) => commands::load::run(request),

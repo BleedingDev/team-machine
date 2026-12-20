@@ -25,12 +25,14 @@ import { useFeedHistoryLoad } from '~/interface/tm/mobile/feedHistoryPref'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { useCoverDisplay } from '~/interface/tm/mobile/coverDisplay'
 import { ChatsStartup } from '~/interface/tm/mobile/next/ChatsStartup'
+import { AccessProvider } from '~/features/tm/access/access'
+import { PeopleSheetHost } from '~/interface/tm/access/PeopleSheet'
 import { DockSheet } from '~/interface/tm/mobile/next/DockSheet'
 import { openChat, openFocusedChat } from '~/interface/tm/mobile/next/openFocusedChat'
 import { MainChatReturnSelectionContext, mainChatReturnSelection } from '~/interface/tm/mobile/mainChatOrder'
 import { useActiveSelectionId } from '~/interface/tm/selectionStore'
 import { initialTaskBoardQueries } from '~/features/tasks/useTasks'
-import { machineAccounts, machineDashboards, machineTaskSlots } from '~/features/tm/data/machine/queries'
+import { machineAccounts, machineTaskSlots } from '~/features/tm/data/machine/queries'
 import { projectGitOverviews } from '~/features/tm/data/project/queries'
 import { preloadLiveQueryView, useZeroLiveRuntime } from '~/features/tm/zeroClient'
 import { DesktopAppRoutes, SETTINGS_PAGES } from './DesktopAppRoutes'
@@ -38,7 +40,6 @@ import { IS_ANDROID, IS_MOBILE } from '~/features/tm/platform'
 
 const iosTabQueries = [
   [machineAccounts],
-  [machineDashboards],
   [machineTaskSlots],
   [projectGitOverviews],
   ...initialTaskBoardQueries,
@@ -132,6 +133,7 @@ function SpeechModelWarmup() {
 const AppRouteStack = memo(function AppRouteStack({ chatsStartup }: { chatsStartup: ChatsStartupState }) {
   const routes = (
     <TeamMachineProvider deferInitialLoad>
+      <AccessProvider>
       <FeedProvider>
         <NativeConnectionLinkGate>
           <SharedMobileComposerProvider>
@@ -140,11 +142,13 @@ const AppRouteStack = memo(function AppRouteStack({ chatsStartup }: { chatsStart
               <SiteCardProvider>
                 <RootRouteStack />
                 {One.platform === 'ios' && <DockSheet />}
+                {One.platform === 'ios' && <PeopleSheetHost />}
               </SiteCardProvider>
             </FloatingPipProvider>
           </SharedMobileComposerProvider>
         </NativeConnectionLinkGate>
       </FeedProvider>
+      </AccessProvider>
       {One.platform === 'ios' && chatsStartup !== 'deferred' && <SpeechModelWarmup />}
     </TeamMachineProvider>
   )

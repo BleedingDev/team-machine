@@ -227,7 +227,12 @@ export function useVoiceTranscription({
 
   useEffect(() => {
     return One.AppState.subscribe((state) => {
-      if (state !== 'active') void finishRef.current()
+      // permission prompts make ios inactive. only an established recording can continue in the background.
+      if (One.platform === 'ios') {
+        if (state === 'background' && startingRef.current) void finishRef.current()
+      } else if (state !== 'active') {
+        void finishRef.current()
+      }
     })
   }, [])
 
@@ -359,6 +364,7 @@ export function useVoiceTranscription({
   const start = async () => {
     const clock = { at: performance.now(), recordingMs: null as number | null }
     if (finishingRef.current) await finishingRef.current
+    if (One.platform === 'ios' && One.AppState.current() === 'background') return
     if (phaseRef.current !== 'idle' || startingRef.current) {
       recordDiagnosticEvent('voice.start_ignored', { engine: activeEngineRef.current, phase: phaseRef.current })
       return

@@ -34,7 +34,7 @@ pub(crate) fn load_schedule(home: &Path) -> Result<Vec<ScheduleEntry>> {
 
 fn load_entries(home: &Path, standing: bool) -> Result<Vec<ScheduleEntry>> {
     let snapshot = crate::config_engine::runtime_global_snapshot()?;
-    let entries: Vec<_> = snapshot
+    let mut entries: Vec<_> = snapshot
         .hooks
         .iter()
         .filter(|entry| {
@@ -47,6 +47,30 @@ fn load_entries(home: &Path, standing: bool) -> Result<Vec<ScheduleEntry>> {
             base: home.to_path_buf(),
         })
         .collect();
+    for project in crate::commands::widget::widget_projects()? {
+        let base = PathBuf::from(project.git_root.unwrap_or(project.cwd));
+        let snapshot = match crate::config_engine::runtime_snapshot(&base) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                tracing::warn!("skip project schedules at {}: {error:#}", base.display());
+                continue;
+            }
+        };
+        entries.extend(
+            snapshot
+                .hooks
+                .iter()
+                .filter(|entry| {
+                    entry.scope == crate::config_engine::ConfigScope::Project
+                        && entry.value.event == HookEvent::Schedule
+                })
+                .map(|entry| ScheduleEntry {
+                    hook: entry.value.clone(),
+                    key: format!("{}:{}", project.project_id, entry.id),
+                    base: base.clone(),
+                }),
+        );
+    }
     Ok(entries)
 }
 
@@ -71,7 +95,7 @@ pub(crate) struct ScheduleStatus {
 fn schedule_definition(entry: &ScheduleEntry, label: &str, machine_id: &str) -> ScheduleDefinition {
     let options = entry.options();
     ScheduleDefinition {
-        id: entry.hook.id.clone(),
+        id: entry.key.clone(),
         every_secs: options.every.map_or(0, |every| every.0.as_secs()),
         cron: options.cron.as_ref().map(|cron| cron.pattern.to_string()),
         in_scope: runner::machine_matches(options, machine_id, label),

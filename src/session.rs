@@ -7741,6 +7741,8 @@ mod tests {
 
     fn test_launch_receipt(resolved_at_ms: u64) -> crate::config_engine::LaunchReceipt {
         crate::config_engine::LaunchReceipt {
+            launch_parent: None,
+            holder: None,
             lane_task: None,
             task_id: None,
             compact_at: None,

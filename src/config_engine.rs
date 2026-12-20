@@ -2870,6 +2870,10 @@ pub struct ProviderCapabilityCatalog {
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LaunchReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_at: Option<u64>,
     pub schema: u16,
     pub route_id: String,
@@ -2937,6 +2941,8 @@ pub struct LaunchReceipt {
 impl PartialEq for LaunchReceipt {
     fn eq(&self, other: &Self) -> bool {
         self.schema == other.schema
+            && self.launch_parent == other.launch_parent
+            && self.holder == other.holder
             && self.route_id == other.route_id
             && self.machine_id == other.machine_id
             && self.project_id == other.project_id
@@ -3829,8 +3835,7 @@ pub struct EffectiveConfigSnapshot {
     pub effective_agents: BTreeMap<String, String>,
     pub workflows: BTreeMap<String, Sourced<WorkflowRecord>>,
     pub effective_workflows: BTreeMap<String, String>,
-    // teams load and validate here; nothing consumes the definitions until `tm team` exists.
-    #[allow(dead_code)]
+    pub(crate) widgets: BTreeMap<ConfigScope, Vec<crate::tree::Widget>>,
     pub hooks: Vec<Sourced<tm_policy::hooks::Hook>>,
     engine_explain: Option<EngineExplainSources>,
     shadowed_runner_variants: BTreeMap<String, String>,
@@ -4560,6 +4565,8 @@ impl EffectiveConfigSnapshot {
             support_snapshot.insert(operation.to_string(), support);
         }
         Ok(LaunchReceipt {
+            launch_parent: None,
+            holder: None,
             schema: 1,
             route_id: stable_route_id_for_harness(machine_id, route, &selected_harness.adapter),
             machine_id: machine_id.to_string(),
@@ -6391,6 +6398,7 @@ struct Loader {
     effective_agents: BTreeMap<String, String>,
     workflows: BTreeMap<String, Sourced<WorkflowRecord>>,
     effective_workflows: BTreeMap<String, String>,
+    widgets: BTreeMap<ConfigScope, Vec<crate::tree::Widget>>,
     hooks: Vec<Sourced<tm_policy::hooks::Hook>>,
     engine_explain: Option<EngineExplainSources>,
     engine_overlay_paths: BTreeMap<String, EngineOverlaySource>,
@@ -6418,6 +6426,7 @@ impl Loader {
             effective_agents: BTreeMap::new(),
             workflows: BTreeMap::new(),
             effective_workflows: BTreeMap::new(),
+            widgets: BTreeMap::new(),
             hooks: Vec::new(),
             engine_explain: None,
             engine_overlay_paths: BTreeMap::new(),
@@ -6585,6 +6594,7 @@ impl Loader {
             );
             self.effective_workflows.insert(id.clone(), qualified_id);
         }
+        self.widgets.insert(scope, document.widgets.clone());
         let hooks = serde_json::json!({ "hooks": document.hooks });
         match tm_policy::hooks::HookFile::from_value(&fleet, hooks) {
             Ok(file) => self.hooks.extend(file.hooks.into_iter().map(|hook| {
@@ -8923,6 +8933,7 @@ impl Loader {
             effective_agents: self.effective_agents,
             workflows: self.workflows,
             effective_workflows: self.effective_workflows,
+            widgets: self.widgets,
             hooks: self.hooks,
             engine_explain: self.engine_explain,
             shadowed_runner_variants,
@@ -10072,6 +10083,7 @@ mod provider_capability_tests {
             effective_agents: BTreeMap::new(),
             workflows: BTreeMap::new(),
             effective_workflows: BTreeMap::new(),
+            widgets: BTreeMap::new(),
             hooks: Vec::new(),
             engine_explain: None,
             shadowed_runner_variants: BTreeMap::new(),
