@@ -1072,7 +1072,9 @@ fn finish_retirement(
                 pending.managed_worktree_id
             ),
             Some(deadline),
-            source_index.as_ref().map(|dir| dir.path().join("index")),
+            source_index
+                .as_ref()
+                .map(|dir| ArchiveScan::Reuse(dir.path().join("index"))),
         ) {
             Ok(source) => {
                 // the hook receives absolute paths. leave half the macOS argument limit for the environment and wrapper.
@@ -2183,12 +2185,20 @@ fn strip_retired_output(
             retired_trash_record(&service, marker, entry)?
         };
         let snapshot = format!("refs/recovery/worktrees/{}", retired.managed_worktree_id);
-        let head = if retired.safety_refs.contains(&snapshot) {
-            snapshot
-        } else {
-            format!("{snapshot}-head")
-        };
-        let ignored = archived_ignored_entries(repo, &tree, &head)?;
+        let head = format!("{snapshot}-head");
+        // the snapshot protects force-added files under ignored directories. only the pinned head can prove source recoverable.
+        let saved = retired.safety_refs.contains(&snapshot);
+        let refresh = (saved && !dependencies_only)
+            .then(|| recovery::TemporaryGitIndex::create("archive-strip"))
+            .transpose()?;
+        let status = archived_status(
+            repo,
+            &tree,
+            if saved { &snapshot } else { &head },
+            None,
+            refresh.as_ref().map(ArchiveScan::Refresh),
+        )?;
+        let (_, ignored) = parse_nontracked(&status);
         // a tree's config resolves through its primary checkout, so these are
         // the globs that sent it to the archive.
         let globs = Config::load_for_cwd(repo)?.worktree.evidence_globs;
@@ -2202,17 +2212,17 @@ fn strip_retired_output(
             })
             .collect::<Vec<_>>();
         if !dependencies_only {
-            let source = restorable_source_paths(
+            let scan = match &refresh {
+                Some(index) => ArchiveScan::Reuse(index.index_path()),
+                None => ArchiveScan::SameHead(status),
+            };
+            disposable.extend(restorable_source_paths(
                 repo,
                 entry,
-                &format!(
-                    "refs/recovery/worktrees/{}-head",
-                    retired.managed_worktree_id
-                ),
+                &head,
                 None,
-                None,
-            )?;
-            disposable.extend(source);
+                Some(scan),
+            )?);
         }
         Ok(disposable)
     })();
@@ -9340,14 +9350,6 @@ fn nontracked_entries(path: &Path) -> Result<(bool, Vec<String>)> {
     Ok(parse_nontracked(&output.stdout))
 }
 
-/// the ignored entries of an archived tree. the sweep may already have pruned
-/// its admin directory, so this reads it as a work tree of the repository's
-/// common dir and pinned retirement head. an empty index would misclassify
-/// force-added tracked files under ignored directories as disposable output.
-fn archived_ignored_entries(repository: &Path, tree: &Path, head: &str) -> Result<Vec<String>> {
-    Ok(parse_nontracked(&archived_status(repository, tree, head, None, None)?).1)
-}
-
 const LFS_POINTER_MAX_BYTES: u64 = 1024;
 
 /// whether a materialized file is exactly the LFS object its committed pointer names.
@@ -9378,10 +9380,10 @@ fn restorable_source_paths(
     entry: &Path,
     head: &str,
     deadline: Option<Instant>,
-    source_index: Option<PathBuf>,
+    scan: Option<ArchiveScan<'_>>,
 ) -> Result<Vec<String>> {
     let tree = entry.join("tree");
-    let status = archived_status(repository, &tree, head, deadline, source_index)?;
+    let status = archived_status(repository, &tree, head, deadline, scan)?;
     let compacted = compacted_source_paths(&tree)?;
     let (source, _) =
         archived_unchanged_source(repository, &tree, head, &status, &compacted, deadline)?;
@@ -9563,34 +9565,41 @@ fn archived_unchanged_source(
     Ok((paths, complete))
 }
 
+enum ArchiveScan<'a> {
+    SameHead(Vec<u8>),
+    Refresh(&'a recovery::TemporaryGitIndex),
+    Reuse(PathBuf),
+}
+
 fn archived_status(
     repository: &Path,
     tree: &Path,
     head: &str,
     deadline: Option<Instant>,
-    source_index: Option<PathBuf>,
+    scan: Option<ArchiveScan<'_>>,
 ) -> Result<Vec<u8>> {
-    // a full-tree status is minutes of one core; a quiet measurement must not share the host with it.
     if crate::windows::quiet_active() {
         bail!("archived tree scan deferred for a quiet window");
     }
-    let common = git_common_dir(repository).context("archive repository is unavailable")?;
     // reuse stat data only from an ordinary index. skipped or assume-unchanged files need a fresh scan.
     let fresh;
-    let index = match source_index {
-        Some(path)
+    let (index, refresh) = match scan {
+        Some(ArchiveScan::SameHead(status)) => return Ok(status),
+        Some(ArchiveScan::Refresh(index)) => (index.index_path(), true),
+        Some(ArchiveScan::Reuse(path))
             if recovery::git_checked(repository, &["ls-files", "-v", "-z"], Some(&path))?
                 .stdout
                 .split(|b| *b == 0)
                 .all(|row| row.is_empty() || row.starts_with(b"H ")) =>
         {
-            path
+            (path, false)
         }
         _ => {
             fresh = recovery::TemporaryGitIndex::create("archive-strip")?;
-            fresh.index_path()
+            (fresh.index_path(), false)
         }
     };
+    let common = git_common_dir(repository).context("archive repository is unavailable")?;
     recovery::git_checked(
         repository,
         &["read-tree", "--reset", "-i", head],
@@ -9598,7 +9607,8 @@ fn archived_status(
     )?;
     let mut command = Command::new("git");
     command
-        .arg("--no-optional-locks")
+        // keep refreshed stats only in the private index that will be reset to the other ref.
+        .env("GIT_OPTIONAL_LOCKS", if refresh { "1" } else { "0" })
         .arg("--git-dir")
         .arg(&common)
         .arg("--work-tree")

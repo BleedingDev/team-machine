@@ -22,7 +22,7 @@ type Probe = { started: number; settled: Promise<number>; elapsed?: number; ok?:
 type ConsentEpisode = { since: number; evidence: string }
 type DiskWaitSample = {
   at: number
-  diskWait?: Record<string, { cleanupSamples: Record<string, number>; gitPids: string[] }>
+  diskWait?: Record<string, { cleanupSamples: Record<string, number>; gitSamples: Record<string, number> }>
 }
 
 const under = (path: string, root: string) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
@@ -150,7 +150,8 @@ export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume
       if (!Number.isFinite(sample.at) || sample.at > now || now - sample.at >= 3 * minute) return []
       return required.filter((path) => {
         const wait = sample.diskWait?.[path]
-        return wait?.gitPids.length && Object.values(wait.cleanupSamples).some((count) => count >= 2)
+        return wait && Object.keys(wait.gitSamples).length > 0 &&
+          Object.values(wait.cleanupSamples).some((count) => count >= 2)
       })
     } catch (error) {
       console.error('Reading external storage process waits', error)
