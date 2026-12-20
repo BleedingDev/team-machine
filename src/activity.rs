@@ -89,7 +89,8 @@ pub enum Activity {
         tool_call_id: Option<String>,
         session_id: Option<String>,
     },
-    /// The provider refused THIS session's own turn for quota. Decoded from a
+    /// The provider refused THIS session's own turn for its account: quota, or
+    /// a model the account's plan cannot run. Decoded from a
     /// harness-native record the session's own process wrote about its own
     /// request, never from terminal text, so reading or quoting someone else's
     /// refusal cannot produce it. Consumers may deprioritize the account that

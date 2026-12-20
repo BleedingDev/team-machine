@@ -32,14 +32,16 @@ impl RunnerAccountDecisions {
         self.unnamed = None;
     }
 
-    /// accounts whose plan cannot run `model` become ineligible, except `chosen`, the one the
-    /// launcher named, whose reason is returned so the launch can say why it may fail.
+    /// accounts whose plan cannot run `model`, configured or, with `observed`, refused by the
+    /// provider, become ineligible, except `chosen`, the one the launcher named, whose reason is
+    /// returned so the launch can say why it may fail.
     pub(crate) fn deny_unsupported(
         &mut self,
         snapshot: &crate::config_engine::EffectiveConfigSnapshot,
         provider: &str,
         model: &str,
         chosen: Option<&str>,
+        observed: bool,
     ) -> Option<String> {
         let accounts = snapshot
             .engine
@@ -47,16 +49,22 @@ impl RunnerAccountDecisions {
             .and_then(|engine| engine.value.accounts.providers.get(provider))?;
         let mut chosen_reason = None;
         for (name, account) in &accounts.accounts {
-            if !account
+            let reason = if account
                 .unsupported_models
                 .iter()
                 .any(|unsupported| unsupported == model)
             {
+                format!(
+                    "{provider} account `{name}` cannot run {model} (accounts.providers.{provider}.accounts.{name}.unsupported_models)"
+                )
+            } else if let Some(refusal) = observed
+                .then(|| crate::accounts::account_model_refusal(provider, name, model))
+                .flatten()
+            {
+                format!("{provider} account `{name}` cannot run {model}: {refusal}")
+            } else {
                 continue;
-            }
-            let reason = format!(
-                "{provider} account `{name}` cannot run {model} (accounts.providers.{provider}.accounts.{name}.unsupported_models)"
-            );
+            };
             if Some(name.as_str()) == chosen {
                 chosen_reason = Some(reason);
             } else {

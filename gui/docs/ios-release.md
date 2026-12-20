@@ -1,17 +1,18 @@
 # iOS release → TestFlight (proven 2026-06-10, build 1.0.0 (1))
 
-The local release lane exists for emergency/manual validation only. Normal
-TestFlight cuts go through the manually dispatched CI workflow, which mirrors
-the same xcodebuild / ASC API flow. App Store Connect record:
+The local release lane exists for emergency/manual validation only. Every push
+to `main` that touches `gui/` or the One pin uploads a TestFlight build through
+the CI workflow, which mirrors the same xcodebuild / ASC API flow; one build runs
+at a time and the newest push replaces a waiting one. App Store Connect record:
 **Team Machine**, apple id `6778793243`, bundle `<production-bundle-id>`, team
 Tamagui LLC (`399WY8X9HY`), SKU `team-machine-ios`.
 
 ## One v3
 
-The **One v3 TestFlight** workflow uses release Xcode 27.2 (27B52). Supply the
-private One v3 commit SHA and the next unused App Store Connect build number.
-Leave **Upload to internal TestFlight** off to produce the archive and signed
-IPA as workflow artifacts. The workflow uses the existing Apple credentials
+The **One v3 TestFlight** workflow uses release Xcode 27.2 (27B52). It builds the
+One commit in `.github/one-v3-sha` with the latest uploaded build number plus one.
+A manual dispatch can name either; leave **Upload** off to produce only the
+archive and signed IPA as workflow artifacts. The workflow uses the existing Apple credentials
 and a `ONE_V3_SOURCE_TOKEN` with read access to the private One v3 and Skia
 repositories.
 

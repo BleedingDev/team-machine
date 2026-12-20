@@ -575,8 +575,13 @@ pub(crate) fn compile_from_config_with_context(
                 !overrides.inherited_account && !matches!(*name, "active" | "project")
             });
             if let Some(model) = resolved_account_request.model.as_deref()
-                && let Some(reason) =
-                    decisions.deny_unsupported(snapshot, provider.as_str(), model, chosen)
+                && let Some(reason) = decisions.deny_unsupported(
+                    snapshot,
+                    provider.as_str(),
+                    model,
+                    chosen,
+                    !overrides.allow_paused,
+                )
             {
                 crate::tm_eprintln!("{reason}; launching on it because it was chosen explicitly");
             }
@@ -3425,6 +3430,78 @@ mod tests {
         format!(
             "schema: 1\nadapter: {adapter}\ncommand: [{command}]\nmode: terminal\ncapture_provider_raw: false\npresentation:\n  label: {adapter}\n"
         )
+    }
+
+    #[test]
+    fn automatic_routing_skips_an_account_whose_plan_refused_the_model() {
+        let (_home_guard, _home) = crate::test_env::EnvGuard::temp_state_home();
+        with_temp_team_machine_home(|home| {
+            for name in ["work", "spare"] {
+                write(home, &format!("{name}/auth.json"), "{}");
+            }
+            let engine = format!(
+                "schema: 1\naccounts:\n  default_strategy: preferred_then_fallback\n  providers:\n    codex:\n      default_account: work\n      accounts:\n        work: {{home: {}}}\n        spare: {{home: {}}}\n",
+                home.join("work").display(),
+                home.join("spare").display()
+            );
+            let runner = format!(
+                "{}account_provider: codex\noptions:\n  model:\n    type: enum\n    label: Model\n    values: [{{value: gpt-6.1-sol, label: sol}}]\ndefaults:\n  model: gpt-6.1-sol\n",
+                runner_yaml("codex", "codex")
+            );
+            let snapshot = snapshot(&[("engine.yaml", &engine), ("runners/trial.yaml", &runner)]);
+            let routed = |person: bool, selector: Option<&str>| {
+                let request = LaunchAccountRequest {
+                    selector: selector.map(str::to_string),
+                    ..Default::default()
+                };
+                compile_from_config_with_context(
+                    &snapshot,
+                    LaunchCompileRequest {
+                        overrides: LaunchOverrides {
+                            explicit_machine: true,
+                            allow_paused: person,
+                            ..Default::default()
+                        },
+                        ..compile_request(Some("trial"), &request)
+                    },
+                )
+                .unwrap()
+                .account
+                .unwrap()
+                .name
+                .unwrap()
+            };
+            assert_eq!(routed(false, None), "work");
+            crate::accounts::record_quota_refusal(
+                &crate::accounts::LaunchAccountMetadata {
+                    provider: "codex".into(),
+                    requested: "active".into(),
+                    strategy: crate::accounts::AccountRoutingStrategy::PreferredThenFallback,
+                    pool: Vec::new(),
+                    name: Some("work".into()),
+                    home: None,
+                    service_tier: None,
+                    fallback_reason: None,
+                    status_at_start: crate::accounts::AccountStatus::Active,
+                    project_id: None,
+                },
+                "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
+                true,
+                Some("gpt-6.1-sol"),
+            )
+            .unwrap();
+            assert_eq!(routed(false, None), "spare");
+            // a person's launch and an explicit choice still run where they asked.
+            assert_eq!(routed(true, None), "work");
+            assert_eq!(routed(false, Some("work")), "work");
+            // a new saved login clears the refusal.
+            write(
+                &crate::global_context::context_state().unwrap(),
+                "account-credentials/envelopes/codex/work.json",
+                r#"{"updated_at_ms": 2}"#,
+            );
+            assert_eq!(routed(false, None), "work");
+        });
     }
 
     #[test]

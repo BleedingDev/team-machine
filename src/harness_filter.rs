@@ -326,6 +326,12 @@ pub fn is_hard_provider_limit(s: &str) -> bool {
         || lower.contains("individual quota reached")
 }
 
+/// a provider refusal meaning the login's plan cannot run the requested model, as codex says "The 'x' model is not supported when using Codex with a ChatGPT account."; the login still serves its other models.
+pub fn is_account_model_refusal(s: &str) -> bool {
+    s.to_ascii_lowercase()
+        .contains("model is not supported when using")
+}
+
 fn is_tui_request_size_overlay(s: &str) -> bool {
     let lower = s.trim().to_ascii_lowercase();
     (lower.starts_with("request too large (max ")

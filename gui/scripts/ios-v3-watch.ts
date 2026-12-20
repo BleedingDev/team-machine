@@ -813,7 +813,8 @@ async function syncFrameworkBranchWithLanding() {
     save()
     return
   }
-  const merged = spawnSync('git', ['merge-tree', '--write-tree', branchSHA, mainSHA], {
+  // the branch follows landing: a conflict takes landing's side instead of stopping framework updates.
+  const merged = spawnSync('git', ['merge-tree', '--write-tree', '-X', 'theirs', branchSHA, mainSHA], {
     cwd: framework.repo, encoding: 'utf8', env: gitEnv, maxBuffer: 16 * 1024 * 1024,
   })
   if (merged.status === 0) {

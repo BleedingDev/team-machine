@@ -846,6 +846,18 @@ pub(crate) fn account_status_views(
                     })
                     .collect();
             }
+            let prefix = format!("{base}:");
+            view.model_quota_refusals
+                .extend(state.model_refusals.keys().filter_map(|key| {
+                    let model = key.strip_prefix(&prefix)?;
+                    let refusal =
+                        standing_model_refusal(&state, &provider, &view.snapshot.account, model)?;
+                    Some(AccountModelQuotaRefusal {
+                        model: Some(model.to_string()),
+                        observed_at_ms: refusal.observed_at_ms,
+                        reset_at_ms: None,
+                    })
+                }));
             Ok(view)
         })
         .collect()
@@ -870,6 +882,9 @@ struct AccountState {
     /// accounts whose own session was just refused for quota. Not a status: one refusal is evidence about one request, so routing reads it as exhausted until reset without storing it as health.
     #[serde(default)]
     quota_refusals: BTreeMap<String, QuotaRefusal>,
+    /// models a login's plan refused outright, keyed `provider:account:model`; one stands until the account's saved credential changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    model_refusals: BTreeMap<String, ModelRefusal>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     account_quota_clears: BTreeMap<String, AccountQuotaClears>,
     #[serde(skip)]
@@ -921,6 +936,15 @@ pub(crate) struct QuotaRefusal {
     /// the model this refusal covers for per-model providers (agy); `None` is the default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ModelRefusal {
+    observed_at_ms: u64,
+    message: String,
+    /// the saved credential's `updated_at_ms` when refused; a new login clears the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_updated_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -2589,6 +2613,32 @@ fn refusal_scope(provider: &AccountProvider, model: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+fn model_refusal_key(provider: &AccountProvider, account: &str, model: &str) -> String {
+    format!("{}:{model}", status_key(provider, account))
+}
+
+fn standing_model_refusal<'a>(
+    state: &'a AccountState,
+    provider: &AccountProvider,
+    account: &str,
+    model: &str,
+) -> Option<&'a ModelRefusal> {
+    state
+        .model_refusals
+        .get(&model_refusal_key(provider, account, model))
+        .filter(|refusal| {
+            refusal.credential_updated_at_ms
+                == crate::account_credentials::credential_updated_at_ms(provider, account)
+        })
+}
+
+/// the provider's refusal when `account`'s plan refused `model` since its saved credential last changed.
+pub(crate) fn account_model_refusal(provider: &str, account: &str, model: &str) -> Option<String> {
+    let provider = AccountProvider::parse(provider).ok()?;
+    let state = AccountState::load_cached().ok()?;
+    standing_model_refusal(&state, &provider, account, model).map(|refusal| refusal.message.clone())
+}
+
 fn state_path() -> Result<std::path::PathBuf> {
     Ok(crate::paths::state_dir()?
         .join("accounts")
@@ -3454,7 +3504,12 @@ pub(crate) fn launch_account_quota_recovered(
     let Ok(state) = AccountState::load_cached() else {
         return false;
     };
-    if !status_row_covers(&provider, model) || is_quota_refused(&state, &provider, account, model) {
+    if !status_row_covers(&provider, model)
+        || is_quota_refused(&state, &provider, account, model)
+        || model.is_some_and(|model| {
+            standing_model_refusal(&state, &provider, account, model).is_some()
+        })
+    {
         return false;
     }
     let mut snapshot = status_for(&state, &provider, account);
@@ -4444,6 +4499,23 @@ fn record_account_quota_refusal(
     }
     let observed_at_ms = crate::events::now_ms();
     let message = message.trim();
+    // the plan refused one named model: the login keeps serving the others.
+    if crate::harness_filter::is_account_model_refusal(message) {
+        let Some(model) = model else {
+            return Ok(());
+        };
+        let refusal = QuotaRefusal {
+            provider_event,
+            observed_at_ms,
+            message: screen_reason(message).chars().take(200).collect(),
+            reset_at_ms: None,
+            model: Some(model.to_string()),
+        };
+        if store_quota_refusal(provider, account, refusal.clone())?.is_some() {
+            crate::commands::account::share_quota_refusal(provider.as_str(), account, refusal);
+        }
+        return Ok(());
+    }
     // an unknown reset has a bounded hold; legacy installed-credential rows keep a short retry window since no probe measured them.
     let reset_at_ms = parse_claude_reset_line(message, observed_at_ms)
         .or_else(|| parse_quota_reset_at(message, observed_at_ms))
@@ -4479,6 +4551,26 @@ pub(crate) fn store_quota_refusal(
 ) -> Result<Option<bool>> {
     if !quota_refusal_has_evidence(provider, &refusal) {
         return Ok(None);
+    }
+    if crate::harness_filter::is_account_model_refusal(&refusal.message) {
+        let Some(model) = refusal.model else {
+            return Ok(None);
+        };
+        // stamped with this machine's copy of the credential, so a new login here clears it.
+        let stored = ModelRefusal {
+            observed_at_ms: refusal.observed_at_ms,
+            message: refusal.message,
+            credential_updated_at_ms: crate::account_credentials::credential_updated_at_ms(
+                provider, account,
+            ),
+        };
+        return AccountState::locked_update(|state| {
+            let fresh = standing_model_refusal(state, provider, account, &model).is_none();
+            state
+                .model_refusals
+                .insert(model_refusal_key(provider, account, &model), stored);
+            Some(fresh)
+        });
     }
     AccountState::locked_update(|state| {
         let model = refusal_model(provider, refusal.model.as_deref());

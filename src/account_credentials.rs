@@ -1091,6 +1091,19 @@ fn local_key_path() -> Result<PathBuf> {
         .join("vault-key"))
 }
 
+/// when the account's saved credential last changed; `None` without one.
+pub(crate) fn credential_updated_at_ms(provider: &AccountProvider, account: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        updated_at_ms: u64,
+    }
+    let path = credential_path(provider, account).ok()?;
+    crate::paths::read_json_opt::<Stamp>(&path)
+        .ok()
+        .flatten()
+        .map(|stamp| stamp.updated_at_ms)
+}
+
 fn credential_path(provider: &AccountProvider, account: &str) -> Result<PathBuf> {
     crate::commands::account::validate_account_name(account)?;
     Ok(accounts_dir()?

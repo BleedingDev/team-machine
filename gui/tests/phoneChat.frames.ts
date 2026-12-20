@@ -94,7 +94,7 @@ export function readChatFrame(chat?: string, native = false): ChatFrame {
   const focused = chat
     ? !!chatBounds?.height && chatBounds.x < window.innerWidth && chatBounds.x + chatBounds.width > 0
     : !!scope?.hasAttribute('data-entered')
-  const jump = scope?.querySelector(`[id="${jumpToLatestButton.id}"]`)
+  const jump = scope?.querySelector(`[aria-label="${jumpToLatestButton.label}"]`)
   const jumpVisible = !!jump && !jump.closest('[aria-hidden="true"]')
   // iOS ScrollView exposes its identifier through accessibility.
   const nativeList = native ? nativeViewport(scope as NativeElement | null) : null

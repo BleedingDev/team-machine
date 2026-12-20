@@ -64,7 +64,8 @@ fn emit_codex_turn_failure(sink: &ActivitySink, turn_id: &str, error: Option<&se
             .and_then(|error| error.get("codexErrorInfo"))
             .and_then(serde_json::Value::as_str),
         Some("usageLimitExceeded" | "rateLimitExceeded")
-    ) {
+    ) || crate::harness_filter::is_account_model_refusal(message)
+    {
         sink.emit_with(
             Activity::AccountQuotaRefusal {
                 message: message.to_string(),
