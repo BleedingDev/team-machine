@@ -1,13 +1,13 @@
 import { SlackSocket, slackApi, type SlackEnvelope } from './slack-transport'
 
-import { slackChannelAgent, type SlackAccountConfig } from './config'
+import { slackBindings, type SlackAccountConfig } from './config'
 import { parseAnswerButton, type AnswerButton } from './protocol'
 import { MessengerStateStore, type MessengerRoute } from './state'
 
 export type SlackIdentity = { userId: string; botId: string }
 export type { SlackEnvelope } from './slack-transport'
 
-export function slackRoute(account: SlackAccountConfig, self: SlackIdentity, body: unknown): Omit<MessengerRoute, 'status'> | null {
+export function slackRoute(account: SlackAccountConfig, self: SlackIdentity, body: unknown): (Omit<MessengerRoute, 'status'> & { appMention: boolean }) | null {
   if (!record(body) || !record(body.event) || !Array.isArray(body.authorizations)) return null
   const authorized = body.authorizations.some((authorization) =>
     record(authorization) && authorization.team_id === account.teamId &&
@@ -15,11 +15,11 @@ export function slackRoute(account: SlackAccountConfig, self: SlackIdentity, bod
   )
   if (!authorized) return null
   const event = body.event
-  if (event.type !== 'message' || typeof event.channel !== 'string') return null
+  if ((event.type !== 'message' && event.type !== 'app_mention') || typeof event.channel !== 'string') return null
   if (account.owner) {
-    if (event.channel_type !== 'im' || !/^D[A-Z0-9]+$/.test(event.channel) || event.user !== account.owner || event.bot_id) return null
+    if (event.type !== 'message' || event.channel_type !== 'im' || !/^D[A-Z0-9]+$/.test(event.channel) || event.user !== account.owner || event.bot_id) return null
   } else if (!/^[CG][A-Z0-9]+$/.test(event.channel)) return null
-  if (event.subtype !== undefined && event.subtype !== 'bot_message' && event.subtype !== 'file_share') return null
+  if (event.subtype !== undefined && event.subtype !== 'bot_message' && event.subtype !== 'file_share' && event.subtype !== 'thread_broadcast') return null
   if (event.user === self.userId || event.bot_id === self.botId) return null
   const authorTeamId = typeof event.user_team === 'string' ? event.user_team :
     record(event.bot_profile) && typeof event.bot_profile.team_id === 'string' ? event.bot_profile.team_id :
@@ -37,7 +37,7 @@ export function slackRoute(account: SlackAccountConfig, self: SlackIdentity, bod
   return {
     accountId: account.id,
     platform: 'slack',
-    sessionReference: slackChannelAgent(account, event.channel),
+    appMention: event.type === 'app_mention' || event.text.includes(`<@${self.userId}>`),
     authorTeamId,
     authorId,
     channelId: event.channel,
@@ -77,6 +77,28 @@ function slackAnswerRoute(account: SlackAccountConfig, body: unknown): Omit<Mess
   }
 }
 
+async function slackRoutes(account: SlackAccountConfig, self: SlackIdentity, body: unknown, state: MessengerStateStore) {
+  const message = slackRoute(account, self, body)
+  if (!message) return []
+  const { appMention, ...route } = message
+  const bindings = slackBindings(account, route.channelId)
+  const bots = bindings.filter((b) => b.mention)
+  const reply = route.threadId !== route.messageId && bots.length > 0
+  const participants = reply ? Object.values(state.state.routes).filter((r) =>
+    r.accountId === route.accountId && r.channelId === route.channelId && r.threadId === route.threadId && r.status !== 'completed') : []
+  const posts = reply ? await state.postedThreads() : {}
+  const tags = new Set(Array.from(route.inboundText.matchAll(/(?<![\p{L}\p{N}_.@<+-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{N}_-])/giu), (m) => m[1]!.toLowerCase()))
+  return bindings.flatMap(({ session, mention }) => {
+    if (!mention) return [{ ...route, sessionReference: session }]
+    // the app's native Slack mention is unambiguous only for a single named bot.
+    const tagged = tags.has(mention) || (appMention && bots.length === 1)
+    const joined = participants.some((r) => r.sessionReference === session && r.clientMessageId.endsWith(`:${mention}`)) ||
+      (posts[`${account.id}:${route.channelId}:${route.threadId}:${mention}:${session}`] ?? 0) > Date.now()
+    if (!tagged && !joined) return []
+    return [{ ...route, sessionReference: session, clientMessageId: `${route.clientMessageId}:${mention}` }]
+  })
+}
+
 export async function acceptSlackEnvelope(
   envelope: SlackEnvelope,
   account: SlackAccountConfig,
@@ -85,19 +107,18 @@ export async function acceptSlackEnvelope(
   deliver: (route: MessengerRoute) => Promise<void>,
   resolveReply?: (text: string) => Promise<string | undefined>,
 ) {
-  const route = envelope.type === 'events_api' ? slackRoute(account, self, envelope.body) :
-    envelope.type === 'interactive' ? slackAnswerRoute(account, envelope.body) : null
-  if (!route) {
-    await envelope.ack()
-    return
+  const answer = envelope.type === 'interactive' && slackAnswerRoute(account, envelope.body)
+  const routes = envelope.type === 'events_api' ? await slackRoutes(account, self, envelope.body, state) : answer ? [answer] : []
+  const [first] = routes
+  if (first && envelope.type === 'events_api' && account.owner && !state.state.routes[first.clientMessageId]) {
+    first.inboundText = await resolveReply?.(first.inboundText) ?? first.inboundText
   }
-  if (envelope.type === 'events_api' && account.owner && !state.state.routes[route.clientMessageId]) {
-    route.inboundText = await resolveReply?.(route.inboundText) ?? route.inboundText
-  }
-  await state.beginInbound(route)
+  if (routes.length) await state.beginInbound(...routes)
   await envelope.ack()
-  const stored = state.state.routes[route.clientMessageId]
-  if (stored?.status === 'pending') await deliver(stored)
+  await Promise.all(routes.map(async ({ clientMessageId }) => {
+    const stored = state.state.routes[clientMessageId]
+    if (stored?.status === 'pending') await deliver(stored)
+  }))
 }
 
 export async function startSlack(

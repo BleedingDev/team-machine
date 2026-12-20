@@ -478,6 +478,26 @@ fn flush_session_log_exit_times(updates: &[SessionLogExitUpdate]) -> Result<()> 
     })
 }
 
+const ORPHAN_SESSION_LOG_SENTINEL: u64 = i64::MAX as u64;
+
+fn warn_unreadable_session_log_once(
+    raw_path: &str,
+    cache_revision: &Option<Vec<u8>>,
+    id: &str,
+    error: &anyhow::Error,
+) {
+    type WarnedKey = (String, Option<Vec<u8>>);
+    static WARNED: LazyLock<Mutex<HashSet<WarnedKey>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if warned.len() >= 4096 {
+        warned.clear();
+    }
+    if warned.insert((raw_path.to_owned(), cache_revision.clone())) {
+        tracing::warn!(session_id = id, %error, "retaining logs without a readable session record");
+    }
+}
+
 fn session_log_victims(
     live: &HashSet<String>,
     policy: &RetentionPolicy,
@@ -533,7 +553,40 @@ fn session_log_victims(
         let record = match session::load_record(id) {
             Ok(record) => record,
             Err(error) => {
-                tracing::warn!(session_id = id, %error, "retaining logs without a readable session record");
+                let run_path = path.with_file_name(format!("{id}.run.log"));
+                let events = local_log_snapshot(&path)?;
+                let run = local_log_snapshot(&run_path)?;
+                if events.is_none() && run.is_none() {
+                    with_inventory(|db| {
+                        db.execute(
+                            "DELETE FROM session_logs WHERE path = ?1 AND cache_revision IS ?2",
+                            params![raw_path, cache_revision],
+                        )?;
+                        Ok(())
+                    })?;
+                    continue;
+                }
+                let fresh = [&events, &run]
+                    .into_iter()
+                    .flatten()
+                    .any(|log| now_ms.saturating_sub(log.mtime_ms) < policy.unused_log_grace_ms);
+                if fresh {
+                    continue;
+                }
+                warn_unreadable_session_log_once(&raw_path, &cache_revision, id, &error);
+                if error.downcast_ref::<session::SessionNotFound>().is_some()
+                    && cached_exited != Some(ORPHAN_SESSION_LOG_SENTINEL)
+                {
+                    exit_updates.push(SessionLogExitUpdate {
+                        path: raw_path.clone(),
+                        cache_revision: cache_revision.clone(),
+                        exited_at_ms: Some(ORPHAN_SESSION_LOG_SENTINEL),
+                    });
+                    if exit_updates.len() == 64 {
+                        flush_session_log_exit_times(&exit_updates)?;
+                        exit_updates.clear();
+                    }
+                }
                 continue;
             }
         };
@@ -2164,6 +2217,51 @@ esac
                     .unwrap();
                 assert_eq!(invalidated.len(), 1);
                 assert_eq!(invalidated[0].session_id, fresh_id);
+
+                // orphan logs without a session record cache the sentinel after the grace window,
+                // and deleted orphan files drop their stale inventory row immediately.
+                let orphan_id = "orphan-log-session";
+                let orphan_events = crate::paths::events_path(scope, orphan_id).unwrap();
+                fs::write(&orphan_events, "{}\n").unwrap();
+                let deleted_id = "deleted-orphan-session";
+                let deleted_events = crate::paths::events_path(scope, deleted_id).unwrap();
+                with_inventory(|db| {
+                    insert_session_log(db, &orphan_events)?;
+                    insert_session_log(db, &deleted_events)?;
+                    Ok(())
+                })
+                .unwrap();
+                let victims = session_log_victims(&live, &policy, now_ms + 600_000, false)
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    !victims
+                        .iter()
+                        .any(|v| v.session_id == orphan_id || v.session_id == deleted_id)
+                );
+                let orphan_exited: Option<i64> = with_inventory(|db| {
+                    db.query_row(
+                        "SELECT exited_at_ms FROM session_logs WHERE path = ?1",
+                        [orphan_events.to_string_lossy().as_ref()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map(|v| v.flatten())
+                    .map_err(Into::into)
+                })
+                .unwrap();
+                assert_eq!(orphan_exited, Some(i64::MAX));
+                let deleted_row: Option<String> = with_inventory(|db| {
+                    db.query_row(
+                        "SELECT path FROM session_logs WHERE path = ?1",
+                        [deleted_events.to_string_lossy().as_ref()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(Into::into)
+                })
+                .unwrap();
+                assert!(deleted_row.is_none());
             });
         }
     }

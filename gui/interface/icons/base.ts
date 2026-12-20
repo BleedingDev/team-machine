@@ -1,4 +1,4 @@
-import { CheckCircle2, Circle, CircleDot, Code, Gauge, Inbox, ListChecks, MessageCircle } from './lucide'
+import { CheckCircle2, Circle, CircleDot, Code, Gauge, Inbox, ListChecks, MessageCircle, Server } from './lucide'
 
 // every icon the app names, by what it means, drawn the same way on every
 // platform. index.ios.ts and index.macos.ts beside this file swap in that
@@ -10,6 +10,7 @@ export const Icons = {
   Dashboard: Gauge,
   Tasks: ListChecks,
   Code,
+  Fleet: Server,
   // a checklist step: finished, under way, not started
   StepDone: CheckCircle2,
   StepActive: CircleDot,

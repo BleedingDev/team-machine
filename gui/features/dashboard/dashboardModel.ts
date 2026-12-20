@@ -28,8 +28,8 @@ export const PROVIDER_MARKS: Record<string, string> = {
   opencode: opencodeMark,
 }
 
-// the dashboard's figures, shared by the native tab (mobile/next/Dashboard.native.tsx)
-// and the web and macOS tab (DashboardTab.tsx).
+// the Fleet page's figures, shared by the native page (mobile/next/Fleet.native.tsx)
+// and the web and macOS page (FleetTab.tsx).
 export const percent = (value: number | null | undefined) => (value == null ? 'Unavailable' : `${Math.round(value)}%`)
 export const bytes = (value: number | null | undefined) => formatByteCount(value) || 'Unavailable'
 

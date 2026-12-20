@@ -8,6 +8,7 @@ export const Icons = {
   Chats: sfSymbolIcon('bubble.left'),
   Feed: sfSymbolIcon('tray'),
   Dashboard: sfSymbolIcon('gauge'),
+  Fleet: sfSymbolIcon('server.rack'),
 }
 
 export type { AppIconName } from './base'

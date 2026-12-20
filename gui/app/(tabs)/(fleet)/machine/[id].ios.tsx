@@ -1,6 +1,6 @@
 import { useIsFocused, useParams } from 'one'
 import { usePipHidden } from '~/interface/tm/FloatingPip'
-import { MachineScreen } from '~/interface/tm/mobile/next/Dashboard.native'
+import { MachineScreen } from '~/interface/tm/mobile/next/Fleet.native'
 
 export default function MachineRoute() {
   const { id, inspectShare } = useParams<{ id: string; inspectShare?: string }>()

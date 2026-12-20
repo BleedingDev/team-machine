@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import {
   loadMessengerConfig,
   privateOwner,
-  slackChannelAgent,
+  slackBindings,
   type MessengerConfig,
   type MessengerAccountConfig,
 } from "./messenger/config";
@@ -335,11 +335,12 @@ export function deliverInbound(
   const existing = sending.get(route.clientMessageId);
   if (existing) return existing;
   const operation = (async () => {
-    const configured =
-      runtime.account.platform === "slack"
-        ? slackChannelAgent(runtime.account, route.channelId)
-        : runtime.account.session;
-    if (route.sessionReference !== configured) {
+    const configured = route.sessionReference;
+    if (runtime.account.platform === "slack") {
+      const current = slackBindings(runtime.account, route.channelId).some(({ session, mention }) =>
+        session === configured && route.clientMessageId === `messenger:slack:${route.accountId}:${route.channelId}:${route.messageId}${mention ? ':' + mention : ''}`);
+      if (!current) return state.rejectInbound(route.clientMessageId);
+    } else if (configured !== runtime.account.session) {
       throw new Error("stored route binding no longer matches configured agent");
     }
     const delivery = await client.send(route);

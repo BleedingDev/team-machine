@@ -575,7 +575,7 @@ fn check_checkout_and_runner(
     if let Some(identity) = request.project.as_ref() {
         let mapped = candidate.mapped_cwd.as_deref().ok_or_else(|| {
             format!(
-                "no checkout of the project (root {}) on {}",
+                "no checkout of the project (root {}) on {} (if history changed, update projects.trusted in fleet/30-runtime.yaml)",
                 short_root(&identity.root_commit),
                 candidate.label
             )

@@ -9,6 +9,7 @@ export const Icons = {
   Dashboard: sfSymbolIcon('gauge.with.dots.needle.67percent'),
   Tasks: sfSymbolIcon('checklist'),
   Code: sfSymbolIcon('chevron.left.forwardslash.chevron.right'),
+  Fleet: sfSymbolIcon('server.rack'),
   StepDone: sfSymbolIcon('checkmark.circle.fill'),
   StepActive: sfSymbolIcon('smallcircle.filled.circle'),
   StepPending: sfSymbolIcon('circle'),

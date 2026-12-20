@@ -3005,8 +3005,12 @@ fn link_managed_skills(homes: &[PathBuf]) -> Result<Vec<String>> {
     // apply removes the managed directory once its last skill is dropped.
     let names: Vec<std::ffi::OsString> = match fs::read_dir(&managed) {
         Ok(entries) => entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
-            .filter(|name| !name.to_string_lossy().starts_with('.'))
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                let name = entry.file_name();
+                !name.to_string_lossy().starts_with('.') && entry.path().exists()
+            })
+            .map(|entry| entry.file_name())
             .collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error).with_context(|| format!("read {}", managed.display())),
@@ -6266,5 +6270,34 @@ mod tests {
         assert_eq!(git_output(&repo, &["rev-parse", "HEAD"]), author);
         assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
         assert_eq!(fs::read(&prompt).unwrap(), b"held after divergence\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_managed_skills_prunes_broken_symlink_without_recreating_it() {
+        let f = fixture();
+        let home = f.home.path();
+        let managed = home.join(".claude/skills");
+        fs::create_dir_all(managed.join("live-skill")).unwrap();
+        std::os::unix::fs::symlink(home.join("missing-target"), managed.join("broken-skill"))
+            .unwrap();
+        let instance = home.join(".ccs/instances/work");
+        fs::create_dir_all(instance.join("skills")).unwrap();
+        std::os::unix::fs::symlink(
+            managed.join("broken-skill"),
+            instance.join("skills/broken-skill"),
+        )
+        .unwrap();
+
+        let first = link_managed_skills(&[instance.clone()]).unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(instance.join("skills/live-skill").exists());
+        assert!(fs::symlink_metadata(instance.join("skills/broken-skill")).is_err());
+
+        let second = link_managed_skills(&[instance]).unwrap();
+        assert!(
+            second.is_empty(),
+            "second sync should be a no-op: {second:?}"
+        );
     }
 }

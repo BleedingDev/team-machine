@@ -17,6 +17,7 @@ export const workspaceSections = [
   { id: 'dashboard', label: 'Dashboard', icon: Icons.Dashboard },
   { id: 'tasks', label: 'Tasks', icon: Icons.Tasks },
   { id: 'code', label: 'Code', icon: Icons.Code },
+  { id: 'fleet', label: 'Fleet', icon: Icons.Fleet },
 ] as const
 
 export type ShellTab = (typeof workspaceSections)[number]['id']
@@ -40,6 +41,7 @@ export const workspaceTabRoutes = {
   dashboard: { name: '(dashboard)', href: '/dashboard' },
   tasks: { name: '(tasks)', href: '/tasks' },
   code: { name: '(code)', href: '/code' },
+  fleet: { name: '(fleet)', href: '/fleet' },
 } as const
 
 let sectionNavigation = 0

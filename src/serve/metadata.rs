@@ -913,32 +913,29 @@ pub(super) async fn messenger_account_post_handler(
     let account_id = id.clone();
     let actor_clone = actor.clone();
     let body_clone = body.clone();
-    let (target_session_id, bot_token, channel, thread_ts) =
-        tokio::task::spawn_blocking(move || {
-            crate::commands::messenger_ingress::prepare_post(
-                &account_id,
-                &machine_id,
-                &actor_clone,
-                &body_clone,
-            )
-        })
-        .await
-        .map_err(|error| ApiError::internal(format!("prepare post join: {error}")))?
-        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    let post = tokio::task::spawn_blocking(move || {
+        crate::commands::messenger_ingress::prepare_post(
+            &account_id,
+            &machine_id,
+            &actor_clone,
+            &body_clone,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("prepare post join: {error}")))?
+    .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
 
     require_actor(
         &actor,
         crate::authorization::Action::SessionSend,
-        &session_authorization_resource(&state, &target_session_id).await,
+        &session_authorization_resource(&state, &post.session_id).await,
     )?;
 
     let response = crate::commands::messenger_ingress::execute_slack_post(
         &actor,
         &id,
         &body.route,
-        &bot_token,
-        &channel,
-        thread_ts.as_deref(),
+        &post,
         &body.text,
     )
     .await

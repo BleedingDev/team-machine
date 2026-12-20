@@ -10,6 +10,12 @@ export type TelegramAccountConfig = {
   userName: string
 }
 
+export type SlackBinding = {
+  session: string
+  mention?: string
+  allowChannelPosts?: boolean
+}
+
 export type SlackAccountConfig = {
   id: string
   platform: 'slack'
@@ -19,8 +25,7 @@ export type SlackAccountConfig = {
   teamId: string
   owner?: string
   allowChannelPosts: boolean
-  // channel id to configured agent; other channels reach `session`
-  channelAgents: Record<string, string>
+  channelAgents: Record<string, SlackBinding[]>
 }
 
 export type MessengerAccountConfig = TelegramAccountConfig | SlackAccountConfig
@@ -141,22 +146,35 @@ export function privateOwner(account: MessengerAccountConfig) {
   if (account.allowedChatIds.length === 1 && account.allowedUserIds.length === 1 && chat === account.allowedUserIds[0]) return chat
 }
 
-// the agent a message in `channelId` reaches: its channel's own agent, else the
-// account's binding. the daemon resolves the same way (src/commands/messenger.rs).
-export function slackChannelAgent(account: SlackAccountConfig, channelId: string | undefined) {
-  return (channelId && account.channelAgents[channelId]) || account.session
+export function slackBindings(account: SlackAccountConfig, channel: string | undefined): SlackBinding[] {
+  return (channel && account.channelAgents[channel]) || [{ session: account.session }]
 }
 
-function channelAgents(value: unknown): Record<string, string> {
+function channelAgents(value: unknown): SlackAccountConfig['channelAgents'] {
   if (value === undefined) return {}
-  if (!isRecord(value)) throw new Error('Slack channelAgents must map channel ids to agents')
-  const out: Record<string, string> = {}
-  for (const [channel, agent] of Object.entries(value)) {
+  if (!isRecord(value)) throw new Error('Slack channelAgents must map channel ids to bindings')
+  const out: SlackAccountConfig['channelAgents'] = {}
+  for (const [channel, raw] of Object.entries(value)) {
     if (!/^[CG][A-Z0-9]+$/.test(channel)) throw new Error('Slack channelAgents has an invalid channel id')
-    if (typeof agent !== 'string' || !/^(global|project):[a-z0-9][a-z0-9_-]*$/.test(agent)) {
-      throw new Error('Slack channelAgents requires configured agents')
-    }
-    out[channel] = agent
+    const bindings = typeof raw === 'string' ? [{ session: raw }] : raw
+    if (!Array.isArray(bindings) || !bindings.length) throw new Error('Slack channel needs a binding')
+    const handles = new Set<string | undefined>()
+    const targets = new Set<string>()
+    out[channel] = bindings.map((binding: unknown) => {
+      if (!isRecord(binding) || Object.keys(binding).some((key) => !['session', 'mention', 'allowChannelPosts'].includes(key))) {
+        throw new Error('invalid Slack binding')
+      }
+      const { session, mention, allowChannelPosts } = binding
+      if (typeof session !== 'string' || !/^(?:(?:global|project):[a-z0-9][a-z0-9_-]*|[a-z]+\d{3,}|ab-[a-zA-Z0-9]+-\d+)$/.test(session)) {
+        throw new Error('Slack channel needs an agent or canonical session id')
+      }
+      if (mention !== undefined && (typeof mention !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(mention))) throw new Error('invalid Slack mention handle')
+      if (allowChannelPosts !== undefined && typeof allowChannelPosts !== 'boolean') throw new Error('invalid Slack posting grant')
+      if (handles.has(mention) || targets.has(session)) throw new Error('duplicate Slack handle or session')
+      handles.add(mention)
+      targets.add(session)
+      return { session, mention, allowChannelPosts }
+    })
   }
   return out
 }

@@ -342,7 +342,9 @@ pub(crate) fn map_spawn_cwd_onto_local_checkout(
             "a checkout of the project (root {root}) on this machine could not be read, so it is not proven absent; retry the launch; mapping_refusal={diagnostic}"
         );
     }
-    bail!("no checkout of the project (root {root}) on this machine; mapping_refusal={diagnostic}")
+    bail!(
+        "no checkout of the project (root {root}) on this machine (if history changed, update projects.trusted in fleet/30-runtime.yaml); mapping_refusal={diagnostic}"
+    )
 }
 
 #[derive(Debug)]

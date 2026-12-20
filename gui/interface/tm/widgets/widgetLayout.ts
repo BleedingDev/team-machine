@@ -49,7 +49,8 @@ export const widgetActions = {
 
 export const SIZE_LABEL: Record<WidgetSize, string> = { tiny: 'Tiny', small: 'Small', medium: 'Medium', large: 'Large' }
 export const SURFACE_TITLE: Record<WidgetSurface, string> = { dashboard: 'Dashboard', tasks: 'Tasks', code: 'Code' }
-export const WIDGET_SURFACES: readonly WidgetSurface[] = ['tasks', 'code']
+export const WIDGET_SURFACES: readonly WidgetSurface[] = ['dashboard', 'tasks', 'code']
+export const NO_WIDGETS = 'No widgets. Add some with Edit.'
 
 // the editor's two lists: what sits on the surface, and what can be added to it
 export function useWidgetEditor(surface: WidgetSurface) {

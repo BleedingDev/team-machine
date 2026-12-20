@@ -2,11 +2,12 @@ import { routerStore } from 'one'
 import { Values, useCurrent, useDerive, type Value } from 'one/values'
 import { NEW_CHAT_HREF, chatIdFromPath } from './chats/chatUrl'
 
-export type ShellTabId = 'chats' | 'feed' | 'dashboard' | 'tasks' | 'code'
+export type ShellTabId = 'chats' | 'feed' | 'dashboard' | 'tasks' | 'code' | 'fleet'
 
 export function sectionForPathname(pathname: string): ShellTabId {
   if (pathname === '/feed' || pathname.startsWith('/feed/')) return 'feed'
-  if (pathname === '/dashboard' || pathname.startsWith('/machine/') || pathname.startsWith('/account/')) return 'dashboard'
+  if (pathname === '/dashboard') return 'dashboard'
+  if (pathname === '/fleet' || pathname.startsWith('/machine/') || pathname.startsWith('/account/')) return 'fleet'
   if (pathname === '/tasks' || pathname.startsWith('/tasks/') || pathname.startsWith('/task/')) return 'tasks'
   if (pathname === '/code' || pathname.startsWith('/code/') || pathname.startsWith('/commit/')) return 'code'
   return 'chats'
@@ -14,7 +15,8 @@ export function sectionForPathname(pathname: string): ShellTabId {
 
 function matchedSectionForPathname(pathname: string): ShellTabId | undefined {
   if (pathname === '/feed' || pathname.startsWith('/feed/')) return 'feed'
-  if (pathname === '/dashboard' || pathname.startsWith('/machine/') || pathname.startsWith('/account/')) return 'dashboard'
+  if (pathname === '/dashboard') return 'dashboard'
+  if (pathname === '/fleet' || pathname.startsWith('/machine/') || pathname.startsWith('/account/')) return 'fleet'
   if (pathname === '/tasks' || pathname.startsWith('/tasks/') || pathname.startsWith('/task/')) return 'tasks'
   if (pathname === '/code' || pathname.startsWith('/code/') || pathname.startsWith('/commit/')) return 'code'
   if (pathname === '/' || pathname === NEW_CHAT_HREF || pathname.startsWith('/chat/') || pathname.startsWith('/session/')) {
@@ -38,7 +40,7 @@ function taskIdForRoute(pathname: string, params?: Record<string, string | strin
   return undefined
 }
 
-function dashboardIdForRoute(pathname: string, params?: Record<string, string | string[] | undefined>): string | undefined {
+function fleetIdForRoute(pathname: string, params?: Record<string, string | string[] | undefined>): string | undefined {
   const match = /^\/(machine|account)\/([^/]+)/.exec(pathname)
   if (!match) return undefined
   const id = typeof params?.id === 'string' && params.id ? params.id : decodeURIComponent(match[2]!)
@@ -62,8 +64,8 @@ export const isNewChatRoute: Value<boolean> = Values.value<boolean>(initialPathn
 export const activeTaskRouteId: Value<string | undefined> = Values.value<string | undefined>(
   taskIdForRoute(initialPathname, initialInfo?.params),
 )
-export const activeDashboardRouteId: Value<string | undefined> = Values.value<string | undefined>(
-  dashboardIdForRoute(initialPathname, initialInfo?.params),
+export const activeFleetRouteId: Value<string | undefined> = Values.value<string | undefined>(
+  fleetIdForRoute(initialPathname, initialInfo?.params),
 )
 
 const lastHrefByTab = new Map<ShellTabId, string>()
@@ -123,7 +125,7 @@ export function syncWorkspaceSignals() {
     isChatsRootRoute.set(pathname === '/')
     isNewChatRoute.set(pathname === NEW_CHAT_HREF)
     activeTaskRouteId.set(taskIdForRoute(pathname, params))
-    activeDashboardRouteId.set(dashboardIdForRoute(pathname, params))
+    activeFleetRouteId.set(fleetIdForRoute(pathname, params))
   })
 }
 

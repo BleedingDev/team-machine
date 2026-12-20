@@ -7,8 +7,7 @@ import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
 import { type ComponentProps, createContext, memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert } from '~/interface/platform/alert'
-import { useTeamMachineCommands, useTeamMachineMachineRows, useTeamMachineMachineRowsSelector, useTeamMachineSessionsSelector, type TeamMachineSessions } from '~/features/tm/store'
-import { isLive, SESSION_STOPPING, sessionStatus } from '~/features/tm/sessionView'
+import { useTeamMachineCommands, useTeamMachineMachineRows, useTeamMachineMachineRowsSelector } from '~/features/tm/store'
 import { useMachineConfigCatalogGlobals } from '~/features/workspace/useWorkspace'
 import { machineResourceHistory } from '~/features/tm/data/machine/queries'
 import { useQuery } from '~/features/tm/zeroClient'
@@ -45,7 +44,7 @@ import {
   type DashboardAgentOption,
   type HarnessVersionRow,
 } from '~/features/dashboard/dashboardModel'
-import { formatByteCountShort, formatStatusDuration, isInternalDashboardSession, overviewMachines, type OverviewMachine } from '../../overviewModel'
+import { formatByteCountShort, formatStatusDuration, overviewMachines, type OverviewMachine } from '../../overviewModel'
 import { useNowTick } from '../../useNowTick'
 import { useStableCallback } from '../../useStableCallback'
 import { useSession } from '~/features/session/useSession'
@@ -68,47 +67,41 @@ import {
   useCubeTransitionEnabled,
 } from './viewTransition'
 import { useHeldValue } from '../useStableMenuActions'
+import { useFleetMachineSessions } from '../../fleetSessions'
 
 const Swift = iOS
 const EMPTY_RESOURCE_POINTS: readonly MachineResourceSample[] = []
 
-type DashboardMachineSessions = {
-  counts: Map<string, number>
-  activeCounts: Map<string, number>
-  sessions: { session: SessionRow }[]
-}
-
-function selectDashboardMachineSessions({ liveRows }: TeamMachineSessions): DashboardMachineSessions {
-  const counts = new Map<string, number>()
-  const activeCounts = new Map<string, number>()
-  const sessions: DashboardMachineSessions['sessions'] = []
-  for (const session of liveRows) {
-    if (!isLive(session) || session.state === SESSION_STOPPING || isInternalDashboardSession(session)) continue
-    sessions.push({ session })
-    const key = session.execution_target?.trim() || session.machine_id
-    if (key) {
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-      if (sessionStatus(session) === 'working') {
-        activeCounts.set(key, (activeCounts.get(key) ?? 0) + 1)
-      }
-    }
-  }
-  return { counts, activeCounts, sessions }
-}
-
-function sameDashboardMachineCounts(a: DashboardMachineSessions, b: DashboardMachineSessions): boolean {
-  if (a.counts.size !== b.counts.size || a.activeCounts.size !== b.activeCounts.size) return false
-  for (const [id, count] of a.counts) {
-    if (b.counts.get(id) !== count) return false
-  }
-  for (const [id, count] of a.activeCounts) {
-    if (b.activeCounts.get(id) !== count) return false
-  }
-  return true
-}
-
-export function useDashboardMachineSessions(active = true) {
-  return useTeamMachineSessionsSelector(selectDashboardMachineSessions, sameDashboardMachineCounts, active).sessions
+// the fleet's machines with their session counts, held while the page is hidden
+export function useFleetMachines(active: boolean) {
+  const [held, setHeld] = useState<ReturnType<typeof overviewMachines>>()
+  const observe = active || !held
+  const sessions = useFleetMachineSessions(observe)
+  const machineRows = useTeamMachineMachineRows(observe)
+  const hasRealMachines = Boolean(machineRows && machineRows.length > 0)
+  const machines = useHeldValue((previous: ReturnType<typeof overviewMachines> | undefined) => {
+    if (!machineRows || machineRows.length === 0) return previous ?? []
+    const byId = new Map(previous?.map((machine) => [machine.machineId, machine]))
+    const next = overviewMachines(sessions, machineRows).map((machine) => {
+      const before = byId.get(machine.machineId)
+      // sampling timestamps and home disk readings are only used by machine detail.
+      return before &&
+        before.label === machine.label &&
+        before.role === machine.role &&
+        before.online === machine.online &&
+        before.agentCount === machine.agentCount &&
+        before.activeCount === machine.activeCount &&
+        before.cpuIdlePercent === machine.cpuIdlePercent &&
+        before.batteryPercent === machine.batteryPercent &&
+        before.memoryAvailableBytes === machine.memoryAvailableBytes &&
+        before.diskFreeBytes === machine.diskFreeBytes
+        ? before : machine
+    })
+    return previous?.length === next.length && next.every((machine, index) => machine === previous[index])
+      ? previous : next
+  }, [hasRealMachines, machineRows, sessions])
+  if (machines !== held && (active || (!held && hasRealMachines && machines.length > 0))) setHeld(machines)
+  return held ?? machines
 }
 
 // the dashboard (specs/mobile-dashboard.md): the fleet at a
@@ -138,7 +131,7 @@ function useAccountActions(
   return { ...actions, togglePaused, toggleAgentDisabled }
 }
 
-export const Dashboard = memo(function Dashboard({
+export const Fleet = memo(function Fleet({
   machines,
   active = true,
   warm = false,
@@ -368,7 +361,7 @@ const DashboardContent = memo(function DashboardContent({
   const onListScroll = useZeroListScroll(active)
   useEffect(() => {
     if (!inTab) return
-    return onTabReselect('dashboard', () => {
+    return onTabReselect('fleet', () => {
       listRef.current?.scrollTo({ y: -listContentInset.top, animated: true })
     })
   }, [inTab, listContentInset.top])
@@ -925,7 +918,7 @@ const CHAT_OVERVIEW_DETAIL = { ...TILE_DETAIL, monospacedDigit: true, minimumSca
 // one machine, pushed from the list: its state, its screen, its resources.
 // it reads the live fleet, so the numbers move while it is open.
 export function MachineScreen({ machineId }: { machineId: string }) {
-  const sessions = useDashboardMachineSessions()
+  const sessions = useFleetMachineSessions()
   const selectMachineRow = useCallback(
     (rows: ReturnType<typeof useTeamMachineMachineRows>) =>
       rows.find((candidate) => candidate.machine_id === machineId),
@@ -965,7 +958,7 @@ export function MachineScreen({ machineId }: { machineId: string }) {
 }
 
 export function AccountScreen({ accountId }: { accountId: string }) {
-  const sessions = useDashboardMachineSessions()
+  const sessions = useFleetMachineSessions()
   const machineRows = useTeamMachineMachineRows()
   const machines = useMemo(() => overviewMachines(sessions, machineRows), [machineRows, sessions])
   const accounts = useAccounts(true)

@@ -100,13 +100,14 @@ import { AgentInfoCard, type InfoCardOrigin, type InfoCardPull } from './AgentIn
 import { ChatHeaderGlass } from './ChatHeaderGlass'
 import { SiblingSheetHost, type SiblingSheetHandle, openLaunchedChat, useSpawnMenuItems } from '../SiblingSheetHost.native'
 import { BoardTasks } from './BoardTasks.native'
+import { WidgetDashboard } from './widgets/WidgetDashboard.native'
 import { BoardActivity, BoardAttachments, BoardSettings } from './BoardChatPanes.native'
 import type { ChatBoardTarget } from '../RecentSharesRow'
 import { SlotsSheet } from './SlotsSheet.native'
 import { useStaffedLanes } from '../../useStaffedLanes'
 import { CodeView } from './CodeView.native'
 import { FeedList, type FeedFilter } from './FeedList.native'
-import { Dashboard } from './Dashboard.native'
+import { Fleet } from './Fleet.native'
 import { useOverviewSort } from '../overviewSortPref'
 import { ClosedSessionTail } from '../ClosedSessionTail'
 import { SessionFeed } from '../SessionFeed'
@@ -142,18 +143,40 @@ const BOARD_MIN_HEIGHT = SHEET_BAR_TOP + VIEW_BAR_HEIGHT + SHEET_BAR_BOTTOM
 // chat. an agent swaps the chat to its session.
 // engine.yaml's presentation.dock sets the items, their order and symbols; with
 // none configured the dock is the built-in views.
-const DOCK_VIEWS: Record<string, { label: string; symbol: string; selectedSymbol?: string }> = {
-  sessions: { label: 'All sessions', symbol: 'list.bullet' },
-  feed: { label: 'Feed', symbol: 'newspaper', selectedSymbol: 'newspaper.fill' },
-  machines: { label: 'Dashboard', symbol: 'gauge.with.dots.needle.67percent' },
-  tasks: { label: 'Tasks', symbol: 'checklist' },
-  code: { label: 'Code', symbol: 'chevron.left.forwardslash.chevron.right' },
-  activity: { label: 'Activity', symbol: 'bolt.horizontal', selectedSymbol: 'bolt.horizontal.fill' },
-  attachments: { label: 'Attachments', symbol: 'paperclip' },
-  settings: { label: 'Settings', symbol: 'slider.horizontal.3' },
+// the first page holds the places (group 0); the open chat's own views
+// (group 1) always start the last page.
+const DOCK_VIEWS: Record<string, { label: string; symbol: string; selectedSymbol?: string; group: number }> = {
+  sessions: { label: 'Home', symbol: 'bubble.left.and.bubble.right', selectedSymbol: 'bubble.left.and.bubble.right.fill', group: 0 },
+  dashboard: { label: 'Dashboard', symbol: 'gauge.with.dots.needle.67percent', group: 0 },
+  feed: { label: 'Feed', symbol: 'newspaper', selectedSymbol: 'newspaper.fill', group: 0 },
+  tasks: { label: 'Tasks', symbol: 'checklist', group: 0 },
+  code: { label: 'Code', symbol: 'chevron.left.forwardslash.chevron.right', group: 0 },
+  machines: { label: 'Fleet', symbol: 'server.rack', group: 0 },
+  activity: { label: 'Activity', symbol: 'bolt.horizontal', selectedSymbol: 'bolt.horizontal.fill', group: 1 },
+  attachments: { label: 'Attachments', symbol: 'paperclip', group: 1 },
+  settings: { label: 'Settings', symbol: 'slider.horizontal.3', group: 1 },
 }
-type BoardView = 'sessions' | 'feed' | 'machines' | 'tasks' | 'code' | 'activity' | 'attachments' | 'settings'
-const BUILT_IN_DOCK: ApiDockItem[] = (Object.keys(DOCK_VIEWS) as BoardView[]).map((view) => ({ view }))
+type BoardView = 'sessions' | 'dashboard' | 'feed' | 'machines' | 'tasks' | 'code' | 'activity' | 'attachments' | 'settings'
+// each entry's dock page: a group starts a page, and a full page starts another
+function dockPages(dock: readonly DockEntry[]): number[] {
+  let page = -1
+  let group = -1
+  let count = 0
+  return dock.map((entry) => {
+    const next = 'view' in entry ? (DOCK_VIEWS[entry.view]?.group ?? 0) : Math.max(group, 0)
+    if (next !== group || count >= DOCK_PAGE) {
+      page += 1
+      count = 0
+    }
+    group = next
+    count += 1
+    return page
+  })
+}
+// the feed is Home's card row, so the built-in dock leaves its view to configs that name it
+const BUILT_IN_DOCK: ApiDockItem[] = (['sessions', 'dashboard', 'tasks', 'code', 'machines', 'activity', 'attachments', 'settings'] as const).map((view) => ({ view }))
+// at rest a touch-down on a dock icon picks the view a drag up raises
+const DockPressStart = createContext<((view: BoardView) => void) | undefined>(undefined)
 const AGENT_SYMBOL = 'person.crop.circle'
 const AGENT_SELECTED_SYMBOL = 'person.crop.circle.fill'
 export type DockEntry = { key: string; label: string; symbol: string; selectedSymbol?: string } & (
@@ -432,6 +455,9 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
   }, [lowerBoard])
   // a view's icon raises the resting sheet to medium, the open view's icon
   // lowers it again, and another view's keeps the sheet's height.
+  const pressView = useCallback((next: BoardView) => {
+    if (detent === BOARD_MIN) setView(next)
+  }, [detent])
   const selectView = useCallback(
     (next: BoardView) => {
       void One.Haptics.selection()
@@ -597,19 +623,21 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
           presentationContentInteraction="scrolls"
         >
           <StartupDockLayout.Provider value={startup ? onDockLayout : undefined}>
-            <NextBoardHost
-              openId={resolvedOpenId}
-              onOpen={switchChat}
-              view={view}
-              feedFilter={feedFilter}
-              onFeedFilter={setFeedFilter}
-              onFeedOpened={lowerBoard}
-              minimized={detent === BOARD_MIN}
-              familyVisit={familyVisit}
-              onSelectView={selectView}
-              onShowChat={showChat}
-              siblingSheetRef={siblingSheetRef}
-            />
+            <DockPressStart.Provider value={pressView}>
+              <NextBoardHost
+                openId={resolvedOpenId}
+                onOpen={switchChat}
+                view={view}
+                feedFilter={feedFilter}
+                onFeedFilter={setFeedFilter}
+                onFeedOpened={lowerBoard}
+                minimized={detent === BOARD_MIN}
+                familyVisit={familyVisit}
+                onSelectView={selectView}
+                onShowChat={showChat}
+                siblingSheetRef={siblingSheetRef}
+              />
+            </DockPressStart.Provider>
           </StartupDockLayout.Provider>
           {siblingSheet}
           <MiniToastSheetViewport raised={detent !== BOARD_MIN} />
@@ -1942,7 +1970,7 @@ const NextBoardDashboardPane = memo(function NextBoardDashboardPane({
   return (
     <>
       <NextBoardDashboardBridge cards={cards} onMachines={setMachines} />
-      <Dashboard active={active} warm={true} machines={machines} sessionId={sessionId} />
+      <Fleet active={active} warm={true} machines={machines} sessionId={sessionId} />
     </>
   )
 })
@@ -2090,6 +2118,7 @@ const NextBoard = memo(function NextBoard({
     sessions: <BoardSessions active={boardVisible && view === 'sessions'} cards={sessionCards} centerRequest={centerRequest} openId={paneId} onOpen={onOpen} emptyProjects={familyVisit ? undefined : emptyProjects} launchableWorkspaceKeys={launchableWorkspaceKeys} onNewChatInWorkspace={onNewChatInWorkspace} />,
     feed: <FeedList active={boardVisible && view === 'feed'} warm={true} sessionId={paneId} filter={feedFilter} onFilter={onFeedFilter} onOpenChat={onOpen} onOpened={onFeedOpened} />,
     machines: <NextBoardDashboardPane active={boardVisible && view === 'machines'} cards={cards} sessionId={paneId} />,
+    dashboard: <WidgetDashboard active={boardVisible && view === 'dashboard'} />,
     tasks: <BoardTasks active={boardVisible && view === 'tasks'} warm={true} sessionId={paneId} />,
     code: <CodeView active={boardVisible && view === 'code'} warm={true} sessionId={paneId} />,
     activity: <BoardActivity active={boardVisible && view === 'activity'} sessionId={paneId} />,
@@ -2163,6 +2192,7 @@ const BoardDock = memo(function BoardDock({
   const [width, setWidth] = useState(0)
   const [host, setHost] = useState<HTMLDivElement | null>(null)
   const onDockLayout = useContext(StartupDockLayout)
+  const pressStart = useContext(DockPressStart)
   const dockLayoutRef = useSize((width, height) => {
     if (width && height) onDockLayout?.()
   })
@@ -2170,7 +2200,8 @@ const BoardDock = memo(function BoardDock({
   // one opens on the page holding the chosen icon.
   const scroll = useRef<ScrollHandle>(null)
   const chosen = dock.findIndex((entry) => ('sessionId' in entry ? minimized && entry.sessionId === openId : !minimized && entry.view === view))
-  const chosenPage = chosen < 0 ? 0 : Math.floor(chosen / DOCK_PAGE)
+  const pageOf = useMemo(() => dockPages(dock), [dock])
+  const chosenPage = chosen < 0 ? 0 : pageOf[chosen]!
   useLayoutEffect(() => {
     if (width && chosenPage) scroll.current?.scrollTo({ x: width * chosenPage, y: 0, animated: false })
   }, [chosenPage, width])
@@ -2234,6 +2265,7 @@ const BoardDock = memo(function BoardDock({
             selectedSymbol={entry.selectedSymbol}
             count={boardView === 'code' ? codeCount : undefined}
             selected={!minimized && boardView === view}
+            onPressStart={pressStart && (() => pressStart(boardView))}
             onPress={() => onSelectView(boardView)}
           />
         )
@@ -2247,7 +2279,7 @@ const BoardDock = memo(function BoardDock({
     )
   }
   const pages: ReactNode[][] = []
-  for (let i = 0; i < buttons.length; i += DOCK_PAGE) pages.push(buttons.slice(i, i + DOCK_PAGE))
+  pageOf.forEach((page, index) => (pages[page] ??= []).push(buttons[index]))
   // a retro page keeps the bar's even slots, as the period's tab bar did
   const last = pages[pages.length - 1]!
   if (barSkin) for (let i = last.length; i < DOCK_PAGE; i++) last.push(<div key={`slot-${i}`} style={RETRO_EMPTY_SLOT} />)
@@ -2274,6 +2306,7 @@ function DockButton({
   selectedSymbol,
   count,
   selected,
+  onPressStart,
   onPress,
 }: {
   id: string
@@ -2282,6 +2315,7 @@ function DockButton({
   selectedSymbol?: string
   count?: number
   selected: boolean
+  onPressStart?: () => void
   onPress: () => void
 }) {
   return (
@@ -2291,6 +2325,7 @@ function DockButton({
       role="tab"
       aria-label={count ? `${label}, ${count}` : label}
       aria-selected={selected}
+      onPointerDown={onPressStart}
       onClick={onPress}
     >
       {/* only swap to a fill glyph when the symbol actually has one: swiftui

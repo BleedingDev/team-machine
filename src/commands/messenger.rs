@@ -1,9 +1,9 @@
 //! Configure and supervise external messenger transports.
 
-use std::fs::{self, File, OpenOptions};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -86,7 +86,7 @@ pub enum MessengerRequest {
             long,
             value_name = "CHANNEL_ID",
             conflicts_with = "route",
-            help = "Channel for a top-level post (needs allowChannelPosts)"
+            help = "Slack channel where this binding may post"
         )]
         channel: Option<String>,
         #[arg(
@@ -118,6 +118,19 @@ pub enum MessengerRequest {
             help = "Bind only this Slack channel to SESSION; other channels keep the account's binding"
         )]
         channel: Option<String>,
+        #[arg(
+            long,
+            requires = "channel",
+            value_name = "HANDLE",
+            help = "Receive @handle mentions and thread replies in this channel"
+        )]
+        mention: Option<String>,
+        #[arg(
+            long,
+            requires = "channel",
+            help = "Allow this binding to post in this channel"
+        )]
+        allow_channel_posts: bool,
     },
     #[command(about = "List configured messenger identities without secrets")]
     List {
@@ -128,6 +141,14 @@ pub enum MessengerRequest {
     Remove {
         #[arg(value_name = "ID")]
         id: String,
+        #[arg(
+            long,
+            requires = "mention",
+            help = "Remove only the named bot from this channel"
+        )]
+        channel: Option<String>,
+        #[arg(long, requires = "channel", value_name = "HANDLE")]
+        mention: Option<String>,
     },
     #[command(about = "Show bridge and account connection state")]
     Status {
@@ -165,11 +186,50 @@ pub(crate) enum MessengerAccount {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         owner: Option<String>,
         allow_channel_posts: bool,
-        /// channel id to configured agent: a channel listed here reaches its
-        /// own agent; every other channel reaches `session`.
-        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-        channel_agents: std::collections::BTreeMap<String, String>,
+        #[serde(
+            default,
+            deserialize_with = "channel_bindings",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        channel_agents: BTreeMap<String, Vec<SlackBinding>>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SlackBinding {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_channel_posts: Option<bool>,
+}
+
+// a single agent name is shorthand for an all-message channel binding.
+fn channel_bindings<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<BTreeMap<String, Vec<SlackBinding>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Channel {
+        Agent(String),
+        Bindings(Vec<SlackBinding>),
+    }
+    let channels = BTreeMap::<String, Channel>::deserialize(de)?;
+    Ok(channels
+        .into_iter()
+        .map(|(channel, value)| {
+            let bindings = match value {
+                Channel::Agent(session) => vec![SlackBinding {
+                    session,
+                    mention: None,
+                    allow_channel_posts: None,
+                }],
+                Channel::Bindings(bindings) => bindings,
+            };
+            (channel, bindings)
+        })
+        .collect())
 }
 
 impl MessengerAccount {
@@ -185,31 +245,42 @@ impl MessengerAccount {
         }
     }
 
-    /// the agent a message in `channel` reaches: the channel's own agent when
-    /// one is set, else the account's binding.
-    pub(crate) fn session_for_channel(&self, channel: Option<&str>) -> &str {
-        match (self, channel) {
-            (
-                Self::Slack {
-                    channel_agents,
-                    session,
-                    ..
-                },
-                Some(channel),
-            ) => channel_agents.get(channel).unwrap_or(session),
-            _ => self.session(),
+    pub(crate) fn bindings(&self, channel: Option<&str>) -> Vec<SlackBinding> {
+        if let Self::Slack { channel_agents, .. } = self
+            && let Some(bindings) = channel.and_then(|id| channel_agents.get(id))
+        {
+            return bindings.clone();
         }
+        vec![SlackBinding {
+            session: self.session().to_owned(),
+            mention: None,
+            allow_channel_posts: None,
+        }]
     }
 
-    /// every agent this account can reach: its binding, then each channel's.
+    pub(crate) fn may_post(&self, binding: &SlackBinding, reply: bool) -> bool {
+        if binding.mention.is_some() {
+            return binding.allow_channel_posts == Some(true);
+        }
+        reply
+            || binding.allow_channel_posts.unwrap_or(matches!(
+                self,
+                Self::Slack {
+                    allow_channel_posts: true,
+                    ..
+                }
+            ))
+    }
+
     pub(crate) fn bound_references(&self) -> Vec<&str> {
         let mut references = vec![self.session()];
         if let Self::Slack { channel_agents, .. } = self {
-            for agent in channel_agents.values() {
-                if !references.contains(&agent.as_str()) {
-                    references.push(agent);
-                }
-            }
+            references.extend(
+                channel_agents
+                    .values()
+                    .flatten()
+                    .map(|b| b.session.as_str()),
+            );
         }
         references
     }
@@ -230,16 +301,6 @@ impl MessengerAccount {
     pub(crate) fn bot_token(&self) -> &str {
         match self {
             Self::Telegram { bot_token, .. } | Self::Slack { bot_token, .. } => bot_token,
-        }
-    }
-
-    pub(crate) fn allow_channel_posts(&self) -> bool {
-        match self {
-            Self::Slack {
-                allow_channel_posts,
-                ..
-            } => *allow_channel_posts,
-            _ => false,
         }
     }
 
@@ -530,23 +591,7 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             if body.is_empty() {
                 bail!("messenger post text cannot be empty");
             }
-            let config = load_config()?.unwrap_or_default();
-            let account = config
-                .accounts
-                .iter()
-                .find(|account| account.id() == id)
-                .with_context(|| format!("no messenger account `{id}`"))?;
-            if let MessengerAccount::Slack {
-                allow_channel_posts,
-                ..
-            } = account
-                && route.is_none()
-                && !allow_channel_posts
-            {
-                bail!(
-                    "messenger account `{id}` does not permit top-level channel posts; --route is required"
-                );
-            }
+            validate_account_id(&id)?;
             if route.is_some() == channel.is_some() {
                 bail!("messenger post needs exactly one of --route or --channel");
             }
@@ -562,6 +607,8 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             id,
             session,
             channel,
+            mention,
+            allow_channel_posts,
         } => {
             let binding = checked_binding(&session)?;
             let _guard = messenger_state_lock()?;
@@ -576,10 +623,19 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                     bail!("only a Slack account binds a channel to its own agent");
                 };
                 validate_slack_channel(&channel, "channel")?;
-                validate_slack_agent_reference(&binding, &id)?;
-                channel_agents.insert(channel.clone(), binding.clone());
+                let bindings = channel_agents.entry(channel.clone()).or_default();
+                bindings.retain(|b| b.mention != mention);
+                bindings.push(SlackBinding {
+                    session: binding.clone(),
+                    allow_channel_posts: (mention.is_some() || allow_channel_posts)
+                        .then_some(allow_channel_posts),
+                    mention: mention.clone(),
+                });
                 save_config(&config)?;
-                crate::tm_println!("bound messenger account {id} channel {channel} to {binding}");
+                let name = mention.map_or(String::new(), |name| format!(" @{name}"));
+                crate::tm_println!(
+                    "bound messenger account {id} channel {channel}{name} to {binding}"
+                );
                 return Ok(0);
             }
             account.set_session(binding);
@@ -630,8 +686,24 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                                 id,
                                 session
                             );
-                            for (channel, agent) in channel_agents {
-                                crate::tm_println!("{} channel {} -> {}", id, channel, agent);
+                            for (channel, bindings) in channel_agents {
+                                for binding in bindings {
+                                    let name = binding.mention.as_ref().map_or_else(
+                                        || "all messages".to_string(),
+                                        |name| format!("@{name}"),
+                                    );
+                                    let posts = if account.may_post(binding, false) {
+                                        "can post"
+                                    } else if account.may_post(binding, true) {
+                                        "replies only"
+                                    } else {
+                                        "read only"
+                                    };
+                                    crate::tm_println!(
+                                        "{id} channel {channel} {name} -> {} ({posts})",
+                                        binding.session
+                                    );
+                                }
                             }
                         }
                     }
@@ -639,7 +711,36 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             }
             Ok(0)
         }
-        MessengerRequest::Remove { id } => {
+        MessengerRequest::Remove {
+            id,
+            channel,
+            mention,
+        } => {
+            if let (Some(channel), Some(mention)) = (channel, mention) {
+                let _guard = messenger_state_lock()?;
+                let mut config = require_config()?;
+                let Some(MessengerAccount::Slack { channel_agents, .. }) = config
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id() == id)
+                else {
+                    bail!("no Slack account `{id}`");
+                };
+                let bindings = channel_agents
+                    .get_mut(&channel)
+                    .context("no such channel binding")?;
+                let index = bindings
+                    .iter()
+                    .position(|b| b.mention.as_ref() == Some(&mention))
+                    .context("no such bot in this channel")?;
+                bindings.remove(index);
+                if bindings.is_empty() {
+                    channel_agents.remove(&channel);
+                }
+                save_config(&config)?;
+                crate::tm_println!("removed @{mention} from {id} channel {channel}");
+                return Ok(0);
+            }
             remove_account(&id)?;
             crate::tm_println!("removed messenger account {id}");
             Ok(0)
@@ -680,7 +781,7 @@ fn checked_binding(reference: &str) -> Result<String> {
 fn save_new_account(config: &MessengerConfig) -> Result<()> {
     validate_config(config)?;
     ensure_bridge_principal()?;
-    save_owner_json(config_path()?, config)
+    crate::paths::atomic_write_json_private(&config_path()?, config)
 }
 
 fn ensure_bridge_principal() -> Result<()> {
@@ -986,9 +1087,24 @@ fn validate_account(account: &MessengerAccount) -> Result<()> {
                     );
                 }
             }
-            for (channel, agent) in channel_agents {
+            for (channel, bindings) in channel_agents {
                 validate_slack_channel(channel, "channel agent channel")?;
-                validate_slack_agent_reference(agent, id)?;
+                let mut names = std::collections::BTreeSet::new();
+                let mut targets = std::collections::BTreeSet::new();
+                if bindings.is_empty() {
+                    bail!("Slack channel {channel} needs a binding");
+                }
+                for binding in bindings {
+                    if !crate::session_id::is_canonical(&binding.session) {
+                        validate_slack_agent_reference(&binding.session, id)?;
+                    }
+                    if let Some(name) = &binding.mention {
+                        validate_account_id(name).context("invalid Slack mention handle")?;
+                    }
+                    if !names.insert(&binding.mention) || !targets.insert(&binding.session) {
+                        bail!("duplicate Slack handle or session in {channel}");
+                    }
+                }
             }
             validate_slack_token(
                 bot_token,
@@ -1175,29 +1291,7 @@ fn validate_bot_token(bot_token: &str, label: &str) -> Result<()> {
 
 fn save_config(config: &MessengerConfig) -> Result<()> {
     validate_config(config)?;
-    save_owner_json(config_path()?, config)
-}
-
-fn save_owner_json<T: Serialize>(path: PathBuf, value: &T) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("messenger config path has no parent")?;
-    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&staged)
-        .with_context(|| format!("create {}", staged.display()))?;
-    serde_json::to_writer_pretty(&mut file, value)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o600))?;
-    fs::rename(&staged, &path).with_context(|| format!("replace {}", path.display()))?;
-    File::open(parent)?.sync_all()?;
-    Ok(())
+    crate::paths::atomic_write_json_private(&config_path()?, config)
 }
 
 fn pending_setup_path() -> Result<PathBuf> {
@@ -1245,7 +1339,7 @@ fn save_pending_setups(store: &TelegramSetupStore) -> Result<()> {
         }
         return Ok(());
     }
-    save_owner_json(path, store)
+    crate::paths::atomic_write_json_private(&path, store)
 }
 
 fn public_setup(setup: &PendingTelegramSetup) -> TelegramSetup {
@@ -1259,47 +1353,8 @@ fn public_setup(setup: &PendingTelegramSetup) -> TelegramSetup {
     }
 }
 
-struct MessengerStateLock {
-    _process_guard: std::sync::MutexGuard<'static, ()>,
-    file: File,
-}
-
-impl Drop for MessengerStateLock {
-    fn drop(&mut self) {
-        unsafe {
-            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-        }
-    }
-}
-
-fn messenger_state_lock() -> Result<MessengerStateLock> {
-    static PROCESS_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-    let process_guard = PROCESS_LOCK
-        .get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .map_err(|_| anyhow::anyhow!("messenger state lock poisoned"))?;
-    let path = crate::paths::state_dir()?.join("messenger.lock");
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("open {}", path.display()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("secure {}", path.display()))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("lock {}", path.display()));
-    }
-    Ok(MessengerStateLock {
-        _process_guard: process_guard,
-        file,
-    })
+pub(super) fn messenger_state_lock() -> Result<crate::session_id::FileLock> {
+    crate::session_id::FileLock::acquire(&crate::paths::state_dir()?.join("messenger.lock"))
 }
 
 fn messenger_http_client() -> &'static reqwest::Client {
@@ -2012,51 +2067,27 @@ mod tests {
     #[test]
     fn slack_delivery_uses_only_the_configured_channel_and_redacts_secrets() {
         {
-            let mut account = slack_account_fixture();
-            if let MessengerAccount::Slack {
-                ref mut channel_agents,
-                ..
-            } = account
-            {
-                channel_agents.insert(
-                    "C0PARTNER01".to_string(),
-                    "global:demo-app-sunsama".to_string(),
-                );
-            }
+            let mut json = serde_json::to_value(slack_account_fixture()).unwrap();
+            json["channelAgents"] = serde_json::json!({
+                "C0PARTNER01": "global:demo-app-sunsama",
+                "COTHER": [{"session":"p123", "mention":"lead"}]
+            });
+            let account: MessengerAccount = serde_json::from_value(json.clone()).unwrap();
             validate_account(&account).unwrap();
+            let lead = &account.bindings(Some("COTHER"))[0];
+            assert!(!account.may_post(lead, false));
+            assert!(!account.may_post(lead, true));
             assert_eq!(
-                account.session_for_channel(Some("C0PARTNER01")),
+                account.bindings(Some("C0PARTNER01"))[0].session,
                 "global:demo-app-sunsama"
             );
-            assert_eq!(
-                account.session_for_channel(Some("C0OTHER0001")),
-                "global:triumph"
-            );
-            assert_eq!(account.session_for_channel(None), "global:triumph");
+            assert_eq!(account.bindings(None)[0].session, "global:triumph");
             assert_eq!(
                 account.bound_references(),
-                vec!["global:triumph", "global:demo-app-sunsama"]
+                vec!["global:triumph", "global:demo-app-sunsama", "p123"]
             );
-            let json = serde_json::to_value(&account).unwrap();
-            assert_eq!(
-                json["channelAgents"]["C0PARTNER01"],
-                "global:demo-app-sunsama"
-            );
-
-            if let MessengerAccount::Slack {
-                ref mut channel_agents,
-                ..
-            } = account
-            {
-                channel_agents.insert(
-                    "D0DIRECT001".to_string(),
-                    "global:demo-app-sunsama".to_string(),
-                );
-            }
-            assert!(
-                validate_account(&account).is_err(),
-                "a direct-message channel is refused"
-            );
+            json["channelAgents"]["D0DIRECT001"] = "global:demo-app-sunsama".into();
+            assert!(validate_account(&serde_json::from_value(json).unwrap()).is_err());
         }
 
         {

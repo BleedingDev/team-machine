@@ -45,7 +45,6 @@ import { overlayAbsoluteFill } from '~/interface/platform/overlayAbsoluteFill'
 import './focused-shell.css'
 import {
   useTeamMachineBoardRowData,
-  useTeamMachineMachineRows,
   useTeamMachineSessions,
   useTeamMachineSessionsSelector,
 } from '~/features/tm/store'
@@ -57,16 +56,15 @@ import { ZeroQueryVisibility } from '~/features/tm/zeroClient'
 import { useOverviewAgentPresentations } from '../overview/useOverviewAgentPresentations'
 import { profileSessionTitle } from '../../overviewModel'
 import { useShellTabBadges } from './useShellTabBadges'
-import { overviewMachines } from '../../overviewModel'
 import { useRecentChats } from '../mobileChatHistory'
-import { useHeldValue, useStableValue } from '../useStableMenuActions'
+import { useStableValue } from '../useStableMenuActions'
 import { useCoverDisplay } from '../coverDisplay'
 import { OVERVIEW_HEADER_OPTIONS, OverviewScreen } from '../OverviewScreen.native'
 import { BoardTasks } from './BoardTasks.native'
 import { CodeView } from './CodeView.native'
 import { FeedList, type FeedFilter } from './FeedList.native'
 import { useDock, type DockEntry } from './FocusedChat.native'
-import { Dashboard, useDashboardMachineSessions } from './Dashboard.native'
+import { Fleet, useFleetMachines } from './Fleet.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
@@ -83,6 +81,9 @@ import type { ShellMenu } from './shellMenu'
 import type { ShellSelectionActions } from './shellSelectionActions'
 import type { WorkspaceTabConfig } from '../../workspace/WorkspaceRoutes'
 import { ChatsLayout } from '../../workspace/chats/ChatRoutes'
+import { DOCK_MIN_HEIGHT, DOCK_SAFE_AREA_OVERLAP, DOCK_SIDE_INSET, HomeDockSheet, type DockId } from './NextDock.native'
+import { Glass } from '~/ui/Glass'
+import { WidgetDashboard } from './widgets/WidgetDashboard.native'
 import type { ShellTab } from '../../workspace/sections'
 
 const Swift = iOS
@@ -98,6 +99,8 @@ type FocusedShellShared = {
   setShellMenu: (menu: ShellMenu | undefined) => void
   setSelectionActions: (actions: ShellSelectionActions | undefined) => void
   setOnboardingVisible: (visible: boolean) => void
+  // Home's feed row opens the whole feed; absent when the window has no place for it
+  openFeed: (() => void) | undefined
 }
 
 const FocusedShellContext = createContext<FocusedShellShared | null>(null)
@@ -113,7 +116,7 @@ export function useFocusedShellDetailShown() {
 }
 
 function isTabPath(path: string): boolean {
-  return path === '/' || path === '/feed' || path === '/dashboard' || path === '/tasks' || path === '/code'
+  return path === '/' || path === '/feed' || path === '/dashboard' || path === '/tasks' || path === '/code' || path === '/fleet'
 }
 
 function selectShellRoster({ liveRows }: ReturnType<typeof useTeamMachineSessions>) {
@@ -169,7 +172,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
 }) {
   const [root, group] = useSegments()
   const pathname = usePathname()
-  const { top: windowTopInset } = useSafeAreaInsets()
+  const { top: windowTopInset, bottom: windowBottomInset } = useSafeAreaInsets()
   const chatsStartup = useContext(ChatsStartup)
   const coverDisplay = useCoverDisplay()
   // a regular-width window (the Duo unfolded) shows the chat beside the list.
@@ -182,7 +185,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const restoringChat = chatsStartup !== 'ready'
   const [warmTabs, setWarmTabs] = useState(0)
   useEffect(() => {
-    if (restoringChat || warmTabs === 4) return
+    if (restoringChat || warmTabs === 5) return
     const frame = requestAnimationFrame(() => startTransition(() => setWarmTabs(warmTabs + 1)))
     return () => cancelAnimationFrame(frame)
   }, [restoringChat, warmTabs])
@@ -202,12 +205,18 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const accessoryShown = !isChrome && chatsStartup !== 'deferred' && hasAccessoryRoom && !quickDictationActive
   // a phone in the retro or hardware skin trades the floating glass tab bar for the skin's solid one
   const barSkin = wide ? undefined : barSkinOf(skinId)
+  // a phone's tab bar is the dock sheet; skins, the cover display and a wide window keep the tab bar
+  const sheetDock = !wide && !barSkin && !isChrome && !coverDisplay
   const barShown = !!barSkin && !hideTabBar && !restoringChat
   const barAccessory = barShown && chatsSelected && accessoryShown
   const hasBottomAccessory = (
     accessoryShown || (isChrome && hasAccessoryRoom) || (quickDictationActive && !onboardingVisible)
   )
-  const bottomOffset = BOTTOM_CONTROL_ROW_HEIGHT + (hasBottomAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
+  // the recent-chats bar floats on its own glass above the dock sheet
+  const dockAccessory = sheetDock && chatsSelected && accessoryShown && !hideTabBar
+  const bottomOffset = sheetDock
+    ? DOCK_MIN_HEIGHT + (dockAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
+    : BOTTOM_CONTROL_ROW_HEIGHT + (hasBottomAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
   const avoidBottomBar = shellVisible && !wide && !coverDisplay
   // uikit shows the next tab before react receives its selection.
   usePipBottomAvoidance(bottomOffset, avoidBottomBar)
@@ -216,6 +225,13 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   useLayoutEffect(() => setFocusedShellCoverDisplay(coverDisplay), [coverDisplay])
 
   const newChat = useRef<(() => void) | null>(null)
+  const router = useRouter()
+  // a phone's feed is the dock's Home pane; a wide window keeps the Feed tab
+  const [dockRaise, setDockRaise] = useState<{ id: DockId }>()
+  const openFeed = useMemo(
+    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : wide ? () => void router.navigate('/feed') : undefined),
+    [router, sheetDock, wide],
+  )
   const [shellMenu, setShellMenu] = useState<ShellMenu>()
   const [selectionActions, setSelectionActions] = useState<ShellSelectionActions>()
   const openNewChat = useCallback(() => newChat.current?.(), [])
@@ -241,8 +257,9 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
       setShellMenu,
       setSelectionActions,
       setOnboardingVisible,
+      openFeed,
     }),
-    [wide, detailShown, windowTopInset, chatsStartup],
+    [wide, detailShown, windowTopInset, chatsStartup, openFeed],
   )
 
   const tabLabel = (title: string) => ({
@@ -260,7 +277,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
     <FocusedShellContext.Provider value={shared}>
       {renderTabs({
         screenOptions: {
-          ...(restoringChat && { tabBarHidden: true }),
+          ...((restoringChat || sheetDock) && { tabBarHidden: true }),
           // a pushed page's bar returns under it, with the tab, as the page closes
           tabBarHiddenTransition: 'attached',
           tabBarMinimizeBehavior: 'none',
@@ -286,12 +303,14 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
             ...tabLabel('Chats'),
             headerShown: !detailShown && !isChrome && !onboardingVisible,
             tabBarBadge: tabBadges.chats,
-            tabBarHidden: hideTabBar || restoringChat ? true : undefined,
-            tabBarBottomAccessory: accessoryShown && !barSkin ? renderAccessory : undefined,
+            tabBarHidden: sheetDock || hideTabBar || restoringChat ? true : undefined,
+            tabBarBottomAccessory: accessoryShown && !barSkin && !sheetDock ? renderAccessory : undefined,
           },
           feed: {
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Feed'),
+            // a phone keeps five tabs: its feed is Home's card row
+            ...(!wide && { href: null }),
             tabBarBadge: tabBadges.feed,
             lazy: warmTabs < 1,
           },
@@ -311,6 +330,11 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
             ...tabLabel('Code'),
             lazy: warmTabs < 4,
           },
+          fleet: {
+            ...TAB_STACK_HEADER_OPTIONS,
+            ...tabLabel('Fleet'),
+            lazy: warmTabs < 5,
+          },
         },
         listeners: {
           chats: reselect('chats'),
@@ -318,6 +342,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
           dashboard: reselect('dashboard'),
           tasks: reselect('tasks'),
           code: reselect('code'),
+          fleet: reselect('fleet'),
         },
         extra: agents.map((agent) => (
           <Tabs.Screen
@@ -334,16 +359,34 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
         )),
       })}
       {isChrome ? <ChromeDisplayBezel /> : null}
+      {dockAccessory && shellVisible && !restoringChat && !onboardingVisible ? (
+        <div {...dockAccessoryFrame} style={{ bottom: windowBottomInset + DOCK_MIN_HEIGHT - DOCK_SAFE_AREA_OVERLAP + ACCESSORY_GAP }}>
+          <Glass radius={999} interactive style={DOCK_ACCESSORY_GLASS}>{renderAccessory()}</Glass>
+        </div>
+      ) : null}
+      {sheetDock && shellVisible && !restoringChat && !onboardingVisible ? <HomeDockSheet current={DOCK_ID_BY_GROUP[group ?? ''] ?? 'home'} raise={dockRaise} /> : null}
     </FocusedShellContext.Provider>
   )
 })
 
+const DOCK_ID_BY_GROUP: Record<string, DockId> = {
+  '(chats)': 'home',
+  '(dashboard)': 'dashboard',
+  '(tasks)': 'tasks',
+  '(code)': 'code',
+  '(fleet)': 'fleet',
+  // the feed lives in Home's card row; a link straight to it keeps Home lit
+  '(feed)': 'home',
+}
+
+// a phone's feed is Home's card row, so its bar leaves the Feed tab out
+const PHONE_SECTIONS = workspaceSections.filter(({ id }) => id !== 'feed')
 const CHROME_TABS: readonly { id: ShellTab; group: string; label: string; symbol: SFSymbolName }[] = [
   { id: 'chats', group: '(chats)', label: 'Chats', symbol: 'bubble.left.and.bubble.right' },
-  { id: 'feed', group: '(feed)', label: 'Feed', symbol: 'newspaper' },
   { id: 'dashboard', group: '(dashboard)', label: 'Dashboard', symbol: 'gauge.with.dots.needle.67percent' },
   { id: 'tasks', group: '(tasks)', label: 'Tasks', symbol: 'checklist' },
   { id: 'code', group: '(code)', label: 'Code', symbol: 'chevron.left.forwardslash.chevron.right' },
+  { id: 'fleet', group: '(fleet)', label: 'Fleet', symbol: 'server.rack' },
 ]
 
 const ChromeShellTabDock = memo(function ChromeShellTabDock({
@@ -511,7 +554,7 @@ const ShellTabBar = memo(function ShellTabBar({
       {accessory ? <div {...barAccessoryRow}>{accessory}</div> : null}
       <div {...shellTabRow[skin]} role="tablist">
         <ShellTabWell skin={skin} />
-        {workspaceSections.map(({ id, label, icon }) => {
+        {PHONE_SECTIONS.map(({ id, label, icon }) => {
           const active = activeGroup === `(${id})`
           return (
             <ShellTabButton
@@ -566,6 +609,7 @@ export const FocusedChatsTab = memo(function FocusedChatsTab() {
                   onShellMenu={shared.setShellMenu}
                   onSelectionActions={shared.setSelectionActions}
                   onOnboardingChange={shared.setOnboardingVisible}
+                  onOpenFeed={shared.openFeed}
                 />
               )}
             </ChatsTabBarInset>
@@ -595,45 +639,23 @@ export const FocusedFeedTab = memo(function FocusedFeedTab() {
   )
 })
 
-function useDashboardMachines(active: boolean) {
-  const [held, setHeld] = useState<ReturnType<typeof overviewMachines>>()
-  const observe = active || !held
-  const sessions = useDashboardMachineSessions(observe)
-  const machineRows = useTeamMachineMachineRows(observe)
-  const hasRealMachines = Boolean(machineRows && machineRows.length > 0)
-  const machines = useHeldValue((previous: ReturnType<typeof overviewMachines> | undefined) => {
-    if (!machineRows || machineRows.length === 0) return previous ?? []
-    const byId = new Map(previous?.map((machine) => [machine.machineId, machine]))
-    const next = overviewMachines(sessions, machineRows).map((machine) => {
-      const before = byId.get(machine.machineId)
-      // sampling timestamps and home disk readings are only used by machine detail.
-      return before &&
-        before.label === machine.label &&
-        before.role === machine.role &&
-        before.online === machine.online &&
-        before.agentCount === machine.agentCount &&
-        before.activeCount === machine.activeCount &&
-        before.cpuIdlePercent === machine.cpuIdlePercent &&
-        before.batteryPercent === machine.batteryPercent &&
-        before.memoryAvailableBytes === machine.memoryAvailableBytes &&
-        before.diskFreeBytes === machine.diskFreeBytes
-        ? before : machine
-    })
-    return previous?.length === next.length && next.every((machine, index) => machine === previous[index])
-      ? previous : next
-  }, [hasRealMachines, machineRows, sessions])
-  if (machines !== held && (active || (!held && hasRealMachines && machines.length > 0))) setHeld(machines)
-  return held ?? machines
-}
-
 export const FocusedDashboardTab = memo(function FocusedDashboardTab() {
+  const isFocused = useIsFocused()
+  return (
+    <ShellPage active={isFocused} ground="systemGroupedBackground">
+      <WidgetDashboard active={isFocused} title="Dashboard" />
+    </ShellPage>
+  )
+})
+
+export const FocusedFleetTab = memo(function FocusedFleetTab() {
   const shared = useContext(FocusedShellContext)
   const isFocused = useIsFocused()
-  const machines = useDashboardMachines(isFocused)
+  const machines = useFleetMachines(isFocused)
   if (!shared) return null
   return (
     <ShellPage active={isFocused} ground="systemGroupedBackground">
-      <Dashboard machines={machines} active={isFocused} warm={true} title="Dashboard" />
+      <Fleet machines={machines} active={isFocused} warm={true} title="Fleet" />
     </ShellPage>
   )
 })
@@ -651,7 +673,7 @@ export const FocusedCodeTab = memo(function FocusedCodeTab() {
   const isFocused = useIsFocused()
   return (
     <ShellPage active={isFocused} ground="systemGroupedBackground">
-      <CodeView active={isFocused} warm={true} />
+      <CodeView active={isFocused} warm={true} titled />
     </ShellPage>
   )
 })
@@ -976,6 +998,9 @@ const NEW_CHAT = {
 } as const
 
 const chatsPageFrame = style(column, fill, { position: 'relative' })
+// lines up with the floating dock sheet's edges
+const dockAccessoryFrame = style({ position: 'absolute', left: DOCK_SIDE_INSET, right: DOCK_SIDE_INSET, height: ACCESSORY_HEIGHT, zIndex: 5 })
+const DOCK_ACCESSORY_GLASS = { flex: 1, flexDirection: 'row', alignItems: 'center' } as const
 const SHELL_PAGE = { flex: 1 }
 const HARDWARE_PAGE = { backgroundColor: 'transparent' }
 // the page's content stands above a skin's ground layer

@@ -739,8 +739,8 @@ pub(crate) fn adopt_children(original: &str, replacement: &str) -> Result<Vec<St
     Ok(moved)
 }
 
-/// The fresh replacement's first prompt: its original brief, then the
-/// predecessor's handoff.
+/// The fresh replacement's first prompt: the predecessor's handoff first,
+/// followed by the original brief for background.
 fn fresh_start_prompt(brief: &str, predecessor: &str, handoff: &str) -> String {
     let brief = brief.trim();
     let handoff = crate::tm_message!(
@@ -750,7 +750,7 @@ fn fresh_start_prompt(brief: &str, predecessor: &str, handoff: &str) -> String {
     if brief.is_empty() {
         handoff
     } else {
-        format!("{brief}\n\n{handoff}")
+        format!("{handoff}\n\nOriginal brief for background:\n{brief}")
     }
 }
 
@@ -7819,5 +7819,21 @@ runner:
             );
             assert!(spawn_request.tier_via_named_agent);
         }
+    }
+
+    #[test]
+    fn fresh_start_prompt_places_handoff_before_original_brief() {
+        let prompt =
+            fresh_start_prompt("Original lane brief", "s123", "Fix the active crash first.");
+        let handoff_pos = prompt
+            .find("Fix the active crash first.")
+            .expect("handoff text present");
+        let brief_pos = prompt
+            .find("Original lane brief")
+            .expect("original brief present");
+        assert!(
+            handoff_pos < brief_pos,
+            "handoff must appear ahead of the original brief:\n{prompt}"
+        );
     }
 }

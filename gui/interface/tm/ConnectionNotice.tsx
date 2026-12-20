@@ -88,7 +88,7 @@ export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel
         ? `Account ${account} is out of quota. Switch accounts or wait for reset.`
         : 'Waiting for quota reset or a handoff to another account.',
       kind: 'limit',
-      action: { label: 'View accounts', onPress: () => void router.push('/dashboard') },
+      action: { label: 'View accounts', onPress: () => void router.push('/fleet') },
     }
   }
   return {

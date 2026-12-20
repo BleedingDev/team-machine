@@ -2,7 +2,7 @@ import { One, style, systemColor, useHeaderHeight, useSafeAreaInsets, useWindowS
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
 import { Values } from 'one/values'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { downloadOrShareItem } from '~/features/share/shareDownload'
 import { useHoldFeedSession } from '~/features/tm/feed/focus'
 import { useFeedCleared } from '~/features/tm/feed/cleared'
@@ -183,43 +183,7 @@ const FeedListContent = memo(function FeedListContent({
   }, [active, entriesForFilter.length, filter, loadMore, pageRequest, paged])
   // each tile is the zoom source of the PiP card it opens: the card hides it
   // while expanded and measures it again to zoom back into its exact rect.
-  const [surfaces] = useState((): RowSurfaces => {
-    const nodes = new Map<string, HTMLDivElement>()
-    const opacities = new Map<string, Value<number>>()
-    const opacity = (key: string) => {
-      let value = opacities.get(key)
-      if (!value) {
-        value = Values.value(1)
-        opacities.set(key, value)
-      }
-      return value
-    }
-    const measure = (key: string): PipOrigin | undefined => {
-      const rect = nodes.get(key)?.getBoundingClientRect?.()
-      if (!rect || rect.width <= 0 || rect.height <= 0) return undefined
-      return {
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-        width: rect.width,
-        height: rect.height,
-      }
-    }
-    return {
-      register: (key, node) => {
-        if (!node) return
-        nodes.set(key, node)
-        return () => {
-          // a retiring grid row can outlive the new row holding this tile.
-          if (nodes.get(key) === node) nodes.delete(key)
-        }
-      },
-      opacity,
-      origin: (key) => {
-        const origin = measure(key)
-        return origin && { ...origin, source: { opacity: opacity(key), measure: () => measure(key) } }
-      },
-    }
-  })
+  const [surfaces] = useState(createRowSurfaces)
   // keep the feed mounted underneath the expanded card to retain its scroll position.
   const open = useStableCallback((entry: FeedEntry, explicitOrigin?: PipOrigin) => {
     void One.Haptics.selection()
@@ -384,6 +348,119 @@ const FeedListContent = memo(function FeedListContent({
   return title ? <TabStack title={title}>{page}</TabStack> : page
 })
 
+// Home's feed row: what needs you leads, then the newest shares, and the last
+// card opens the whole feed.
+const ROW_CARD_W = 152
+const ROW_CARD_H = 186
+// room for the cards' small shadow inside the clipping scroller
+const ROW_PAD = 10
+export const FeedCardRow = memo(function FeedCardRow({ active = true, limit = 10, onAll }: {
+  active?: boolean
+  limit?: number
+  onAll?: () => void
+}) {
+  const { entries } = useFeedState(active)
+  const cleared = useFeedCleared(active)
+  const pip = useFloatingPip()
+  const now = useNowTick(30_000, active)
+  const [surfaces] = useState(createRowSurfaces)
+  const shown = useMemo(() => {
+    const needs = filterFeedEntries(entries, cleared, 'needs-you')
+    const needed = new Set(needs.map((entry) => entry.key))
+    return [...needs, ...entries.filter((entry) => !needed.has(entry.key))].slice(0, limit)
+  }, [cleared, entries, limit])
+  const open = useStableCallback((entry: FeedEntry, explicitOrigin?: PipOrigin) => {
+    void One.Haptics.selection()
+    pip.openFeedEntry(entry, { origin: explicitOrigin ?? surfaces.origin(entry.key), presentation: 'expanded' })
+  })
+  return (
+    <div {...cardRow}>
+      {shown.map((entry) => (
+        <div key={entry.key} {...cardCell}>
+          <FeedMiniPipTile
+            entry={entry}
+            time={relativeTime(entry.timestamp, now)}
+            height={ROW_CARD_H}
+            done={isFeedCleared(entry, cleared)}
+            onOpen={open}
+            onOpenChat={openFocusedChat}
+            surfaces={surfaces}
+            flat
+          />
+        </div>
+      ))}
+      {onAll ? (
+        <button type="button" {...allCard} aria-label="All activity" onClick={onAll}>
+          <Swift.Image systemName="square.grid.2x2" swiftStyle={{ font: 'title3', foregroundStyle: systemColor.secondaryLabel }} />
+          <div {...allCardLabel}>All</div>
+        </button>
+      ) : null}
+    </div>
+  )
+})
+export const FEED_CARD_ROW_HEIGHT = ROW_CARD_H + ROW_PAD * 2
+
+const cardRow = style(row, {
+  height: ROW_CARD_H + ROW_PAD * 2,
+  gap: 10,
+  paddingInline: 16,
+  paddingBlock: ROW_PAD,
+  alignItems: 'stretch',
+  overflowX: 'auto',
+  scrollbarWidth: 'none',
+})
+const cardCell = style(column, { width: ROW_CARD_W, flexShrink: 0 })
+const allCard = style(column, {
+  width: 76,
+  flexShrink: 0,
+  gap: 6,
+  alignItems: 'center',
+  justifyContent: 'center',
+  borderRadius: 18,
+  borderWidth: 0,
+  backgroundColor: systemColor.secondarySystemFill,
+  opacity: { default: 1, active: 0.6 },
+})
+const allCardLabel = style({ fontSize: 13, lineHeight: '18px', fontWeight: '600', color: systemColor.secondaryLabel })
+
+function createRowSurfaces(): RowSurfaces {
+  const nodes = new Map<string, HTMLDivElement>()
+  const opacities = new Map<string, Value<number>>()
+  const opacity = (key: string) => {
+    let value = opacities.get(key)
+    if (!value) {
+      value = Values.value(1)
+      opacities.set(key, value)
+    }
+    return value
+  }
+  const measure = (key: string): PipOrigin | undefined => {
+    const rect = nodes.get(key)?.getBoundingClientRect?.()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return undefined
+    return {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+      width: rect.width,
+      height: rect.height,
+    }
+  }
+  return {
+    register: (key, node) => {
+      if (!node) return
+      nodes.set(key, node)
+      return () => {
+        // a retiring grid row can outlive the new row holding this tile.
+        if (nodes.get(key) === node) nodes.delete(key)
+      }
+    },
+    opacity,
+    origin: (key) => {
+      const origin = measure(key)
+      return origin && { ...origin, source: { opacity: opacity(key), measure: () => measure(key) } }
+    },
+  }
+}
+
 const GRID_PAD = 14
 const GRID_GAP = 12
 
@@ -447,6 +524,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
   onOpen,
   onOpenChat,
   surfaces,
+  flat = false,
 }: {
   entry: FeedEntry
   time: string
@@ -455,6 +533,9 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
   onOpen: (entry: FeedEntry, origin?: PipOrigin) => void
   onOpenChat: (sessionId: string) => void
   surfaces: RowSurfaces
+  // a flat tile is a plain card with a small shadow, for a ground where
+  // glass's wide ambient shadow would spread
+  flat?: boolean
 }) {
   const item = entry.share
   const originLabel = shareOriginLabel(entry.title, entry.sessionId)
@@ -535,7 +616,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
       <UI.ContextMenu.Root>
         <UI.ContextMenu.Trigger render={<div {...miniPipPress} />} onClick={open}>
           <PipSheetShadow height={height} radius={GRID_PIP_RADIUS} subtle />
-          <PipSheetGlass radius={GRID_PIP_RADIUS}>
+          <TileSheet flat={flat}>
             <div className="tm-pip-sheet-header" style={{ height: GRID_HEADER_H, right: status ? (entry.saved && (done || needsReply) ? 28 : 16) : 0 }}>
               <div {...miniPipHeader} style={done ? DONE : undefined}>
                 <PipDockedHeader title={subtitle ? { title, subtitle } : title} compact={false} />
@@ -545,7 +626,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
             <div className="tm-pip-body" style={{ ...gridBodyStyle, ...(done ? DONE : undefined) }}>
               {preview}
             </div>
-          </PipSheetGlass>
+          </TileSheet>
         </UI.ContextMenu.Trigger>
         <UI.ContextMenu.Popup>
           {onChat ? rowMenuItem('Open Chat', 'bubble.left', onChat) : null}
@@ -559,6 +640,12 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
     </div>
   )
 })
+
+function TileSheet({ flat, children }: { flat: boolean; children: ReactNode }) {
+  return flat
+    ? <div {...flatTile}>{children}</div>
+    : <PipSheetGlass radius={GRID_PIP_RADIUS}>{children}</PipSheetGlass>
+}
 
 const feedGridRowWrap = style(column, {
   paddingBottom: GRID_GAP,
@@ -580,6 +667,17 @@ const feedGridSpacer = style({
 })
 const GRID_CHROME_SCALE = 0.62
 const GRID_PIP_RADIUS = DECK_SHEET_RADIUS * GRID_CHROME_SCALE
+const flatTile = style({
+  position: 'absolute',
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+  pointerEvents: 'none',
+  overflow: 'hidden',
+  borderRadius: GRID_PIP_RADIUS,
+  backgroundColor: systemColor.secondarySystemGroupedBackground,
+})
 const GRID_HEADER_H = DECK_HEADER_H * GRID_CHROME_SCALE
 const GRID_BODY_RADIUS = PIP_BODY_RADIUS * GRID_CHROME_SCALE
 const gridBodyStyle = {

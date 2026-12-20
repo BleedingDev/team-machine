@@ -1,5 +1,5 @@
 import { useParams } from 'one'
-import { MachineScreen } from '~/interface/tm/mobile/next/Dashboard.native'
+import { MachineScreen } from '~/interface/tm/mobile/next/Fleet.native'
 
 export default function SessionMachineRoute() {
   const { machineId } = useParams<{ machineId: string }>()

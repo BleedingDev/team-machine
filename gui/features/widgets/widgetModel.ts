@@ -61,7 +61,11 @@ export type WidgetRowData = {
 export const DEFAULT_WIDGET_LAYOUTS: WidgetLayouts = {
   tasks: [{ id: 'tasks-summary', widget: 'tasks.summary', size: 'medium' }],
   code: [{ id: 'code-commits', widget: 'code.commits', size: 'medium' }],
-  dashboard: [],
+  dashboard: [
+    { id: 'fleet-summary', widget: 'fleet.summary', size: 'medium' },
+    { id: 'tasks-summary', widget: 'tasks.summary', size: 'medium' },
+    { id: 'code-commits', widget: 'code.commits', size: 'medium' },
+  ],
 }
 
 export function removePlacement(layouts: WidgetLayouts, surface: WidgetSurface, id: string): WidgetLayouts {

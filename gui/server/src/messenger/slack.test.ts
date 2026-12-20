@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SlackSocket } from './slack-transport'
@@ -41,6 +41,36 @@ describe('Slack Connect ingress authority and durability', () => {
     expect(slackRoute(privateAccount, self, { ...direct, event: { ...direct.event, user: 'UGUEST' } })).toBeNull()
     expect(slackRoute(privateAccount, self, { ...direct, event: { ...direct.event, channel: 'CSHARED' } })).toBeNull()
     expect(slackRoute(privateAccount, self, { ...direct, event: { ...direct.event, user_team: 'TEXTERNAL' } })).toBeNull()
+  })
+
+  test('shares a channel with an inbox but wakes each named bot only for tags and its threads', async () => {
+    const { state, path } = await store()
+    const inbox = { session: account.session }
+    const lead = { session: 'p123', mention: 'launch-lead' }
+    const bindings = [inbox, lead, { session: 'global:docs', mention: 'docs' }]
+    const shared = { ...account, channelAgents: { CPARTNER: bindings } }
+    async function send(ts: string, text: string, thread_ts?: string, type = 'message') {
+      const event = { type, ts, text, thread_ts, user: 'UPARTNER', team: 'TPARTNER', channel: 'CPARTNER' }
+      const targets: string[] = []
+      await acceptSlackEnvelope({ type: 'events_api', body: { ...body, event }, ack: async () => {} }, shared, self, state, async (route) => {
+        targets.push(route.sessionReference!)
+        await state.acceptInbound(route.clientMessageId)
+      })
+      return targets
+    }
+    expect(await send('1.1', 'hello, a@launch-lead.com @launch-leader')).toEqual([inbox.session])
+    expect(await send('1.2', 'hello @Launch-Lead!')).toEqual([inbox.session, lead.session])
+    expect(await send('1.3', 'follow-up', '1.2')).toEqual([inbox.session, lead.session])
+    expect(await send('1.4', 'other thread', '1.1')).toEqual([inbox.session])
+    expect(await send('1.5', '<@UWORKSPACEBOT> @docs')).toEqual([inbox.session, 'global:docs'])
+    bindings.pop()
+    expect(await send('1.6', '<@UWORKSPACEBOT> hello')).toEqual([inbox.session, lead.session])
+    expect(await send('1.6', 'hello', undefined, 'app_mention')).toEqual([])
+    expect(await send('1.7', 'hello', undefined, 'app_mention')).toEqual([inbox.session, lead.session])
+    await writeFile(join(path, '..', 'messenger-threads.json'), JSON.stringify({ 'triumph:CPARTNER:2.0:launch-lead:p123': Date.now() + 60000 }))
+    expect(await send('2.1', 'reply to an outbound post', '2.0')).toEqual([inbox.session, lead.session])
+    lead.session = 'p456'
+    expect(await send('2.2', 'after rebind', '2.0')).toEqual([inbox.session])
   })
 
   test.each(['bot_message', 'file_share'])('Socket Mode transport persists a %s message before ACK', async (subtype) => {

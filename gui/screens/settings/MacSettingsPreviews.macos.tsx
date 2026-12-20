@@ -251,6 +251,7 @@ const SECTION_SHORTCUT_STYLE: Record<ShellTab, { systemName: SFSymbolName; color
   dashboard: { systemName: 'gauge.with.dots.needle.67percent', color: '#32ADE6' },
   tasks: { systemName: 'checklist', color: '#AF52DE' },
   code: { systemName: 'chevron.left.forwardslash.chevron.right', color: '#FF375F' },
+  fleet: { systemName: 'server.rack', color: '#FFD60A' },
 }
 
 const SHORTCUT_META: readonly { id: CommandId; systemName: SFSymbolName; color: string }[] = [

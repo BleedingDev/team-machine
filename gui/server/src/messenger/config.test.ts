@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { parseMessengerConfig, slackChannelAgent, type SlackAccountConfig } from './config'
+import { parseMessengerConfig, slackBindings, type SlackAccountConfig } from './config'
 
 const config = {
   version: 1 as const,
@@ -41,10 +41,10 @@ describe('messenger config', () => {
       allowChannelPosts: false, channelAgents: { CSUNSAMA: 'global:triage-sunsama' },
     }
     const [account] = parseMessengerConfig({ version: 1, accounts: [slack] }).accounts as SlackAccountConfig[]
-    expect(slackChannelAgent(account!, 'CSUNSAMA')).toBe('global:triage-sunsama')
-    expect(slackChannelAgent(account!, 'COTHER')).toBe('global:triage')
-    expect(slackChannelAgent(account!, undefined)).toBe('global:triage')
-    for (const channelAgents of [{ DDIRECT: 'global:triage-sunsama' }, { CSUNSAMA: 'm18401' }, ['global:x']]) {
+    expect(slackBindings(account!, 'CSUNSAMA')[0]?.session).toBe('global:triage-sunsama')
+    expect(slackBindings(account!, 'COTHER')[0]?.session).toBe('global:triage')
+    expect(slackBindings(account!, undefined)[0]?.session).toBe('global:triage')
+    for (const channelAgents of [{ DDIRECT: 'global:triage-sunsama' }, { CSUNSAMA: 'unpinned-slug' }, ['global:x']]) {
       expect(() => parseMessengerConfig({ version: 1, accounts: [{ ...slack, channelAgents }] })).toThrow()
     }
   })

@@ -71,13 +71,14 @@ const commitFile = style(column, { paddingTop: 6, paddingBottom: 6 })
 
 // project identity includes its machine; root commit joins copies of the same
 // repository without merging unrelated repositories that happen to share a name.
-export function CodeView({ active = true, warm = true, sessionId }: { active?: boolean; warm?: boolean; sessionId?: string }) {
+// titled, the list is the root of the Code tab's stack, named for its repository.
+export function CodeView({ active = true, warm = true, sessionId, titled = false }: { active?: boolean; warm?: boolean; sessionId?: string; titled?: boolean }) {
   // defer offscreen Code tab queries, pace bins, and first-call Date local-tz
   // formatting past cold launch; once warmed or visited it stays mounted.
   const [ready, setReady] = useState(active || warm)
   if ((active || warm) && !ready) setReady(true)
   if (!ready) return null
-  return <CodeViewBody active={active} sessionId={sessionId} />
+  return <CodeViewBody active={active} sessionId={sessionId} titled={titled} />
 }
 
 type CodeSessionsSnapshot = {
@@ -122,7 +123,7 @@ function sameCodeSessions(a: CodeSessionsSnapshot, b: CodeSessionsSnapshot): boo
   return true
 }
 
-function CodeViewBody({ active = true, sessionId }: { active?: boolean; sessionId?: string }) {
+function CodeViewBody({ active = true, sessionId, titled }: { active?: boolean; sessionId?: string; titled: boolean }) {
   const [held, setHeld] = useState<TeamMachineBoardRows>()
   const observe = active || !held
   const meta = useTeamMachineBoardMetaRows(observe)
@@ -142,6 +143,7 @@ function CodeViewBody({ active = true, sessionId }: { active?: boolean; sessionI
     <CodeViewContent
       active={active}
       sessionId={sessionId}
+      titled={titled}
       projectRows={shown.projectRows}
       worktreeRows={shown.worktreeRows}
       machineRows={shown.machineRows}
@@ -153,6 +155,7 @@ function CodeViewBody({ active = true, sessionId }: { active?: boolean; sessionI
 const CodeViewContent = memo(function CodeViewContent({
   active = true,
   sessionId,
+  titled,
   projectRows,
   worktreeRows,
   machineRows,
@@ -160,6 +163,7 @@ const CodeViewContent = memo(function CodeViewContent({
 }: {
   active?: boolean
   sessionId?: string
+  titled: boolean
   projectRows: TeamMachineBoardRows['projectRows']
   worktreeRows: TeamMachineBoardRows['worktreeRows']
   machineRows: TeamMachineBoardRows['machineRows']
@@ -479,17 +483,17 @@ const CodeViewContent = memo(function CodeViewContent({
     [inDrawer, items.length, sessionById],
   )
   const listContentInset = useMemo(
-    () => ({ top: inDrawer ? 8 : insets.top + 8, bottom: insets.bottom + 12 }),
-    [inDrawer, insets.bottom, insets.top],
+    () => ({ top: titled ? insets.top + 8 : 8, bottom: insets.bottom + 12 }),
+    [titled, insets.bottom, insets.top],
   )
   const listRef = useRef<VirtualListHandle>(null)
   const onListScroll = useZeroListScroll(active)
   useEffect(() => {
-    if (inDrawer) return
+    if (!titled) return
     return onTabReselect('code', () => {
       listRef.current?.scrollTo({ y: -listContentInset.top, animated: true })
     })
-  }, [inDrawer, listContentInset.top])
+  }, [titled, listContentInset.top])
   const [shown, setShown] = useState(false)
   const initialRead = useZeroReadState({
     complete: git.ready,
@@ -611,7 +615,7 @@ const CodeViewContent = memo(function CodeViewContent({
       {diffSheet}
     </CodeTabActiveContext.Provider>
   )
-  if (sessionId) return content
+  if (!titled) return content
   return (
     <TabStack title={repository?.name ?? 'Code'} headerRightItems={headerRightItems}>
       {content}

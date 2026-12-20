@@ -90,6 +90,7 @@ import { OverviewGrid } from '../OverviewGrid'
 import { usePipOverlayModal } from '../SharedMobileComposer'
 import { useStaffedLanes } from '../useStaffedLanes'
 import { SlotsSheet } from './next/SlotsSheet.native'
+import { FEED_CARD_ROW_HEIGHT, FeedCardRow } from './next/FeedList.native'
 import { FleetSheet } from './overview/FleetSheet.native'
 import { FLEET_PANELS, type FleetPanel } from './overview/fleetMenu'
 import { OverviewSidebarRowsContext } from '../OverviewAdminRow'
@@ -286,6 +287,8 @@ type OverviewScreenProps = {
   onShellMenu: (menu: ShellMenu) => void
   onSelectionActions: (actions: ShellSelectionActions) => void
   onOnboardingChange: (visible: boolean) => void
+  // the feed row's last card opens the whole feed, where the window has a place for it
+  onOpenFeed: (() => void) | undefined
 }
 
 export const OverviewScreen = memo(function OverviewScreen(props: OverviewScreenProps) {
@@ -435,6 +438,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   onShellMenu,
   onSelectionActions,
   onOnboardingChange,
+  onOpenFeed,
   conformanceScenario,
   isFocused,
   boardActive,
@@ -1972,6 +1976,17 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     ),
     [buildLogoMenu, headerSearchActive]
   )
+  // the feed folds into Home as a row of cards under the title, and its last
+  // card opens the whole feed
+  const homeHeader = useMemo(
+    () => (
+      <div style={{ display: 'flex', flexDirection: 'column' }}>
+        <div style={{ height: 58, display: 'flex', flexDirection: 'column' }}>{inlineLogoHeader}</div>
+        <FeedCardRow active={boardActive} onAll={onOpenFeed} />
+      </div>
+    ),
+    [boardActive, inlineLogoHeader, onOpenFeed]
+  )
   // a phone's list hands its more menu to the shell's bar over the tabs; the
   // selected chat's actions stay in that chat's own menu.
   const shellMenu = useMemo<ShellMenu>(
@@ -2310,8 +2325,8 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
                       : bars.top + (demoMode ? DEMO_BANNER_INSET : 0),
                     bars.bottom + (isChrome ? 74 : 0),
                     hardwareSkin ? 'transparent' : (dark ? '#000000' : '#ffffff'),
-                    compactHeader && !retroHeader ? inlineLogoHeader : undefined,
-                    compactHeader && !retroHeader ? 58 : 0,
+                    compactHeader && !retroHeader ? (wide ? inlineLogoHeader : homeHeader) : undefined,
+                    compactHeader && !retroHeader ? (wide ? 58 : 58 + FEED_CARD_ROW_HEIGHT) : 0,
                   )}
                 </OverviewSidebarRowsContext>
               </div>

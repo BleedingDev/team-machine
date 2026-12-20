@@ -29,6 +29,18 @@ export const BUILTIN_WIDGETS: readonly WidgetDefinition[] = [
 </Widget>`,
     },
   },
+  {
+    id: 'fleet.summary',
+    title: 'Fleet',
+    symbol: 'server.rack',
+    data: ['fleet'],
+    sources: {
+      medium: `<Widget size="medium" title="Fleet" symbol="server.rack" to="/fleet">
+  <MetricGrid data="fleet.stats" />
+  <List data="fleet.accounts" title="Usage left" />
+</Widget>`,
+    },
+  },
 ]
 
 export const widgetDefinition = (id: string) => BUILTIN_WIDGETS.find((widget) => widget.id === id)

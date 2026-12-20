@@ -10,6 +10,7 @@ const sectionCommands = {
   'workspace.dashboard': { label: 'Dashboard', shortcut: 'Mod+3' },
   'workspace.tasks': { label: 'Tasks', shortcut: 'Mod+4' },
   'workspace.code': { label: 'Code', shortcut: 'Mod+5' },
+  'workspace.fleet': { label: 'Fleet', shortcut: 'Mod+6' },
 } as const satisfies Record<`workspace.${ShellTab}`, { label: string; shortcut: string }>
 
 export const desktopCommands = {

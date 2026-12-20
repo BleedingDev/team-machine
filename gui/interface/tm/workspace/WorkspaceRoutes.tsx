@@ -27,7 +27,7 @@ import { CodeStoreProvider } from './codeStore'
 import { FeedFocusProvider } from './feedState'
 import {
   activeChatRouteId,
-  activeDashboardRouteId,
+  activeFleetRouteId,
   requestedChatId,
   setRequestedChatId,
   activeTaskRouteId,
@@ -568,14 +568,14 @@ const MOBILE_COMMIT_ANIMATION = { animation: 'simple_push', animationDuration: 3
 
 function useWorkspaceRouteSelection(tab: ShellTab): SectionProps['selection'] {
   const router = useRouter()
-  const selectionId = useCurrent(tab === 'tasks' ? activeTaskRouteId : activeDashboardRouteId)
+  const selectionId = useCurrent(tab === 'tasks' ? activeTaskRouteId : activeFleetRouteId)
   const select = useCallback((target: string) => {
     if (tab === 'tasks') {
       void router.push({ pathname: '/task/[id]', params: { id: target } }, { scroll: false })
       return
     }
-    if (tab === 'dashboard') {
-      if (target === 'overview') void router.push('/dashboard', { scroll: false })
+    if (tab === 'fleet') {
+      if (target === 'overview') void router.push('/fleet', { scroll: false })
       else if (target.startsWith('machine:')) {
         void router.push({ pathname: '/machine/[id]', params: { id: target.slice('machine:'.length) } }, { scroll: false })
       } else if (target.startsWith('account:')) {
@@ -584,7 +584,7 @@ function useWorkspaceRouteSelection(tab: ShellTab): SectionProps['selection'] {
     }
   }, [router, tab])
   return useMemo(
-    () => (tab === 'tasks' || tab === 'dashboard' ? { id: selectionId, select } : undefined),
+    () => (tab === 'tasks' || tab === 'fleet' ? { id: selectionId, select } : undefined),
     [select, selectionId, tab],
   )
 }
@@ -598,7 +598,7 @@ function RoutedSectionView({
   View: WorkspaceSection['Sidebar']
   onOpenSession: (id: string) => void
 }) {
-  if (tab === 'tasks' || tab === 'dashboard') {
+  if (tab === 'tasks' || tab === 'fleet') {
     return <SelectedSectionView tab={tab} View={View} onOpenSession={onOpenSession} />
   }
   return <View onOpenSession={onOpenSession} routed />
@@ -609,7 +609,7 @@ function SelectedSectionView({
   View,
   onOpenSession,
 }: {
-  tab: 'tasks' | 'dashboard'
+  tab: 'tasks' | 'fleet'
   View: WorkspaceSection['Sidebar']
   onOpenSession: (id: string) => void
 }) {
