@@ -1510,7 +1510,7 @@ fn run_in_window_terms(
                 Decision::Refuse(format!(
                     "heavy window {} (`{}`) holds the simulator for this same session {}, and this quiet request runs inside heavy work, so it would wait on itself until the deadline; run the quiet step after that command ends",
                     owner.id,
-                    owner.command,
+                    owner.command_preview(),
                     owner.session.as_deref().unwrap_or_default()
                 ))
             } else if let Some(reason) = &simulator_wait {
@@ -3754,7 +3754,7 @@ fn status(all: bool, json: bool) -> Result<i32> {
                 age,
                 entry.holder_pid,
                 entry.session.as_deref().unwrap_or("-"),
-                entry.command
+                entry.command_preview()
             );
             if let Some(reason) = &entry.waiting_for {
                 println!(

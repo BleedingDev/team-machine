@@ -62,6 +62,6 @@ export const FloatingShareFolderCard = memo(function FloatingShareFolderCard({
   )
 })
 
-function folderSubtitle(item: ShareItem) {
+export function folderSubtitle(item: ShareItem) {
   return displayPath(item.path).trim() || item.subtitle || 'Shared folder'
 }

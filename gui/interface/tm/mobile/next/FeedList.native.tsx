@@ -9,10 +9,12 @@ import { useFeedCleared } from '~/features/tm/feed/cleared'
 import { isFeedCleared, type FeedEntry } from '~/features/tm/feed/model'
 import { clearFeedEntry, saveFeedEntry, useFeedState } from '~/features/tm/feed/useFeed'
 import { setFeedPinned } from '~/features/tm/feed/pins'
-import { column, fill, lines, row, singleLine, text } from '~/interface/layout'
+import { column, fill, row, singleLine, text } from '~/interface/layout'
 import { useFloatingPip } from '../../FloatingPip'
-import { DECK_HEADER_H, DECK_SHEET_RADIUS, MINI_H, MINI_W, type PipOrigin } from '../../floatingPipStack'
-import { PIP_BODY_RADIUS, PipDockedHeader, PipSheetGlass, PipSheetShadow } from '../../PipCardChrome.native'
+import { DECK_SHEET_RADIUS, type PipOrigin } from '../../floatingPipStack'
+import { pipTileShadow } from '../../PipCardChrome.native'
+import { usePipCardFace, type PipCardFaceGeometry } from '../../PipCardFace.native'
+import { FeedPipFace } from '../../feedPipFace.native'
 import { feedDayHeadings, feedShareKindLabel, filterFeedEntries, type FeedFilter as SharedFeedFilter } from '../../feedPip'
 import { PortraitSharePreview, RowExcerpt, rowExcerptOf, ShareRowPreview, shareLook, useShareDetail } from '../../ShareCard.native'
 import { HostedSymbol } from '../../HostedSymbol.native'
@@ -164,9 +166,10 @@ const FeedListContent = memo(function FeedListContent({
   const insets = useSafeAreaInsets()
   const headerHeight = useHeaderHeight()
   const { width: windowWidth, height: windowHeight } = useWindowSize()
+  const face = usePipCardFace()
   const gridMetrics = useMemo(
-    () => feedGridMetrics(windowWidth - insets.left - insets.right),
-    [insets.left, insets.right, windowWidth],
+    () => feedGridMetrics(windowWidth - insets.left - insets.right, face),
+    [face, insets.left, insets.right, windowWidth],
   )
   const entriesForFilter = useMemo(() => {
     const picked = filter === 'chat'
@@ -227,7 +230,7 @@ const FeedListContent = memo(function FeedListContent({
               key={entry.key}
               entry={entry}
               time={time}
-              height={gridMetrics.tileHeight}
+              width={gridMetrics.tileWidth}
               done={isFeedCleared(entry, cleared)}
               onOpen={open}
               onOpenChat={onOpenChat}
@@ -240,7 +243,7 @@ const FeedListContent = memo(function FeedListContent({
         </div>
       </div>
     )
-  }, [cleared, gridMetrics.columns, gridMetrics.tileHeight, onOpenChat, open, surfaces])
+  }, [cleared, gridMetrics.columns, gridMetrics.tileWidth, onOpenChat, open, surfaces])
   const listContentInset = useMemo(
     () => ({ top: grid ? 6 : 8, bottom: insets.bottom + (grid ? 12 : 0) }),
     [grid, insets.bottom],
@@ -354,13 +357,12 @@ const FeedListContent = memo(function FeedListContent({
 
 // Home's feed row: what needs you leads, then the newest shares, and the last
 // card opens the whole feed.
-const ROW_CARD_W = 152
 const ROW_CARD_H = 186
-// room for the cards' small shadow inside the clipping scroller
-const ROW_PAD = 10
-export const FeedCardRow = memo(function FeedCardRow({ active = true, limit = 10, onAll }: {
+const ROW_GAP = 10
+// room for the cards' shadow inside the clipping scroller
+const ROW_PAD = 14
+export const FeedCardRow = memo(function FeedCardRow({ active = true, onAll }: {
   active?: boolean
-  limit?: number
   onAll?: () => void
 }) {
   const { entries } = useFeedState(active)
@@ -368,11 +370,19 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, limit = 10
   const pip = useFloatingPip()
   const now = useNowTick(30_000, active)
   const [surfaces] = useState(createRowSurfaces)
+  const face = usePipCardFace()
+  const cardWidth = ROW_CARD_H * face.width / (face.headerH + face.bodyH)
+  const stride = cardWidth + ROW_GAP
+  const { width } = useWindowSize()
+  // keep a full card beyond the trailing edge and retain each viewer once reached.
+  const [revealed, setRevealed] = useState(0)
+  const faceCount = (offset: number) => Math.ceil((width + offset) / stride) + 1
+  const painted = Math.max(revealed, faceCount(0))
   const shown = useMemo(() => {
     const needs = filterFeedEntries(entries, cleared, 'needs-you')
     const needed = new Set(needs.map((entry) => entry.key))
-    return [...needs, ...entries.filter((entry) => !needed.has(entry.key))].slice(0, limit)
-  }, [cleared, entries, limit])
+    return [...needs, ...entries.filter((entry) => !needed.has(entry.key))].slice(0, 10)
+  }, [cleared, entries])
   const connection = useOptionalTeamMachineConnectionValue()
   // a report a card shows is read before its tap, so the card zooms open on the report
   // instead of an empty sheet that fills in after it lands
@@ -387,20 +397,25 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, limit = 10
     pip.openFeedEntry(entry, { origin: explicitOrigin ?? surfaces.origin(entry.key), presentation: 'expanded' })
   })
   return (
-    <div {...cardRow}>
-      {shown.map((entry) => (
-        <div key={entry.key} {...cardCell}>
-          <FeedMiniPipTile
-            entry={entry}
-            time={relativeTime(entry.timestamp, now)}
-            height={ROW_CARD_H}
-            done={isFeedCleared(entry, cleared)}
-            onOpen={open}
-            onOpenChat={openFocusedChat}
-            surfaces={surfaces}
-            flat
-          />
-        </div>
+    <div
+      {...cardRow}
+      onScroll={painted < shown.length ? (event) => {
+        const count = faceCount(Math.abs(event.currentTarget.scrollLeft))
+        if (count > painted) setRevealed(count)
+      } : undefined}
+    >
+      {shown.map((entry, index) => (
+        <FeedMiniPipTile
+          key={entry.key}
+          entry={entry}
+          paint={index < painted}
+          time={relativeTime(entry.timestamp, now)}
+          width={cardWidth}
+          done={isFeedCleared(entry, cleared)}
+          onOpen={open}
+          onOpenChat={openFocusedChat}
+          surfaces={surfaces}
+        />
       ))}
       {onAll ? (
         <button type="button" {...allCard} aria-label="All activity" onClick={onAll}>
@@ -415,14 +430,13 @@ export const FEED_CARD_ROW_HEIGHT = ROW_CARD_H + ROW_PAD * 2
 
 const cardRow = style(row, {
   height: ROW_CARD_H + ROW_PAD * 2,
-  gap: 10,
+  gap: ROW_GAP,
   paddingInline: 16,
   paddingBlock: ROW_PAD,
   alignItems: 'stretch',
   overflowX: 'auto',
   scrollbarWidth: 'none',
 })
-const cardCell = style(column, { width: ROW_CARD_W, flexShrink: 0 })
 const allCard = style(column, {
   width: 76,
   flexShrink: 0,
@@ -485,12 +499,11 @@ type FeedGridRow = {
 
 const EMPTY_GRID_ROWS: FeedGridRow[] = []
 
-function feedGridMetrics(viewportWidth: number): { columns: number; tileHeight: number } {
+function feedGridMetrics(viewportWidth: number, face: PipCardFaceGeometry): { columns: number; tileWidth: number; tileHeight: number } {
   const usable = Math.max(300, viewportWidth - GRID_PAD * 2)
   const columns = usable >= 1100 ? 5 : usable >= 800 ? 4 : usable >= 520 ? 3 : 2
   const tileWidth = (usable - GRID_GAP * (columns - 1)) / columns
-  const tileHeight = Math.round(Math.min(252, Math.max(182, tileWidth * MINI_H / MINI_W)))
-  return { columns, tileHeight }
+  return { columns, tileWidth, tileHeight: tileWidth * (face.headerH + face.bodyH) / face.width }
 }
 
 function buildFeedGridRows(
@@ -526,45 +539,36 @@ type RowSurfaces = {
   origin: (key: string) => PipOrigin | undefined
 }
 
-// a mini PiP window in the Feed grid: mirrors the minimized FloatingPipCard
-// silhouette (frosted frame, compact title/origin strip, inset rounded content
-// surface) and zooms directly into full expanded PiP from its exact rect.
+// a feed card as its PiP card drawn small: the expanded card's own header,
+// body and shadow at the card's size, scaled whole to the tile's width, so
+// opening it only grows the same picture.
 const FeedMiniPipTile = memo(function FeedMiniPipTile({
   entry,
+  paint = true,
   time,
-  height,
+  width,
   done,
   onOpen,
   onOpenChat,
   surfaces,
-  flat = false,
 }: {
   entry: FeedEntry
+  paint?: boolean
   time: string
-  height: number
+  width: number
   done: boolean
   onOpen: (entry: FeedEntry, origin?: PipOrigin) => void
   onOpenChat: (sessionId: string) => void
   surfaces: RowSurfaces
-  // a flat tile is a plain card with a small shadow, for a ground where
-  // glass's wide ambient shadow would spread
-  flat?: boolean
 }) {
+  const face = usePipCardFace()
+  const scale = width / face.width
+  const faceHeight = face.headerH + face.bodyH
+  const height = faceHeight * scale
+  const radius = DECK_SHEET_RADIUS * scale
   const item = entry.share
-  const originLabel = shareOriginLabel(entry.title, entry.sessionId)
-  const title = item?.title || originLabel || 'Share'
-  const look = item ? shareLook(item) : { symbol: 'text.bubble' as const, tint: 'systemBlue' as const }
-  const previewText = entry.question?.body || entry.body
-  const body = [entry.question?.title ?? entry.secret?.title, previewText].filter(Boolean).join('\n\n')
+  const body = [entry.question?.title ?? entry.secret?.title, entry.question?.body || entry.body].filter(Boolean).join('\n\n')
   const copyText = (item?.kind === 'url' ? item.url : item ? displayPath(item.path) : body)?.trim()
-  const distinctOrigin = originLabel && originLabel !== title ? originLabel : undefined
-  const subtitle = entry.needsReply && !done
-    ? `Needs you, ${time}`
-    : [distinctOrigin || (item && !originLabel ? feedShareKindLabel(item.kind) : undefined), time].filter(Boolean).join(', ')
-  const excerpt = useMemo(
-    () => (!item ? rowExcerptOf(previewText ?? '', entry.question?.title) : undefined),
-    [entry.question?.title, item, previewText],
-  )
   const open = () => onOpen(entry)
   const download = item ? () => void downloadOrShareItem(item) : undefined
   const bindSurface = useCallback(
@@ -599,47 +603,26 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
       ) : null}
     </div>
   ) : null
-  const preview = item ? (
-    <PortraitSharePreview item={item} look={look} containImage />
-  ) : (
-    <div {...miniPipDocStage} style={miniPipDocFade}>
-      {excerpt?.subject ? <div {...miniPipDocHeading}>{excerpt.subject}</div> : null}
-      {excerpt?.preview ? <div {...miniPipDocBody}>{excerpt.preview}</div> : null}
-      {!excerpt?.subject && !excerpt?.preview ? (
-        <div {...miniPipGlyphCenter}>
-          <HostedSymbol
-            name={entry.needsReply ? 'questionmark.bubble.fill' : look.symbol}
-            size={22}
-            color={systemColor[entry.needsReply ? 'systemOrange' : look.tint]}
-            box={28}
-          />
-        </div>
-      ) : null}
-    </div>
-  )
+  const page = item ? <PortraitSharePreview item={item} look={shareLook(item)} containImage /> : null
+  const faceStyle = useMemo(() => ({ width: face.width, height: faceHeight, transform: `scale(${scale})` }), [face.width, faceHeight, scale])
 
   return (
     <div
       {...miniPipShell}
-      style={{ height }}
+      style={{ width, height, borderRadius: radius }}
       ref={bindSurface}
       motion={surfaceMotion}
       data-testid={`feed-card:${entry.key}`}
     >
       <UI.ContextMenu.Root>
-        <UI.ContextMenu.Trigger render={<div {...miniPipPress} />} onClick={open}>
-          <PipSheetShadow height={height} radius={GRID_PIP_RADIUS} subtle />
-          <TileSheet flat={flat}>
-            <div className="tm-pip-sheet-header" style={{ height: GRID_HEADER_H, right: status ? (entry.saved && (done || needsReply) ? 28 : 16) : 0 }}>
-              <div {...miniPipHeader} style={done ? DONE : undefined}>
-                <PipDockedHeader title={subtitle ? { title, subtitle } : title} compact={false} />
-              </div>
+        <UI.ContextMenu.Trigger render={<div {...miniPipPress} style={{ borderRadius: radius }} />} onClick={open}>
+          <div {...miniPipShadow} style={{ borderRadius: radius, boxShadow: pipTileShadow(1) }} />
+          <div {...miniPipClip} style={{ borderRadius: radius, ...(done ? DONE : undefined) }}>
+            <div {...miniPipFace} style={faceStyle}>
+              {paint ? <FeedPipFace entry={entry} time={time} page={page} /> : null}
             </div>
-            {status}
-            <div className="tm-pip-body" style={{ ...gridBodyStyle, ...(done ? DONE : undefined) }}>
-              {preview}
-            </div>
-          </TileSheet>
+          </div>
+          {status}
         </UI.ContextMenu.Trigger>
         <UI.ContextMenu.Popup>
           {onChat ? rowMenuItem('Open Chat', 'bubble.left', onChat) : null}
@@ -653,12 +636,6 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
     </div>
   )
 })
-
-function TileSheet({ flat, children }: { flat: boolean; children: ReactNode }) {
-  return flat
-    ? <div {...flatTile}>{children}</div>
-    : <PipSheetGlass radius={GRID_PIP_RADIUS}>{children}</PipSheetGlass>
-}
 
 const feedGridRowWrap = style(column, {
   paddingBottom: GRID_GAP,
@@ -678,52 +655,42 @@ const feedGridSpacer = style({
   flexShrink: 1,
   flexBasis: 0,
 })
-const GRID_CHROME_SCALE = 0.62
-const GRID_PIP_RADIUS = DECK_SHEET_RADIUS * GRID_CHROME_SCALE
-const flatTile = style({
+const miniPipShell = style(column, {
+  flexShrink: 0,
+  minWidth: 0,
+})
+const miniPipPress = style(column, fill, {
+  position: 'relative',
+  minWidth: 0,
+  minHeight: 0,
+  userSelect: 'none',
+  opacity: { default: 1, active: 0.78 },
+})
+// the face is laid out at the card's size, so the clip also keeps it out of
+// the row's scroll extent
+const miniPipClip = style({
+  position: 'absolute',
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+  overflow: 'hidden',
+  pointerEvents: 'none',
+})
+const miniPipShadow = style({
   position: 'absolute',
   top: 0,
   right: 0,
   bottom: 0,
   left: 0,
   pointerEvents: 'none',
-  overflow: 'hidden',
-  borderRadius: GRID_PIP_RADIUS,
-  backgroundColor: systemColor.secondarySystemGroupedBackground,
 })
-const GRID_HEADER_H = DECK_HEADER_H * GRID_CHROME_SCALE
-const GRID_BODY_RADIUS = PIP_BODY_RADIUS * GRID_CHROME_SCALE
-const gridBodyStyle = {
-  top: GRID_HEADER_H,
-  bottom: 0,
-  borderTopLeftRadius: GRID_BODY_RADIUS,
-  borderTopRightRadius: GRID_BODY_RADIUS,
-  borderBottomLeftRadius: GRID_PIP_RADIUS,
-  borderBottomRightRadius: GRID_PIP_RADIUS,
-} as const
-const miniPipShell = style(column, {
-  flexGrow: 1,
-  flexShrink: 1,
-  flexBasis: 0,
-  minWidth: 0,
-  borderRadius: GRID_PIP_RADIUS,
-})
-const miniPipPress = style(column, fill, {
-  position: 'relative',
-  borderRadius: GRID_PIP_RADIUS,
-  minWidth: 0,
-  minHeight: 0,
-  userSelect: 'none',
-  opacity: { default: 1, active: 0.78 },
-})
-const miniPipHeader = style(column, {
+const miniPipFace = style({
   position: 'absolute',
   top: 0,
   left: 0,
-  width: `${100 / GRID_CHROME_SCALE}%`,
-  height: DECK_HEADER_H,
-  transform: `scale(${GRID_CHROME_SCALE})`,
   transformOrigin: 'top left',
+  pointerEvents: 'none',
 })
 const miniPipStatus = style(row, {
   position: 'absolute',
@@ -741,35 +708,6 @@ const miniPipAlertDot = style({
   flexShrink: 0,
   backgroundColor: systemColor.systemRed,
 })
-const miniPipDocStage = style(column, fill, {
-  padding: '8px 9px 6px',
-  gap: 4,
-  minWidth: 0,
-  minHeight: 0,
-  overflow: 'hidden',
-})
-const miniPipDocFade = {
-  maskImage: 'linear-gradient(to bottom, black 74%, transparent 100%)',
-} as const
-const miniPipDocHeading = style(text, lines[2], {
-  fontFamily: 'var(--f-family)',
-  fontSize: 10.5,
-  lineHeight: '13.5px',
-  fontWeight: 700,
-  color: systemColor.label,
-})
-const miniPipDocBody = style(text, {
-  display: 'block',
-  fontFamily: 'var(--f-family)',
-  fontSize: 9.5,
-  lineHeight: '13px',
-  color: systemColor.secondaryLabel,
-})
-const miniPipGlyphCenter = style(column, fill, {
-  alignItems: 'center',
-  justifyContent: 'center',
-})
-
 const FeedRow = memo(function FeedRow({
   entry,
   heading,

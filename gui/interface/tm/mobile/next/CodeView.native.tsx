@@ -516,7 +516,7 @@ const CodeViewContent = memo(function CodeViewContent({
       contentStyle={horizontalInset}
       header={(
         <div {...codeHeader}>
-          {inDrawer ? null : <WidgetSurfaceView surface="code" frame="card" active={active} />}
+          <WidgetSurfaceView surface="code" frame="card" active={active} />
           <div {...(hasTopSection ? (inDrawer ? drawerControlsBeforeDirty : tabControlsBeforeDirty) : (inDrawer ? drawerControls : tabControls))}>
             {inDrawer ? (
               <div {...codeControlsRow}>

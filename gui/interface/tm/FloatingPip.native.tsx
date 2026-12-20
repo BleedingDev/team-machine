@@ -15,7 +15,7 @@ import { SliceStore } from '~/features/tm/sliceStore'
 import { useTeamMachineConnectionValue } from '~/features/tm/store'
 import { registerPipDismiss } from './mobile/pipDismiss'
 import { FloatingFileCard } from './FloatingFileCard'
-import { FloatingFeedCard, ShareCaption } from './FloatingFeedCard.native'
+import { FloatingFeedCard } from './FloatingFeedCard.native'
 import { FloatingPipCard } from './FloatingPipCard.native'
 import { clearFeedEntry, saveFeedEntry, useFeedEntry, useFeedState } from '~/features/tm/feed/useFeed'
 import { markInboxRead } from '~/features/tm/inbox/inboxActions'
@@ -46,6 +46,9 @@ import {
   PULL_DETACH_DISTANCE,
   RETURNING_PEEK_HANDOFF_MS,
   computeTuckedSlotTarget,
+  deckActionsCompact,
+  deckExpandedFrame,
+  deckHeaderHeight,
   resetPipRowMotion,
   type FloatingDeckSlot,
   type FloatingPipStackPosition,
@@ -55,6 +58,8 @@ import {
   type PipOrigin,
   type SessionPipDescriptor,
 } from './floatingPipStack'
+import { PipCardFaceContext } from './PipCardFace.native'
+import { feedShareCaption } from './feedPipFace.native'
 import {
   HIDDEN_LEFT,
   HIDDEN_NONE,
@@ -388,6 +393,13 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
   )
   const screenRef = useLatestRef(screen)
   const dockInsetsRef = useLatestRef(dockInsets)
+  const faceFrame = deckExpandedFrame(screen, dockInsets)
+  const faceHeaderH = deckHeaderHeight(screen)
+  const faceCompact = deckActionsCompact(screen)
+  const cardFace = useMemo(
+    () => ({ width: faceFrame.w, headerH: faceHeaderH, bodyH: faceFrame.h, compact: faceCompact }),
+    [faceCompact, faceFrame.h, faceFrame.w, faceHeaderH]
+  )
 
   // composer follower: a bottom-docked deck clears the composer when their
   // horizontal frames overlap, including the corner glass above it. the composer rests at
@@ -1562,6 +1574,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
   return (
     <PipAvoidanceContext.Provider value={setAvoidance}>
     <FloatingPipContext.Provider value={api}>
+    <PipCardFaceContext.Provider value={cardFace}>
       <FeedMirror feedRef={feedRef} onSavedEntriesChange={syncSavedItems} />
       {children}
       {items.length > 0 || savedDeckActive || sessionDescriptor || trashOverlay.active ? (
@@ -1730,6 +1743,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
           {trashOverlay.overlay}
         </Portal>
       ) : null}
+    </PipCardFaceContext.Provider>
     </FloatingPipContext.Provider>
     </PipAvoidanceContext.Provider>
   )
@@ -2038,10 +2052,7 @@ const LiveFeedCard = memo(function LiveFeedCard({
   const entry = useFeedEntry(item.id) ?? item.entry
   const share = item.entry.share ?? entry.share
   const surface = shareFloatingSurface(share)
-  const caption = useMemo(
-    () => (share && surface && (entry.body || entry.imageIds?.length) ? <ShareCaption entry={entry} topInset={entry.question ? 0 : 20} /> : undefined),
-    [entry, share, surface]
-  )
+  const caption = useMemo(() => feedShareCaption(entry, share, surface), [entry, share, surface])
   const webSite = useMemo(
     () => (share && surface === 'web' ? shareOption?.site ?? siteForShareUrl(share) : undefined),
     [share, shareOption?.site, surface]

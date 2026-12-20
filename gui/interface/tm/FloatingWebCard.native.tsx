@@ -47,16 +47,8 @@ export const FloatingWebCard = memo(function FloatingWebCard({ site, proxyUrl, o
   }, [site.id, site.url, proxyUrl])
 
   // the band names the SITE, which does not change as you browse.
-  const bandTitle = useMemo(() => {
-    // parseSiteUrl fills an absent port with the scheme default and uses 0 for a
-    // url that would not parse, so a shared public url reads "github.com:443"
-    // unless those are dropped. Only a real port is part of a site's identity.
-    const implicitPort = site.port === 0 || site.port === (site.scheme === 'https' ? 443 : 80)
-    return {
-      title: site.title || site.host,
-      subtitle: implicitPort ? site.host : `${site.host}:${site.port}`,
-    }
-  }, [site.title, site.host, site.port, site.scheme])
+  const { title: siteTitle, host, port, scheme } = site
+  const bandTitle = useMemo(() => siteBandTitle({ title: siteTitle, host, port, scheme }), [host, port, scheme, siteTitle])
 
   const handleDownload = useCallback(() => {
     const url = displayedUrl || site.url
@@ -117,3 +109,14 @@ export const FloatingWebCard = memo(function FloatingWebCard({ site, proxyUrl, o
     </FloatingPipCard>
   )
 })
+
+export function siteBandTitle(site: Pick<Site, 'title' | 'host' | 'port' | 'scheme'>) {
+  // parseSiteUrl fills an absent port with the scheme default and uses 0 for a
+  // url that would not parse, so a shared public url reads "github.com:443"
+  // unless those are dropped. Only a real port is part of a site's identity.
+  const implicitPort = site.port === 0 || site.port === (site.scheme === 'https' ? 443 : 80)
+  return {
+    title: site.title || site.host,
+    subtitle: implicitPort ? site.host : `${site.host}:${site.port}`,
+  }
+}

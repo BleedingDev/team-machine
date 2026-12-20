@@ -33,6 +33,6 @@ export const WidgetDashboard = memo(function WidgetDashboard({ active, title }: 
   return title ? <TabStack title={title} headerRightItems={editItems}>{page}</TabStack> : page
 })
 
-const scroll = style(column, { flex: 1, overflowY: 'auto', backgroundColor: systemColor.systemGroupedBackground })
+const scroll = style(column, { flex: 1, overflowY: 'auto' })
 const pageRoot = style(column, { gap: 18, paddingInline: 16 })
 const emptyText = style({ paddingInline: 4, paddingTop: 24, fontSize: 17, lineHeight: '22px', color: systemColor.secondaryLabel })

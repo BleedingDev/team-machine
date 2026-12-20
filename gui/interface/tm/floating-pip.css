@@ -65,10 +65,6 @@
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
 }
 
-.tm-pip-shadow-inline {
-  box-shadow: 0 2px 6px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.22));
-}
-
 .tm-pip-sheet-header {
   position: absolute;
   top: 0;

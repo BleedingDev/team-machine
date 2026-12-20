@@ -298,7 +298,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
     markChatMilestone(routeId, 'mounted')
     const frame = requestAnimationFrame(() => {
       markChatMilestone(routeId, 'firstFrame')
-      // keep sheet setup out of the chat's initial render.
+      // keep menus and custom dock setup out of the chat's initial render.
       startTransition(() => setDockReady(true))
     })
     return () => cancelAnimationFrame(frame)
@@ -492,7 +492,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
   // the dock stays put under an open pip: the deck stops at its top instead.
   // on the iPhone Duo's folded cover display, the chat lives inside the tabs
   // stack where the native side rail already holds every tab.
-  const dockShown = !sidebar && !coverDisplay && (startup || dockReady) && isFocused && !whatsNewOpen
+  const dockShown = !sidebar && !coverDisplay && (!customDock || startup || dockReady) && isFocused && !whatsNewOpen
   // the glass dock is the phone's dock sheet, which declares its own pip avoidance
   usePipSheetAvoidance((barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT) + insets.bottom, dockShown && customDock)
   const [composerLaidOut, setComposerLaidOut] = useState(false)
@@ -2206,8 +2206,10 @@ const BoardDock = memo(function BoardDock({
 }) {
   // past one row's worth the dock pages sideways, a page of icons per swipe,
   // so the bar keeps the tab bar's spacing however many views it holds.
-  const [width, setWidth] = useState(0)
-  const [host, setHost] = useState<HTMLDivElement | null>(null)
+  // the resting sheet lays out at window width. render its pages on the first commit,
+  // then follow the host as the sheet resizes or the dock moves into a sidebar.
+  const [width, setWidth] = useState(useWindowSize().width)
+  const measureDock = useSize((w) => { if (w) setWidth(Math.floor(w)) })
   const onDockLayout = useContext(StartupDockLayout)
   const pressStart = useContext(DockPressStart)
   const dockLayoutRef = useSize((width, height) => {
@@ -2222,12 +2224,6 @@ const BoardDock = memo(function BoardDock({
   useLayoutEffect(() => {
     if (width && chosenPage) scroll.current?.scrollTo({ x: width * chosenPage, y: 0, animated: false })
   }, [chosenPage, width])
-  useLayoutEffect(() => {
-    if (!host) return
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry!.contentRect.width)))
-    observer.observe(host)
-    return () => observer.disconnect()
-  }, [host])
   const skinId = useAppSkinId()
   // retro keys the resting dock only; the hardware console keeps its keys raised too,
   // latching the chosen view
@@ -2301,16 +2297,14 @@ const BoardDock = memo(function BoardDock({
   const last = pages[pages.length - 1]!
   if (barSkin) for (let i = last.length; i < DOCK_PAGE; i++) last.push(<div key={`slot-${i}`} style={RETRO_EMPTY_SLOT} />)
   return (
-    <div ref={setHost} {...dockHost} style={barSkin ? { height: TAB_ROW_HEIGHT[barSkin] } : style}>
+    <div ref={measureDock} {...dockHost} style={barSkin ? { height: TAB_ROW_HEIGHT[barSkin] } : style}>
       <UI.Scroll ref={scroll} axis="x" paging showsHorizontalScrollIndicator={false} style={barSkin ? { height: TAB_ROW_HEIGHT[barSkin] } : DOCK_SCROLL} data-testid="next-board-views">
-        {width
-          ? pages.map((page, index) => (
-              <div key={index} ref={onDockLayout && index === chosenPage ? dockLayoutRef : undefined} {...(barSkin ? shellTabRow[barSkin] : viewBar)} role="tablist" style={{ width }}>
-                {barSkin ? <ShellTabWell skin={barSkin} /> : null}
-                {page}
-              </div>
-            ))
-          : null}
+        {pages.map((page, index) => (
+          <div key={index} ref={onDockLayout && index === chosenPage ? dockLayoutRef : undefined} {...(barSkin ? shellTabRow[barSkin] : viewBar)} role="tablist" style={{ width }}>
+            {barSkin ? <ShellTabWell skin={barSkin} /> : null}
+            {page}
+          </div>
+        ))}
       </UI.Scroll>
     </div>
   )

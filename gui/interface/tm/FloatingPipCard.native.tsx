@@ -53,7 +53,7 @@ import {
 import { useLatestRef, useStableCallback } from './useStableCallback'
 import { PortalHost } from '~/interface/platform/overlayPortals'
 import { ease } from './ease'
-import { PIP_BODY_RADIUS, PipDockedHeader, PipDeckHeader, PipDockClose, PipSheetGlass, PipSheetShadow, ThrowBadges } from './PipCardChrome.native'
+import { PIP_BODY_RADIUS, PipDockedHeader, PipDeckHeader, PipDockClose, PipSheetGlass, PipSheetShadow, pipTileShadow, ThrowBadges } from './PipCardChrome.native'
 const STACK_PEEK_LIFT = 8
 const STACK_PEEK_SHRINK = 0.06
 const STACK_PEEK_TILT = -0.0175
@@ -71,7 +71,19 @@ const ZOOM_SPRING = { damping: 30, stiffness: 240, mass: 1.05 }
 const RETURN_CROSSFADE = 0.3
 // the return is within 1% of its row and fully faded here; the spring's own rest test runs 230ms longer.
 const ZOOM_RETURN_MS = 380
+const ENTRY_SHADOWS = {
+  position: 'absolute',
+  top: 0,
+  left: 0,
+  right: 0,
+  pointerEvents: 'none',
+} as const
+const ENTRY_SHADOW = { bottom: 0, borderRadius: DECK_SHEET_RADIUS } as const
 const ENTRY_CLIP = {
+  position: 'absolute',
+  top: 0,
+  left: 0,
+  right: 0,
   overflow: 'hidden',
   borderRadius: DECK_SHEET_RADIUS,
 } as const
@@ -231,11 +243,18 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     setLastArrival(arrival)
     setMinimized(!arrivalExpanded)
   }
-  // a preloaded neighbor keeps its body through promotion. wait for the slide
-  // before mounting a new neighbor and for the dock spring before releasing it.
-  const preload = deckExpanded && !stackActive && stackDepth === 1
+  // the card behind the front one keeps its body, docked or open, so it is
+  // drawn when the deck opens and through promotion. wait for the slide before
+  // mounting a new neighbor and for the dock spring before releasing it.
+  const preload = !stackActive && stackDepth === 1
   const [keepExpandedTree, setKeepExpandedTree] = useState(!minimized)
   if (!minimized && !keepExpandedTree) setKeepExpandedTree(true)
+  // the front card a new card opens over keeps its body as it steps back
+  const [wasStackActive, setWasStackActive] = useState(stackActive)
+  if (stackActive !== wasStackActive) {
+    setWasStackActive(stackActive)
+    if (!stackActive && stackDepth === 1 && !keepExpandedTree) setKeepExpandedTree(true)
+  }
   useEffect(() => {
     if (!minimized || keepExpandedTree === preload) return
     const timer = setTimeout(() => setKeepExpandedTree(preload), preload ? 220 : 320)
@@ -386,11 +405,15 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       void enterFade.setSource(ease(1, 160))
       return
     }
+    // a card grown out of a tile starts as that tile's picture, so it shows at once
+    const startFade = entry.width && entry.height ? 1 : 0.35
     Values.batch(() => {
       enter.set(0)
-      enterFade.set(0.35)
+      enterFade.set(startFade)
     })
     const start = () => Values.batch(() => {
+      // the tile stays until the card has painted its picture over it
+      entry.source?.opacity.set(0)
       void enterFade.setSource(ease(1, 115))
       void enter.setSource(Values.spring(1, ZOOM_SPRING)).then((finished) => {
         if (finished && lastEntry.current === entry) setSettledOrigin(entry)
@@ -411,9 +434,12 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   useLayoutEffect(() => () => zoomSource?.opacity.set(1), [zoomSource])
   useLayoutEffect(() => {
     if (!zoomSource) return
-    if (stackActive && !minimized) zoomSource.opacity.set(0)
+    // a card still waiting to grow out of the tile hides it when it starts
+    if (stackActive && !minimized) {
+      if (enter.get() === 1) zoomSource.opacity.set(0)
+    }
     else if (zoomSource.opacity.get() < 1) void zoomSource.opacity.setSource(ease(1, 160))
-  }, [minimized, stackActive, zoomSource])
+  }, [enter, minimized, stackActive, zoomSource])
   const zoomBack = useStableCallback((finish: () => void) => {
     if (returning) return true
     const to = !minimized && stackActive ? zoomSource?.measure() : undefined
@@ -439,23 +465,29 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       })
     })
   }, [archiveKey, archiveProgress, enter, returning, stackCount, stackKey, zoomSource])
-  const [enterMotion, enterContentsMotion] = useMemo(() => {
-    if (!genie) return [{ opacity: enterFade }, undefined] as const
-    const { add, clamp, divide, max, multiply, subtract } = Values
+  const [enterMotion, entryClipMotion, entryShadowMotion] = useMemo(() => {
+    if (!genie) return [{ opacity: enterFade }, undefined, undefined] as const
+    const { add, clamp, multiply, subtract } = Values
     const remaining = subtract(1, enter)
     const x = multiply(remaining, genie.dx)
     const y = multiply(remaining, genie.dy)
     const opacity = returning ? clamp(multiply(enter, 1 / RETURN_CROSSFADE), 0, 1) : enterFade
     if (genie.kind === 'rect') {
-      const initialScaleX = Math.min(1, genie.width / ef.w)
-      const initialScaleY = Math.min(1, genie.height / frameH)
-      const scaleX = max(0.01, add(initialScaleX, multiply(enter, 1 - initialScaleX)))
-      const scaleY = max(0.01, add(initialScaleY, multiply(enter, 1 - initialScaleY)))
-      // outer clip matches the exact source tile rect on the compositor; inner contents
-      // scale uniformly at scaleX (zero aspect distortion) while clipping cleanly in Y.
-      return [{ opacity: returning ? opacity : undefined, x, y, scaleX, scaleY }, { scaleY: divide(scaleX, scaleY) }] as const
+      // the tile is this card drawn small and cut at the tile's height: one
+      // scale grows it whole while the cut opens to the full card.
+      const fromScale = Math.min(1, genie.width / ef.w)
+      const fromHeight = Math.min(frameH, genie.height / fromScale)
+      const scale = add(fromScale, multiply(enter, 1 - fromScale))
+      const height = add(fromHeight, multiply(enter, frameH - fromHeight))
+      const shown = clamp(enter, 0, 1)
+      // the tile's shadow hands over to the card's as it grows
+      return [
+        { opacity: returning ? opacity : undefined, x, y, scale },
+        { height },
+        { fromScale, tile: { opacity: subtract(1, shown) }, card: { opacity: shown } },
+      ] as const
     }
-    return [{ opacity, x, y, scale: add(0.35, multiply(enter, 0.65)) }, undefined] as const
+    return [{ opacity, x, y, scale: add(0.35, multiply(enter, 0.65)) }, undefined, undefined] as const
   }, [ef.w, enter, enterFade, frameH, genie, returning])
 
   // cards behind blend their fan and row layouts with the presented card's morph.
@@ -1397,9 +1429,24 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       <div className="tm-pip-viewport" style={viewportStyle}>
         <div className="tm-pip-card" style={cardStyle} motion={motion.card}>
           <div className="tm-pip-entry" style={genie?.kind === 'rect' ? { transformOrigin: 'top center' } : undefined} motion={enterMotion}>
-            <PipSheetShadow height={frameH} motion={motion.sheet} />
-            <div className="tm-pip-entry" style={clipping ? ENTRY_CLIP : undefined}>
-            <div ref={setFill} className="tm-pip-fill" motion={enterContentsMotion}>
+            {clipping && entryShadowMotion ? (
+              <div style={ENTRY_SHADOWS} motion={entryClipMotion}>
+                <div
+                  className="tm-pip-sheet"
+                  style={{ ...ENTRY_SHADOW, boxShadow: pipTileShadow(entryShadowMotion.fromScale) }}
+                  motion={entryShadowMotion.tile}
+                />
+                <div className="tm-pip-sheet tm-pip-shadow" style={ENTRY_SHADOW} motion={entryShadowMotion.card} />
+              </div>
+            ) : (
+              <PipSheetShadow height={frameH} motion={motion.sheet} />
+            )}
+            <div
+              className={clipping ? undefined : 'tm-pip-entry'}
+              style={clipping ? ENTRY_CLIP : undefined}
+              motion={clipping ? entryClipMotion : undefined}
+            >
+            <div ref={setFill} className="tm-pip-fill" style={clipping ? { bottom: 'auto', height: frameH } : undefined}>
               <div
                 className="tm-pip-sheet"
                 style={{

@@ -30,21 +30,19 @@ export const pipSheetFill = { position: 'absolute', top: 0, right: 0, bottom: 0,
 export function PipSheetShadow({
   height,
   radius = DECK_SHEET_RADIUS,
-  subtle,
   motion,
 }: {
   height: number
   radius?: number
-  subtle?: boolean
   motion?: MotionStyle
 }) {
-  return (
-    <div
-      className={subtle ? 'tm-pip-sheet tm-pip-shadow-inline' : 'tm-pip-sheet tm-pip-shadow'}
-      style={{ height, borderRadius: radius }}
-      motion={motion}
-    />
-  )
+  return <div className="tm-pip-sheet tm-pip-shadow" style={{ height, borderRadius: radius }} motion={motion} />
+}
+
+// the shadow a card drawn small as a tile casts, for a layer drawn at `scale`
+// so it lands at the tile's size
+export function pipTileShadow(scale: number) {
+  return `0 ${4 / scale}px ${12 / scale}px light-dark(rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.45))`
 }
 
 export function PipSheetGlass({ children, radius = DECK_SHEET_RADIUS }: { children?: ReactNode; radius?: number }) {

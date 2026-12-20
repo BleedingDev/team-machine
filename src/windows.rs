@@ -535,6 +535,16 @@ impl WindowState {
 }
 
 impl WindowEntry {
+    pub(crate) fn command_preview(&self) -> String {
+        let prefix: String = self.command.chars().take(121).collect();
+        let (preview, truncated) = crate::mailbox::truncate_preview(&prefix, 120);
+        let mut command = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+        if truncated || command != self.command {
+            command.push_str(" (full command: tm machine windows --json)");
+        }
+        command
+    }
+
     fn heavy_barrier(&self) -> bool {
         self.kind == WindowKind::Heavy && !self.unavailable && !light_heavy(self)
     }
@@ -2245,17 +2255,10 @@ fn simulator_claim_outranks(
 }
 
 fn holder_label(entry: &WindowEntry) -> String {
-    let prefix: String = entry.command.chars().take(121).collect();
-    let (preview, truncated) = crate::mailbox::truncate_preview(&prefix, 120);
-    let command = preview.split_whitespace().collect::<Vec<_>>().join(" ");
-    let details = if truncated || command != entry.command {
-        " (full command: tm machine windows --json)"
-    } else {
-        ""
-    };
+    let command = entry.command_preview();
     match &entry.session {
-        Some(session) => format!("{session}: {command}{details}"),
-        None => format!("pid {}: {command}{details}", entry.holder_pid),
+        Some(session) => format!("{session}: {command}"),
+        None => format!("pid {}: {command}", entry.holder_pid),
     }
 }
 

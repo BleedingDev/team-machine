@@ -145,7 +145,7 @@ export const FloatingShareFileCard = memo(function FloatingShareFileCard({
   )
 })
 
-function secondaryPathLabel(item: ShareItem) {
+export function secondaryPathLabel(item: ShareItem) {
   const parent = parentPath(item.path)
   return parent || item.mimeType || 'Shared file'
 }
