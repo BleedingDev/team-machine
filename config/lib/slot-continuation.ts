@@ -13,7 +13,9 @@ type SlotTask = {
 
 type SlotInput = {
   lane: string
+  lead?: { id?: string; slug?: string | null }
   live_slugs: string[]
+  fleet_complete?: boolean
   tasks: SlotTask[]
   status: Record<string, string>
 }
@@ -34,6 +36,8 @@ export function continueSlotWorker(
   const lane = slots.tasks.find((task) => task.id === slots.lane)
   if (!lane) return null
   const live = new Set(slots.live_slugs)
+  if (slots.lead?.slug) live.add(slots.lead.slug)
+  const endedAssigneesEmpty = slots.fleet_complete !== false
   const nested = new Set(worker.nested_lanes)
   const children = new Map<string | null, SlotTask[]>()
   for (const task of slots.tasks) {
@@ -47,6 +51,7 @@ export function continueSlotWorker(
   const manuallyBlocked = (task: SlotTask) => task.status === 'blocked' && !task.blocked_by.length
   const available = (task: SlotTask) => !task.assignees.length
     || (task.assignees.length === 1 && task.assignees[0] === worker.slug)
+    || (endedAssigneesEmpty && task.assignees.every((assignee) => assignee === worker.slug || !live.has(assignee)))
   const readyPieces = (task: SlotTask) => {
     let pieces = (children.get(task.id) ?? [])
       .filter((piece) => !piece.claimed_by && available(piece) && !manuallyBlocked(piece))

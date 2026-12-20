@@ -494,7 +494,7 @@ pub(crate) fn lock_session_custody(id: &str) -> Result<fs::File> {
     use std::os::fd::AsRawFd;
     paths::validate_session_id(id)?;
     let dir = paths::state_dir()?.join("resume-custody");
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -512,7 +512,7 @@ pub(crate) fn begin_for_session(token: &str, id: Option<&str>) -> Result<Pending
     validate_token(token)?;
     let _lock = lock_session_custody(id)?;
     let directory = paths::state_dir()?.join("resume-custody").join(id);
-    fs::create_dir_all(&directory)?;
+    fs::create_dir_all(&directory).with_context(|| format!("create {}", directory.display()))?;
     let marker = directory.join(token);
     let created = create_new(&marker, &token)?;
     let result = begin(token);

@@ -3060,10 +3060,13 @@ fn series_ready(series: &TaskRecord, lane: &str, slug: &str) -> bool {
         && series_matches_slug(series, slug)
 }
 
-fn piece_available(task: &TaskRecord, slug: &str) -> bool {
+fn piece_available(task: &TaskRecord, slug: &str, live_slugs: &BTreeSet<String>) -> bool {
     (task.status != TaskStatus::Blocked || !task.blockers().is_empty())
         && task.claimed_by.is_none()
-        && (task.assignees.is_empty() || task.assignees.as_slice() == [slug])
+        && task
+            .assignees
+            .iter()
+            .all(|assignee| assignee == slug || !live_slugs.contains(assignee.as_str()))
 }
 
 impl SeriesFence {
@@ -3133,7 +3136,7 @@ impl SeriesFence {
             !lane.status.is_terminal() && lane.status != TaskStatus::Blocked,
             "task slot lane changed during launch"
         );
-        let named_lead = if remote {
+        let (named_lead, lead_slug) = if remote {
             let lead = read_slot_session(lead_id)?.context("remote task slot lead is missing")?;
             let named =
                 current_rule.names_lead(lead_id, lead.slug.as_deref(), lead.agent.as_deref());
@@ -3144,7 +3147,7 @@ impl SeriesFence {
                     && (named || owns_ref(&lane, lead_id, lead.slug.as_deref())),
                 "remote task slot lead changed or paused during launch"
             );
-            named
+            (named, lead.slug)
         } else {
             let lead = session::load_record_readonly(lead_id)?;
             let named =
@@ -3155,7 +3158,7 @@ impl SeriesFence {
                     && !crate::pause::is_paused(&lead)?,
                 "task slot lead changed or paused during launch"
             );
-            named
+            (named, lead.slug)
         };
         ensure!(
             current_rule.permits_pending_launch(
@@ -3171,6 +3174,7 @@ impl SeriesFence {
             .map(|id| tasks::load_record_for_read(dir, id))
             .collect::<Result<Vec<_>>>()?;
         let piece_ids: HashSet<_> = children.iter().map(|piece| piece.id.as_str()).collect();
+        let mut live_slugs_cache: Option<BTreeSet<String>> = None;
         let mut checked = HashSet::new();
         for task in std::iter::once(&lane)
             .chain(std::iter::once(series))
@@ -3178,9 +3182,35 @@ impl SeriesFence {
         {
             let is_piece = piece_ids.contains(task.id.as_str());
             if is_piece {
+                let available = if task.status.is_terminal() {
+                    true
+                } else if task.assignees.is_empty() || task.assignees.as_slice() == [requested_slug]
+                {
+                    (task.status != TaskStatus::Blocked || !task.blockers().is_empty())
+                        && task.claimed_by.is_none()
+                } else {
+                    let live = match &live_slugs_cache {
+                        Some(live) => live,
+                        None => {
+                            let sessions = local_live_sessions()?;
+                            let fleet = read_fleet_live_sessions()
+                                .filter(|census| census.complete)
+                                .context("cannot verify fleet slot workers for piece assignee")?;
+                            let mut slugs: BTreeSet<String> =
+                                live_slugs(&sessions, &fleet.sessions)
+                                    .into_iter()
+                                    .map(str::to_owned)
+                                    .collect();
+                            if let Some(slug) = lead_slug.as_deref() {
+                                slugs.insert(slug.to_owned());
+                            }
+                            live_slugs_cache.insert(slugs)
+                        }
+                    };
+                    piece_available(task, requested_slug, live)
+                };
                 ensure!(
-                    task.parent_id.as_deref() == Some(&series.id)
-                        && (task.status.is_terminal() || piece_available(task, requested_slug)),
+                    task.parent_id.as_deref() == Some(&series.id) && available,
                     "series piece `{}` changed during launch",
                     task.id
                 );
@@ -3984,7 +4014,18 @@ fn next_work(
         .chain(terminal.iter().map(|id| (id.as_str(), TaskStatus::Done)))
         .collect();
     let sessions = local_live_sessions()?;
-    let fleet = read_fleet_live_sessions().map_or_else(Vec::new, |census| census.sessions);
+    let fleet_census = read_fleet_live_sessions();
+    let fleet_complete = fleet_census.as_ref().is_some_and(|census| census.complete);
+    let fleet = fleet_census
+        .as_ref()
+        .map_or(&[][..], |census| census.sessions.as_slice());
+    let mut live: BTreeSet<String> = live_slugs(&sessions, fleet)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if let Some(lead_slug) = lead.slug.as_deref() {
+        live.insert(lead_slug.to_owned());
+    }
     let plan: Option<Continuation> = staff(
         rule,
         &serde_json::json!({
@@ -3994,7 +4035,8 @@ fn next_work(
             "machine": lead.machine_id, "lead": {"id": lead.id, "slug": lead.slug},
             "execution_target": rule.execution_target, "execution_targets": [],
             "shared_execution_target": null, "now_ms": session::now_ms(), "status": status,
-            "tasks": facts, "workers": [], "live_slugs": live_slugs(&sessions, &fleet),
+            "tasks": facts, "workers": [], "live_slugs": live_slugs(&sessions, fleet),
+            "fleet_complete": fleet_complete,
             "starting": [], "launches": {}, "last_error": null,
             "finishing": {"id": worker_id, "slug": slug, "nested_lanes": nested_lanes},
         }),
@@ -4021,6 +4063,21 @@ fn next_work(
     };
     for work in ready {
         let (series, brief) = brief(&work)?;
+        let stale_assignees: Vec<String> = if fleet_complete
+            && series
+                .assignees
+                .iter()
+                .all(|assignee| assignee == slug || !live.contains(assignee.as_str()))
+        {
+            series
+                .assignees
+                .iter()
+                .filter(|assignee| assignee.as_str() != slug)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let claimed = tasks::claim_with_patch_when(
             dir,
             &series.id,
@@ -4028,12 +4085,16 @@ fn next_work(
             None,
             tasks::TaskPatch {
                 add_assignees: vec![slug.to_string()],
+                remove_assignees: stale_assignees.clone(),
                 ..Default::default()
             },
             false,
             &|current| {
+                let assignees_ok = current.assignees.is_empty()
+                    || current.assignees.as_slice() == [slug]
+                    || (!stale_assignees.is_empty() && current.assignees == series.assignees);
                 ensure!(
-                    (current.assignees.is_empty() || current.assignees.as_slice() == [slug])
+                    assignees_ok
                         && current.labels == series.labels
                         && current.blockers() == series.blockers()
                         && series_ready(
@@ -4455,10 +4516,9 @@ mod tests {
             .unwrap();
         assert!(series_ready(resumed.task, "t-lane", "worker"));
         assert!(
-            resumed
-                .children
-                .iter()
-                .any(|piece| piece.id == "t-z" && piece_available(piece, "worker"))
+            resumed.children.iter().any(
+                |piece| piece.id == "t-z" && piece_available(piece, "worker", &BTreeSet::new())
+            )
         );
 
         rows[3] = row(
@@ -4629,6 +4689,180 @@ mod tests {
         assert_eq!(taken.assignees, vec!["worker".to_string()]);
         assert!(load(&next_piece.id).claimed_by.is_none());
         assert!(load(&labeled.id).claimed_by.is_none());
+    }
+
+    #[test]
+    fn ended_assignees_are_treated_as_empty_when_staffing_and_continuing() {
+        let (_guard, home) = crate::test_env::EnvGuard::isolated_home();
+        crate::test_loopback::serve_idle_fleet();
+        let dir = home.path().join("tasks");
+        fs::create_dir_all(&dir).unwrap();
+        let create = |title: &str, parent: Option<&str>, assignees: &[&str]| {
+            tasks::create(
+                &dir,
+                None,
+                tasks::TaskPatch {
+                    title: Some(title.into()),
+                    parent_id: parent.map(str::to_owned),
+                    add_assignees: assignees.iter().map(|slug| slug.to_string()).collect(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let lane = create("Lane", None, &["lead"]);
+        let live_pid = std::process::id();
+        let lead_sock = crate::paths::socket_path("s-lead").unwrap();
+        let _lead_responder = control_responder(&lead_sock);
+        let lead: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": "s-lead", "slug": "lead", "machine_id": "m1", "pid": live_pid, "command": [],
+            "cwd": home.path(), "scope": "global", "started_at_ms": 1,
+            "socket_path": lead_sock, "pty_log_path": "/tmp/unused.pty",
+            "events_path": "/tmp/unused.events", "summary_path": "/tmp/unused.md"
+        }))
+        .unwrap();
+        session::write_record(&lead).unwrap();
+
+        let other_sock = crate::paths::socket_path("s-live-other").unwrap();
+        let _other_responder = control_responder(&other_sock);
+        let live_other: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": "s-live-other", "slug": "live-other", "machine_id": "m1", "pid": live_pid, "command": [],
+            "cwd": home.path(), "scope": "global", "started_at_ms": 1,
+            "socket_path": other_sock, "pty_log_path": "/tmp/unused.pty",
+            "events_path": "/tmp/unused.events", "summary_path": "/tmp/unused.md"
+        }))
+        .unwrap();
+        session::write_record(&live_other).unwrap();
+
+        let rule = Rule {
+            lane: lane.id.clone(),
+            lead: "lead".into(),
+            dir: dir.clone(),
+            limit: 2,
+            group: "workers".into(),
+            who: Vec::new(),
+            effort: "standard".into(),
+            compact_at: None,
+            permissions: None,
+            tier_authority: None,
+            execution_target: None,
+            placement: RulePlacement::default(),
+            staffing: None,
+            max: None,
+        };
+        tasks::write_slot_rule(&dir, &lane.id, rule.to_published_value().unwrap(), None).unwrap();
+
+        // Series with a piece carrying an ended worker's assignee is selectable and passes claim fence.
+        let ended_piece_series = create("Reshaped series", Some(&lane.id), &["new-worker"]);
+        let stale_piece = create(
+            "Moved piece",
+            Some(&ended_piece_series.id),
+            &["ended-worker"],
+        );
+        let live_piece_series = create("Live piece series", Some(&lane.id), &["other-series"]);
+        let live_piece = create("Live piece", Some(&live_piece_series.id), &["live-other"]);
+        tasks::release_slot_series(
+            &dir,
+            &lane.id,
+            &[ended_piece_series.id.clone(), live_piece_series.id.clone()],
+        )
+        .unwrap();
+
+        let rows: Vec<Arc<TaskRecord>> = tasks::scan_subtree_indexed(&dir, &lane.id, true, false)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let sel = select(
+            &rule,
+            &rows,
+            &lead,
+            &[lead.clone(), live_other.clone()],
+            &RuntimeState::default(),
+            "m1",
+            &|| Some(vec![]),
+        )
+        .unwrap();
+        assert!(sel.ready.iter().any(|s| s.task.id == ended_piece_series.id));
+        assert!(sel.held.iter().any(|item| {
+            item["task"] == live_piece_series.id
+                && item["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("assigned to another worker"))
+        }));
+
+        crate::test_loopback::serve_empty_fleet();
+        let worker_sock = crate::paths::socket_path("w-new").unwrap();
+        let _worker_responder = control_responder(&worker_sock);
+        let new_worker: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": "w-new", "slug": "new-worker", "machine_id": "m1", "parent_id": lead.id,
+            "pid": live_pid, "command": [], "cwd": home.path(), "scope": "global", "started_at_ms": 1,
+            "socket_path": worker_sock, "pty_log_path": "/tmp/unused.pty",
+            "events_path": "/tmp/unused.events", "summary_path": "/tmp/unused.md"
+        }))
+        .unwrap();
+        let fence_ended = SeriesFence {
+            rule: rule.clone(),
+            children: vec![stale_piece.id.clone()],
+            required_slots: Some(2),
+            lead_machine: Some("m1".into()),
+            placement: Placement::Fleet,
+        };
+        let series_rec = tasks::load_record_for_read(&dir, &ended_piece_series.id).unwrap();
+        fence_ended
+            .check_at_claim(&dir, &series_rec, &new_worker, "new-worker")
+            .expect("ended piece assignee should pass claim fence");
+
+        let fence_live = SeriesFence {
+            rule: rule.clone(),
+            children: vec![live_piece.id.clone()],
+            required_slots: Some(2),
+            lead_machine: Some("m1".into()),
+            placement: Placement::Fleet,
+        };
+        let mut live_worker = new_worker.clone();
+        live_worker.slug = Some("other-series".into());
+        let live_series_rec = tasks::load_record_for_read(&dir, &live_piece_series.id).unwrap();
+        assert!(
+            fence_live
+                .check_at_claim(&dir, &live_series_rec, &live_worker, "other-series")
+                .is_err(),
+            "live piece assignee must still be refused at claim fence"
+        );
+
+        // Worker finishing its own series sees a stale piece assigned to an ended worker instead of parking.
+        tasks::claim_unheld(&dir, &ended_piece_series.id, "w-new", None).unwrap();
+        let brief = next_work(&rule, &lead, "w-new", "new-worker")
+            .unwrap()
+            .expect("stale ended-worker piece should remain ready on current series");
+        assert!(brief.starts_with(&format!("{} still has ready pieces", ended_piece_series.id)));
+        assert!(brief.contains(&stale_piece.id));
+
+        // Once current series finishes, worker continues onto a reshaped series assigned to an ended worker.
+        tasks::apply_patch(
+            &dir,
+            &stale_piece.id,
+            tasks::TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reshaped = create("Ended series", Some(&lane.id), &["ended-worker"]);
+        let reshaped_piece = create("Ended series piece", Some(&reshaped.id), &["other-ended"]);
+        tasks::release_slot_series(&dir, &lane.id, std::slice::from_ref(&reshaped.id)).unwrap();
+        let brief = next_work(&rule, &lead, "w-new", "new-worker")
+            .unwrap()
+            .expect("worker should take reshaped series from ended assignee");
+        assert!(
+            brief.starts_with(&format!("took {}", reshaped.id)),
+            "{brief}"
+        );
+        assert!(brief.contains(&reshaped_piece.id));
+        let taken = tasks::load_record_for_read(&dir, &reshaped.id).unwrap();
+        assert_eq!(taken.claimed_by.as_deref(), Some("w-new"));
+        assert_eq!(taken.assignees, vec!["new-worker".to_string()]);
     }
 
     #[test]

@@ -1262,6 +1262,29 @@ pub fn resolve_original(repo: &Path, original: &str) -> Option<OriginalIdentity>
     resolve_scoped_original(repo, &full.entries[..=cutoff], &tip, original)
 }
 
+/// Resolve a batch of authored commits against one scoped view of the ledger.
+pub fn resolve_originals(repo: &Path, originals: &[&str]) -> HashMap<String, OriginalIdentity> {
+    let mut out = HashMap::new();
+    let valid: Vec<&str> = originals
+        .iter()
+        .copied()
+        .filter(|original| is_sha40(original))
+        .collect();
+    if valid.is_empty() {
+        return out;
+    }
+    let Some((full, cutoff, tip)) = scoped_view(repo) else {
+        return out;
+    };
+    let entries = &full.entries[..=cutoff];
+    for original in valid {
+        if let Some(identity) = resolve_scoped_original(repo, entries, &tip, original) {
+            out.insert(original.to_string(), identity);
+        }
+    }
+    out
+}
+
 /// Filter a batch of source commits against an explicitly fetched ledger and tip.
 pub fn landed_sources<'a>(
     repo: &Path,

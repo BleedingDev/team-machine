@@ -37,6 +37,12 @@ Give each test its own app-home directory under its task scratch and keep the
 signed bundle identity. Use the app's own window and PID for captures and
 accessibility actions. See [Computer use](../../docs/computer-use.md).
 
+To drag, scroll, select or copy in that window without focusing it, add
+`--env ONE_TEST_INPUT=$TMPDIR/<task>.sock` to the launch and drive it with
+`bun scripts/dev/mac-input.ts select|tap|send <socket> ...`; cua-driver has no
+background drag. Keep `--stdout`/`--stderr` files on the startup disk, or the
+launch fails with -10810.
+
 At launch, the app reads the existing local daemon credential or the configured
 desktop pairing from the Team Machine state directory. Edits to the connection
 in Settings use the v3 app's preferences. Fixture builds keep connection settings

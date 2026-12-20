@@ -32,9 +32,6 @@ if (values['collect-profiler']) {
   process.exit(collectProfiler(resolve(values['state-dir']), device))
 }
 
-// the Team Machine app lane; alerts note it and mail whoever holds the lead slug now
-const phoneLaneTask = 't-mx06hs7u-111r0'
-const phoneLead = 'team-machine-lead'
 const explicitCrashTarget = values['crash-target']
 if (!values['state-dir'] || !values['framework-repo'] || !values['framework-branch'] ||
   !values['app-repo'] || !values.device || !values.profile) {
@@ -247,24 +244,27 @@ function collectProfiler(stateDir: string, udid: string): number {
   }
 }
 
-function notePhoneLane(text: string) {
-  const note = spawnSync('tm', ['task', 'update', phoneLaneTask, '--note', text], { encoding: 'utf8', env: gitEnv, timeout: 15_000 })
-  if (note.status !== 0) console.error(`Could not note ${phoneLaneTask}: ${note.stderr || note.error || note.status}`)
-  return note.status === 0
-}
-
-function alertPhoneLane(text: string, label: string) {
-  const noted = notePhoneLane(text) ? ` and ${phoneLaneTask}` : ''
-  const sendErrors: string[] = []
-  for (const target of explicitCrashTarget ? [explicitCrashTarget, phoneLead] : [phoneLead]) {
-    const sent = spawnSync('tm', ['send', '--unverified', target, '--urgent', text], { encoding: 'utf8', env: gitEnv, timeout: 15_000 })
-    if (sent.status === 0) {
-      console.log(`Reported ${label} -> ${target}${noted}`)
-      return
-    }
-    sendErrors.push(`${target}: exit ${sent.status ?? 'err'} ${(sent.stderr || sent.stdout || '').trim()}`)
+function alertPhoneLane(text: string, crash?: string) {
+  const { appLane } = require(join(process.env.TM_HOME ?? join(homedir(), '.team-machine'), 'config/lib/app-lane.ts'))
+  const tm = (...args: string[]) => spawnSync('tm', args, { encoding: 'utf8', env: gitEnv, timeout: 15_000 })
+  const note = () => {
+    const result = tm('task', 'update', appLane, '--note', text)
+    if (result.status !== 0) console.error('Could not note', appLane, result.stderr || result.error || result.status)
+    return result.status === 0
   }
-  console.error(`${label}: mail failed: ${sendErrors.join('; ')}`)
+  const noted = crash && note()
+  const task = tm('task', 'show', appLane, '--no-notes', '--json')
+  const owner: string | null = task.status === 0 ? JSON.parse(task.stdout).claimed_by : null
+  for (const target of new Set([crash && explicitCrashTarget, owner])) {
+    if (!target) continue
+    const sent = tm('send', '--unverified', target, ...(crash ? ['--urgent'] : []), text)
+    if (sent.status === 0) {
+      console.log('Reported', crash ?? 'delivery issue', '->', target)
+      return true
+    }
+    console.error('Phone alert could not reach', target, sent.stderr || sent.error || sent.status)
+  }
+  return crash ? noted : note()
 }
 
 function findSymbolBinary(uuid?: string, fallbackBinary?: string): string | undefined {
@@ -311,18 +311,9 @@ async function githubPushTime(source: typeof app, sha: string) {
   }
 }
 
-function reportDeliveryIssue(message: string) {
-  const sent = spawnSync('tm', ['send', '--unverified', phoneLead, message], {
-    env: gitEnv, encoding: 'utf8', timeout: 15_000,
-  })
-  if (sent.status === 0) return true
-  console.error(`Delivery alert could not reach ${phoneLead}: ${sent.stderr || sent.error || sent.status}`)
-  return notePhoneLane(message)
-}
-
 function reportDeliveryProblem(kind: DeliveryProblem, key: string, message: string) {
   console.error(message)
-  if (state.deliveryAlerts?.[kind] === key || !reportDeliveryIssue(message)) return
+  if (state.deliveryAlerts?.[kind] === key || !alertPhoneLane(message)) return
   const alerts = state.deliveryAlerts ??= {}
   alerts[kind] = key
   save()
@@ -334,7 +325,7 @@ function logDelivery(event: 'build-installed', sources: string, at: number, cloc
   const time = new Date(start).toISOString()
   const message = `Phone delivery ${event} ${details} sources="${sources}" trigger=${clock.sha} ${clock.pushedAt === undefined ? 'first-observed' : 'push'}=${time} delivered=${new Date(at).toISOString()} elapsed=${elapsed.toFixed(1)}s`
   console.log(message)
-  if (elapsed > 20 * 60) reportDeliveryIssue(message)
+  if (elapsed > 20 * 60) alertPhoneLane(message)
 }
 
 function recordReachability(reachable: boolean, pendingNative = false) {
@@ -353,7 +344,7 @@ function recordReachability(reachable: boolean, pendingNative = false) {
     save()
     const message = `iPhone unavailable for delivery since ${new Date(unreachable.since).toISOString()}`
     console.error(message)
-    reportDeliveryIssue(message)
+    alertPhoneLane(message)
   } else {
     save()
   }

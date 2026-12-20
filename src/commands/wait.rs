@@ -663,7 +663,15 @@ fn load_job_at(path: &Path) -> Result<WaitJob> {
             index_marker(&held_dir()?, &job.id, false)?;
         }
     }
-    if job.wake_pending && wake_eligible(&job) && !held_dir()?.join(&job.id).try_exists()? {
+    // a read must not start recovery while the supervisor is offering the result inline.
+    if job.wake_pending
+        && wake_eligible(&job)
+        && !held_dir()?.join(&job.id).try_exists()?
+        && !(path.with_extension("inline").exists()
+            && job.supervisor_pid.is_some_and(|pid| {
+                recorded_process_live(&job, pid, job.supervisor_started_ms, session::now_ms())
+            }))
+    {
         pending_marker(&job.id, true)?;
     }
     Ok(job)
@@ -1869,6 +1877,8 @@ fn supervise(job_id: &str) -> Result<i32> {
 
     let mut progress_seen = None;
     let mut observed_seen = None;
+    // the event only wakes the supervisor. waitid still pins the group through cleanup.
+    let exit_event = crate::process_exit::subscribe(child.id()).ok().flatten();
     let mut last_poll_ms = session::now_ms();
     let mut suspended_ms = 0;
     loop {
@@ -2000,7 +2010,13 @@ fn supervise(job_id: &str) -> Result<i32> {
                     );
                     break;
                 }
-                std::thread::sleep(POLL_INTERVAL);
+                let started = Instant::now();
+                if let Some(event) = &exit_event
+                    && crate::process_exit::wait_event(event, Some(POLL_INTERVAL)).is_ok()
+                {
+                    continue;
+                }
+                std::thread::sleep(POLL_INTERVAL.saturating_sub(started.elapsed()));
             }
         }
     }

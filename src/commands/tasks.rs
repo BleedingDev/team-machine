@@ -1748,6 +1748,51 @@ fn commit_on_origin_main(cwd: &std::path::Path, commit: &str) -> Option<bool> {
     }
 }
 
+/// resolve all linked commits in one `cat-file --batch-check` so a foreign-repo or abbreviated sha never aborts the `rev-list` batch into N sequential `merge-base` spawns.
+fn resolve_present_commits(
+    cwd: &std::path::Path,
+    commits: &[String],
+) -> Option<Vec<Option<String>>> {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("git")
+        .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+        .current_dir(cwd)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for commit in commits {
+            if stdin.write_all(commit.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
+                return None;
+            }
+        }
+    }
+    let result = child.wait_with_output().ok()?;
+    if !result.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    if lines.len() != commits.len() {
+        return None;
+    }
+    Some(
+        lines
+            .into_iter()
+            .map(|line| {
+                let mut parts = line.split_whitespace();
+                let sha = parts.next()?;
+                let kind = parts.next()?;
+                (kind == "commit" && parts.next().is_none() && tasks::is_full_commit_sha(sha))
+                    .then(|| sha.to_ascii_lowercase())
+            })
+            .collect(),
+    )
+}
+
 /// `rev-list --not <tip>` prints exactly the inputs not reachable from the tip, so one git pass replaces a `merge-base` per commit. a failed batch falls back to `merge-base` per commit.
 fn commits_on_origin_main(
     cwd: &std::path::Path,
@@ -1774,53 +1819,57 @@ fn commits_on_origin_main(
         }
         return out;
     };
-    let child = std::process::Command::new("git")
-        .args(["rev-list", "--stdin", "--not", &tip])
-        .current_dir(cwd)
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok();
-    let mut batch_ok = false;
-    let mut off_main = std::collections::HashSet::new();
-    if let Some(mut child) = child {
-        let mut wrote = true;
-        if let Some(stdin) = child.stdin.take() {
-            let mut stdin = stdin;
+    if let Some(resolved) = resolve_present_commits(cwd, commits) {
+        let mut present = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for sha in resolved.iter().flatten() {
+            if seen.insert(sha.as_str()) {
+                present.push(sha.as_str());
+            }
+        }
+        if present.is_empty() {
             for commit in commits {
-                if stdin.write_all(commit.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
-                    wrote = false;
-                    break;
+                out.insert(commit.clone(), None);
+            }
+            return out;
+        }
+        let child = std::process::Command::new("git")
+            .args(["rev-list", "--stdin", "--not", &tip])
+            .current_dir(cwd)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok();
+        if let Some(mut child) = child {
+            let mut wrote = true;
+            if let Some(mut stdin) = child.stdin.take() {
+                for sha in &present {
+                    if stdin.write_all(sha.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
+                        wrote = false;
+                        break;
+                    }
                 }
             }
-            drop(stdin);
+            if wrote
+                && let Ok(result) = child.wait_with_output()
+                && result.status.success()
+            {
+                let off_main: std::collections::HashSet<String> =
+                    String::from_utf8_lossy(&result.stdout)
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                for (commit, sha) in commits.iter().zip(resolved) {
+                    let on_main = sha.map(|sha| !off_main.contains(&sha));
+                    out.insert(commit.clone(), on_main);
+                }
+                return out;
+            }
         }
-        if wrote
-            && let Ok(result) = child.wait_with_output()
-            && result.status.success()
-        {
-            batch_ok = true;
-            off_main = String::from_utf8_lossy(&result.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect();
-        }
-    }
-    if batch_ok {
-        for commit in commits {
-            // rev-list prints full shas, so only full shas decide by set membership; abbreviated links resolve through merge-base.
-            let on_main = if tasks::is_full_commit_sha(commit) {
-                Some(!off_main.contains(&commit.to_ascii_lowercase()))
-            } else {
-                commit_on_origin_main(cwd, commit)
-            };
-            out.insert(commit.clone(), on_main);
-        }
-        return out;
     }
     for commit in commits {
         out.insert(commit.clone(), commit_on_origin_main(cwd, commit));
@@ -1836,14 +1885,17 @@ enum LandingStatus {
     MappedOnMain { landed: String, kind: String },
 }
 
-fn landing_status(cwd: &std::path::Path, commit: &str, on_main: Option<bool>) -> LandingStatus {
+fn landing_status(
+    on_main: Option<bool>,
+    identity: Option<&crate::source_identity::OriginalIdentity>,
+) -> LandingStatus {
     // identity upgrades a definite non-ancestor only; an unknown ref stays unknown (a checkout without origin/main prints no claim).
     match on_main {
         Some(true) => LandingStatus::OnMain,
-        Some(false) => match crate::source_identity::resolve_original(cwd, commit) {
+        Some(false) => match identity {
             Some(identity) => LandingStatus::MappedOnMain {
-                landed: identity.landed,
-                kind: identity.kind,
+                landed: identity.landed.clone(),
+                kind: identity.kind.clone(),
             },
             None => LandingStatus::NotOnMain,
         },
@@ -2060,8 +2112,18 @@ fn show(id: String, json: bool, all: bool, full: bool, no_notes: bool) -> Result
     if !record.commits.is_empty() {
         println!("commits:   {}", record.commits.join(", "));
         let membership = commits_on_origin_main(&cwd, &record.commits);
+        let off_main: Vec<&str> = record
+            .commits
+            .iter()
+            .filter(|commit| membership.get(*commit).copied().flatten() == Some(false))
+            .map(String::as_str)
+            .collect();
+        let identities = crate::source_identity::resolve_originals(&cwd, &off_main);
         for commit in &record.commits {
-            match landing_status(&cwd, commit, membership.get(commit).copied().flatten()) {
+            match landing_status(
+                membership.get(commit).copied().flatten(),
+                identities.get(commit),
+            ) {
                 LandingStatus::OnMain => println!("  {commit}: on origin/main"),
                 LandingStatus::MappedOnMain { landed, kind } => println!(
                     "  {commit}: on origin/main (landed as {} via {kind})",
@@ -3194,5 +3256,26 @@ mod tests {
             first_sha
         );
         assert!(resolve_commit_link(temp.path(), "deadbeef").is_err());
+
+        // commits_on_origin_main batches full, abbreviated, off-main and missing foreign SHAs together.
+        git(
+            &primary,
+            &["update-ref", "refs/remotes/origin/main", &primary_sha],
+        );
+        let abbrev = primary_sha[..10].to_string();
+        let missing = "0123456789abcdef0123456789abcdef01234567".to_string();
+        let membership = super::commits_on_origin_main(
+            &worktree,
+            &[
+                primary_sha.clone(),
+                abbrev.clone(),
+                first_sha.clone(),
+                missing.clone(),
+            ],
+        );
+        assert_eq!(membership.get(&primary_sha), Some(&Some(true)));
+        assert_eq!(membership.get(&abbrev), Some(&Some(true)));
+        assert_eq!(membership.get(&first_sha), Some(&Some(false)));
+        assert_eq!(membership.get(&missing), Some(&None));
     }
 }

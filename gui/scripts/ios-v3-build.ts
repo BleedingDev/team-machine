@@ -12,7 +12,7 @@ import { fetchPhoneCommits } from './ios-v3-phone-paths.ts'
 type PhoneSources = { frameworkSHA: string; appSHA: string }
 type PhoneBuild = { number: string; device: string; profile: string; otaPublicKey: string; launchProfile: boolean }
 type Job = PhoneSources & { workspace: string; build?: PhoneBuild; delivery?: string }
-type Host = { label: string; disposition: string; score: number; local: boolean; reason: string }
+type Host = { label: string; disposition: string; score: number | null; local: boolean; reason: string; minimum_free_disk_gib: number }
 type NativeInputs = { nativeSources?: string; nativeSurface?: string; nativeKey?: string }
 type PhoneBuildReceipt = NativeInputs & { pair: string; number: string; otaPublicKey: string }
 
@@ -229,22 +229,26 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
     return JSON.parse(placement.stdout) as Host[]
   }
   // a host without a GPU is `never` under `--gpu`; the rest are the Macs, and the typecheck-only job runs on every other host
-  const macs = place('--gpu').filter(({ disposition }) => disposition !== 'never').map(({ label }) => label)
+  const macs = new Map(place('--gpu').filter(({ disposition }) => disposition !== 'never')
+    .map(host => [host.label, host.minimum_free_disk_gib]))
   // a native build writes ~10 GiB of outputs and symbols; a Mac near its 20 GiB heavy floor runs every phase 2-5x slower.
   const eligible = place(...(build ? ['--min-os', '26', '--min-free-disk-gib', '30'] : [])).filter(
-    (host) => !host.local && macs.includes(host.label) === Boolean(build),
+    (host) => !host.local && macs.has(host.label) === Boolean(build),
   )
-  const admitted = eligible.filter(({ disposition }) => disposition === 'admit')
-  for (const { label, disposition, reason } of eligible)
-    if (disposition !== 'admit') writeSync(log, `Phone placement skipped ${label}: ${reason}\n`)
-  if (!admitted.length) return false
+  // place ranks free hosts first. queue only where the grant itself enforces the native disk floor.
+  const candidates = eligible.filter(({ label, disposition, reason }) => {
+    if (disposition === 'admit' || (build && disposition === 'wait' && (macs.get(label) ?? 0) >= 30)) return true
+    writeSync(log, `Phone placement skipped ${label}: ${reason}\n`)
+    return false
+  })
+  if (!candidates.length) return false
   const bundle = await Bun.build({ entrypoints: [import.meta.path], target: 'bun' })
   if (!bundle.success) throw new AggregateError(bundle.logs, 'Cannot bundle the phone job')
   const code = await bundle.outputs[0]!.text()
   const workspace = createHash('sha256').update(stateDir).digest('hex').slice(0, 16)
   const remoteBuild = build && { ...build, profile: basename(build.profile) }
-  for (const host of admitted) {
-    const cores = build ? Math.min(6, Math.floor(host.score)) : 2
+  for (const host of candidates) {
+    const cores = build ? Math.min(6, Math.floor(host.score ?? 2)) : 2
     if (remoteBuild) {
       const profile = 'test -r "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"' + quote(remoteBuild.profile)
       // a host that never built the phone app compiles every native dependency, which outlasts the job deadline.
@@ -267,7 +271,8 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
     writeSync(log, `Phone placement selected ${host.label} for ${build ? 'native build and sign' : 'generate and typecheck'} (${cores} cores)\n`)
     const child = Bun.spawn([
       'tm', 'run', '--machine', host.label, '--cwd', '/', '--window', 'heavy', '--cores', String(cores),
-      '--param', 'wait=false', '--wait', '--wait-timeout', build ? '40m' : '10m', '--stdin', '--',
+      '--wait', '--wait-timeout', '5m', '--max', build ? '40m' : '10m',
+      ...(build ? ['--param', 'profile=phone-build'] : []), '--stdin', '--',
       'bun', '--no-env-file', 'run', '-', JSON.stringify(job),
     ], { stdin: Buffer.from(code), stdout: 'pipe', stderr: log })
     const marker = 'Phone delivery directory: '
@@ -278,7 +283,10 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
       if (line.startsWith(marker)) remote = line.slice(marker.length)
     }
     const status = await child.exited
-    if (status === 75 || status === 69) continue
+    if (status === 75 || status === 69) {
+      writeSync(log, `Phone placement deferred on ${host.label} (exit ${status}): ${seconds(started)}s\n`)
+      continue
+    }
     if (status !== 0) throw new Error(`Phone job on ${host.label} exited with ${status}`)
     writeSync(log, `Phone ${build ? 'Mac' : 'Linux'} job on ${host.label}, including admission: ${seconds(started)}s\n`)
     if (!build) return true

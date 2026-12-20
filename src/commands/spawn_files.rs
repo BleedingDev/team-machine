@@ -262,7 +262,20 @@ pub(crate) fn materialize(files: &[CarriedFile], home: &Path, project_root: &Pat
     }
     for (path, bytes) in prepared {
         let parent = path.parent().context("carried file parent")?;
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).with_context(|| match broken_symlink_ancestor(parent) {
+            Some((link, target)) => format!(
+                "create directory {} for carried file {} (broken symlink {} -> {})",
+                parent.display(),
+                path.display(),
+                link.display(),
+                target.display(),
+            ),
+            None => format!(
+                "create directory {} for carried file {}",
+                parent.display(),
+                path.display(),
+            ),
+        })?;
         // the first pass already skipped checkout paths; a parent that now
         // resolves into the checkout means the tree changed underneath us.
         if admit_destination(parent, &home, &project_root, &primary_root)?
@@ -273,12 +286,18 @@ pub(crate) fn materialize(files: &[CarriedFile], home: &Path, project_root: &Pat
                 path.display()
             );
         }
-        let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-        staged.write_all(&bytes)?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("stage carried file in {}", parent.display()))?;
+        staged
+            .write_all(&bytes)
+            .with_context(|| format!("write carried file {}", path.display()))?;
         match staged.persist_noclobber(&path) {
             Ok(_) => {}
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if fs::symlink_metadata(&path)?.file_type().is_symlink()
+                if fs::symlink_metadata(&path)
+                    .with_context(|| format!("inspect carried file {}", path.display()))?
+                    .file_type()
+                    .is_symlink()
                     || !existing_content_matches(&path, &bytes)?
                 {
                     bail!(
@@ -287,10 +306,26 @@ pub(crate) fn materialize(files: &[CarriedFile], home: &Path, project_root: &Pat
                     );
                 }
             }
-            Err(error) => return Err(error.error.into()),
+            Err(error) => {
+                return Err(error.error)
+                    .with_context(|| format!("persist carried file {}", path.display()));
+            }
         }
     }
     Ok(())
+}
+
+fn broken_symlink_ancestor(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    for ancestor in path.ancestors() {
+        if let Ok(meta) = fs::symlink_metadata(ancestor)
+            && meta.file_type().is_symlink()
+            && !ancestor.exists()
+            && let Ok(target) = fs::read_link(ancestor)
+        {
+            return Some((ancestor.to_path_buf(), target));
+        }
+    }
+    None
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -562,5 +597,29 @@ mod tests {
         };
         assert!(materialize(&[file], home.path(), &repo).is_err());
         assert!(!outside.path().join("brief").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_symlink_parent_reports_path_and_target() {
+        let (_guard, _) = crate::test_env::EnvGuard::temp_state_home();
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let removed = home.path().join("removed-volume/scratch");
+        std::os::unix::fs::symlink(&removed, home.path().join(".scratch")).unwrap();
+        let file = CarriedFile {
+            relative_path: ".scratch/task/brief.txt".into(),
+            content_base64: String::new(),
+        };
+        let err = format!(
+            "{:#}",
+            materialize(&[file], home.path(), &repo).unwrap_err()
+        );
+        assert!(err.contains(".scratch/task"), "missing failing path: {err}");
+        assert!(
+            err.contains("removed-volume/scratch"),
+            "missing broken symlink target: {err}"
+        );
     }
 }

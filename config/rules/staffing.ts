@@ -100,6 +100,8 @@ export function staff(slots: Slots) {
     const occupied: Record<string, string[]> = Object.fromEntries(slots.starting
       .filter((id) => !terminal(statusOf(id)))
       .map((id) => [id, ['in-flight']]))
+    const liveSlugs = new Set(slots.live_slugs)
+    if (slots.lead.slug) liveSlugs.add(slots.lead.slug)
     const ready: Ready[] = []
     const held: Held[] = []
     const hold = (task: Task, reason: string) => held.push({ task: task.id, reason })
@@ -134,7 +136,7 @@ export function staff(slots: Slots) {
         : slots.lead.slug === slug ? 'series assignee is the lane lead'
         : slots.live_slugs.includes(slug) ? 'series assignee already has a live session'
         : unfinished.map((piece) => piece.claimed_by ? `piece ${piece.id} is claimed by ${piece.claimed_by}`
-          : piece.assignees.length && !(piece.assignees.length === 1 && piece.assignees[0] === slug)
+          : piece.assignees.some((assignee) => assignee !== slug && liveSlugs.has(assignee))
             ? `piece ${piece.id} is assigned to another worker` : undefined).find(Boolean)
       if (reason) { hold(series, reason); continue }
       if (!unfinished.length) { hold(series, 'series has no unfinished pieces'); continue }

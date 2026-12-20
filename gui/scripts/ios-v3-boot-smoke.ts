@@ -135,48 +135,27 @@ export async function bootPhoneSimulator(candidate?: Candidate, simulatorOut?: s
         throw new Error('Phone boot smoke hit the app error boundary')
       }
     }
-    const findTabFrame = (stdout: string, label: string) => {
-      let found: { x: number; y: number; width: number; height: number } | undefined
-      const visit = (node: unknown) => {
-        if (!node || typeof node !== 'object' || found) return
-        const rec = node as Record<string, unknown>
-        if (
-          (rec.role === 'AXRadioButton' || rec.role === 'AXButton') &&
-          (rec.AXLabel === label || rec.title === label) &&
-          rec.frame &&
-          typeof rec.frame === 'object'
-        ) {
-          const f = rec.frame as Record<string, unknown>
-          const width = typeof f.width === 'number' ? f.width : 0
-          const height = typeof f.height === 'number' ? f.height : 0
-          if (width > 0 && height > 0) {
-            found = {
-              x: typeof f.x === 'number' ? f.x : 0,
-              y: typeof f.y === 'number' ? f.y : 0,
-              width,
-              height,
-            }
-            return
-          }
-        }
-        if (Array.isArray(rec.children)) rec.children.forEach(visit)
+    type Frame = { x: number; y: number; width: number; height: number }
+    type Node = { AXUniqueId?: string; frame?: Frame; children?: Node[] }
+    const dashboardDockFrame = (nodes: Node[]): Frame | undefined => {
+      for (const { AXUniqueId, frame, children } of nodes) {
+        if (AXUniqueId === 'next-dock-dashboard' && frame && frame.width > 0 && frame.height > 0) return frame
+        const nested = children && dashboardDockFrame(children)
+        if (nested) return nested
       }
-      const parsed: unknown = JSON.parse(stdout)
-      if (Array.isArray(parsed)) parsed.forEach(visit)
-      return found
     }
 
     const deadline = Date.now() + 35_000
-    let tab: { x: number; y: number; width: number; height: number } | undefined
+    let tab: Frame | undefined
     while (Date.now() < deadline) {
       await Bun.sleep(600)
       const result = describe()
       await assertHealthy(result.stdout)
       if (result.status !== 0 || !result.stdout.includes('overview-admin-list')) continue
-      tab = findTabFrame(result.stdout, 'Dashboard')
+      tab = dashboardDockFrame(JSON.parse(result.stdout))
       if (tab) break
     }
-    if (!tab) throw new Error('Phone boot smoke did not reach Chats with Dashboard tab')
+    if (!tab) throw new Error('Phone boot smoke did not reach Home with Dashboard dock button')
     if (candidate && JSON.parse(readFileSync(state, 'utf8')).records[candidate.id]?.proven !== true) {
       throw new Error(`Phone boot smoke did not run OTA ${candidate.id}`)
     }
@@ -208,8 +187,8 @@ export async function bootPhoneSimulator(candidate?: Candidate, simulatorOut?: s
       await Bun.sleep(500)
       const result = describe()
       await assertHealthy(result.stdout)
-      if (result.status === 0 && result.stdout.includes('next-dashboard-list')) {
-        console.log(`Phone boot smoke opened Chats and Dashboard${candidate ? ` from OTA ${candidate.id}` : ''}`)
+      if (result.status === 0 && result.stdout.includes('widget-dashboard')) {
+        console.log(`Phone boot smoke opened Home and Dashboard${candidate ? ` from OTA ${candidate.id}` : ''}`)
         return
       }
     }

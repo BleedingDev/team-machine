@@ -22,7 +22,7 @@ export const WidgetDashboard = memo(function WidgetDashboard({ active, title }: 
     onClick: () => setEditing(true),
   }], [])
   const page = (
-    <div {...scroll}>
+    <div {...scroll} data-testid={active ? 'widget-dashboard' : undefined}>
       <div {...pageRoot} style={{ paddingTop: (title ? insets.top : 0) + 8, paddingBottom: insets.bottom + 24 }}>
         {empty ? <div {...emptyText}>{NO_WIDGETS}</div> : null}
         <WidgetSurfaceView surface="dashboard" frame="titled" active={active} />

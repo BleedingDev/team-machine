@@ -822,6 +822,7 @@ pub(crate) fn retire_created_worktree_locked(
 /// a retirement past its rename: the tree sits in its entry and the receipt is
 /// persisted as `ArchivePending`; staging output and the finish record remain.
 struct MovedRetirement {
+    source_index: Option<tempfile::TempDir>,
     pending: ManagedWorktree,
     dest: PathBuf,
     repository: PathBuf,
@@ -856,6 +857,7 @@ fn begin_retirement_locked(
     let globs = Config::load_for_cwd(path)?.worktree.evidence_globs;
     let dest =
         prepare_retirement_entry(path, managed, &repository, service.repo_id(), retains_files)?;
+    let mut source_index = None;
     let prepare_pending = (|| -> Result<(ManagedWorktree, crate::disk_cache::MaintenanceLock)> {
         let mut pending = managed.clone();
         // a published branch may be deleted below; retain its final source for resume.
@@ -916,6 +918,8 @@ fn begin_retirement_locked(
                 let snapshot = String::from_utf8(snapshot.stdout)?;
                 git(path, &["update-ref", &index_ref, snapshot.trim()])?;
                 pending.safety_refs.push(index_ref);
+            } else if conflicted.is_empty() {
+                source_index = Some(scratch);
             }
         }
         let Some(fence) = service.try_retirement_fence(&managed.managed_worktree_id)? else {
@@ -974,6 +978,7 @@ fn begin_retirement_locked(
     fs::File::open(path.parent().context("worktree has no parent")?)?.sync_all()?;
     fs::File::open(&dest)?.sync_all()?;
     Ok(MovedRetirement {
+        source_index,
         pending,
         dest,
         repository,
@@ -990,6 +995,7 @@ fn finish_retirement(
     lock: Option<RepoLock>,
 ) -> Result<PathBuf> {
     let MovedRetirement {
+        source_index,
         mut pending,
         dest,
         repository,
@@ -1019,7 +1025,7 @@ fn finish_retirement(
     let ignored_output = regenerable_ignored_entries(ignored, &globs);
     if !ignored_output.is_empty() {
         let output = dest.join(RETIRED_OUTPUT_DIR);
-        fs::create_dir(&output)?;
+        fs::create_dir(&output).with_context(|| format!("create {}", output.display()))?;
         // keep each entry's original relative path: a bare index hid a dotenv
         // file from name-based guards, and evidence readers could not tell
         // output to avoid from output to read.
@@ -1028,7 +1034,8 @@ fn finish_retirement(
             let source = tree.join(relative);
             let staged = output.join(relative);
             if let Some(parent) = staged.parent() {
-                fs::create_dir_all(parent)?;
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("create {}", parent.display()))?;
             }
             fs::rename(&source, &staged)
                 .with_context(|| format!("stage ignored output {}", source.display()))?;
@@ -1065,14 +1072,23 @@ fn finish_retirement(
                 pending.managed_worktree_id
             ),
             Some(deadline),
+            source_index.as_ref().map(|dir| dir.path().join("index")),
         ) {
             Ok(source) => {
-                for paths in source.chunks(512) {
+                // the hook receives absolute paths. leave half the macOS argument limit for the environment and wrapper.
+                let batch = if cfg!(target_os = "macos") {
+                    let longest = source.iter().map(String::len).max().unwrap_or(0);
+                    (512 * 1024 / (tree.as_os_str().len() + longest + 2 + size_of::<usize>()))
+                        .clamp(1, 2048)
+                } else {
+                    512
+                };
+                for paths in source.chunks(batch) {
                     let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                         tracing::warn!(entry = %dest.display(), "retired source compaction left for the trash drain");
                         break;
                     };
-                    let mut command = archive_strip_command(&dest.join("tree"), paths);
+                    let mut command = archive_strip_command(&tree, paths);
                     command.stdout(Stdio::piped()).stderr(Stdio::piped());
                     match crate::session_resources::run_command_with_timeout(command, left) {
                         Ok(output) if output.status.success() => {}
@@ -1702,7 +1718,7 @@ fn reconcile_superseded_marker(
     let held = root.join(".held");
     let mut detail = "superseded retirement marker; apply preserves it in .held".to_string();
     if apply {
-        fs::create_dir_all(&held)?;
+        fs::create_dir_all(&held).with_context(|| format!("create {}", held.display()))?;
         anyhow::ensure!(
             plain_directory(&held),
             "retirement evidence hold is not a plain directory"
@@ -1716,7 +1732,7 @@ fn reconcile_superseded_marker(
             std::process::id(),
             now_ms()
         ));
-        fs::create_dir(&bucket)?;
+        fs::create_dir(&bucket).with_context(|| format!("create {}", bucket.display()))?;
         let destination = bucket.join(entry.file_name().unwrap());
         fs::rename(entry, &destination)?;
         fs::File::open(&bucket)?.sync_all()?;
@@ -2181,6 +2197,7 @@ fn strip_retired_output(
                     "refs/recovery/worktrees/{}-head",
                     retired.managed_worktree_id
                 ),
+                None,
                 None,
             )?;
             disposable.extend(source);
@@ -2864,7 +2881,9 @@ impl MovedWorktree {
             ],
             None,
         )?;
-        let dir = tempfile::tempdir()?;
+        // pack-objects renames its temporary pack from the shared object store.
+        let packs = move_git(&root, &["rev-parse", "--git-path", "objects/pack"], None)?;
+        let dir = tempfile::tempdir_in(root.join(packs))?;
         let prefix = dir.path().join("move");
         let pack_id = move_git_input(
             &root,
@@ -9311,7 +9330,7 @@ fn nontracked_entries(path: &Path) -> Result<(bool, Vec<String>)> {
 /// common dir and pinned retirement head. an empty index would misclassify
 /// force-added tracked files under ignored directories as disposable output.
 fn archived_ignored_entries(repository: &Path, tree: &Path, head: &str) -> Result<Vec<String>> {
-    Ok(parse_nontracked(&archived_status(repository, tree, head, None)?).1)
+    Ok(parse_nontracked(&archived_status(repository, tree, head, None, None)?).1)
 }
 
 const LFS_POINTER_MAX_BYTES: u64 = 1024;
@@ -9344,9 +9363,10 @@ fn restorable_source_paths(
     entry: &Path,
     head: &str,
     deadline: Option<Instant>,
+    source_index: Option<PathBuf>,
 ) -> Result<Vec<String>> {
     let tree = entry.join("tree");
-    let status = archived_status(repository, &tree, head, deadline)?;
+    let status = archived_status(repository, &tree, head, deadline, source_index)?;
     let compacted = compacted_source_paths(&tree)?;
     let (source, _) =
         archived_unchanged_source(repository, &tree, head, &status, &compacted, deadline)?;
@@ -9468,14 +9488,30 @@ fn archived_unchanged_source(
             paths.push(path);
         }
     }
-    for batch in candidates.chunks(128) {
-        let mut command = Command::new("git");
+    if !candidates.is_empty() {
+        // git reads C-quoted names, one per line. keep arbitrary unix filenames in a single bounded hash pass.
+        let mut input = std::io::BufWriter::new(tempfile::tempfile()?);
+        for (path, _) in &candidates {
+            let absolute = tree.join(path);
+            let bytes = absolute.as_os_str().as_encoded_bytes();
+            if bytes.starts_with(b"\"") || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+                input.write_all(b"\"")?;
+                for byte in bytes {
+                    write!(input, "\\{byte:03o}")?;
+                }
+                input.write_all(b"\"")?;
+            } else {
+                input.write_all(bytes)?;
+            }
+            input.write_all(b"\n")?;
+        }
+        input.rewind()?;
+        let mut command = tm_machine::git::command("git");
         command
             .arg("-C")
             .arg(repository)
-            .args(["hash-object", "--no-filters", "--"])
-            .args(batch.iter().map(|(path, _)| tree.join(path)))
-            .stdin(Stdio::null())
+            .args(["hash-object", "--no-filters", "--stdin-paths"])
+            .stdin(input.into_inner()?)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let output = match deadline {
@@ -9499,12 +9535,12 @@ fn archived_unchanged_source(
             .split(|byte| *byte == b'\n')
             .filter(|hash| !hash.is_empty())
             .collect();
-        if hashes.len() != batch.len() {
+        if hashes.len() != candidates.len() {
             bail!("raw archive hash returned an incomplete batch");
         }
-        for ((path, oid), hash) in batch.iter().zip(hashes) {
+        for ((path, oid), hash) in candidates.into_iter().zip(hashes) {
             if hash == oid.as_bytes() {
-                paths.push(path.clone());
+                paths.push(path);
             }
         }
     }
@@ -9517,14 +9553,34 @@ fn archived_status(
     tree: &Path,
     head: &str,
     deadline: Option<Instant>,
+    source_index: Option<PathBuf>,
 ) -> Result<Vec<u8>> {
     // a full-tree status is minutes of one core; a quiet measurement must not share the host with it.
     if crate::windows::quiet_active() {
         bail!("archived tree scan deferred for a quiet window");
     }
     let common = git_common_dir(repository).context("archive repository is unavailable")?;
-    let index = crate::recovery::TemporaryGitIndex::create("archive-strip")?;
-    crate::recovery::git_checked(repository, &["read-tree", head], Some(&index.index_path()))?;
+    // reuse stat data only from an ordinary index. skipped or assume-unchanged files need a fresh scan.
+    let fresh;
+    let index = match source_index {
+        Some(path)
+            if recovery::git_checked(repository, &["ls-files", "-v", "-z"], Some(&path))?
+                .stdout
+                .split(|b| *b == 0)
+                .all(|row| row.is_empty() || row.starts_with(b"H ")) =>
+        {
+            path
+        }
+        _ => {
+            fresh = recovery::TemporaryGitIndex::create("archive-strip")?;
+            fresh.index_path()
+        }
+    };
+    recovery::git_checked(
+        repository,
+        &["read-tree", "--reset", "-i", head],
+        Some(&index),
+    )?;
     let mut command = Command::new("git");
     command
         .arg("--no-optional-locks")
@@ -9541,7 +9597,7 @@ fn archived_status(
             "--ignore-submodules=none",
             "--no-renames",
         ])
-        .env("GIT_INDEX_FILE", index.index_path())
+        .env("GIT_INDEX_FILE", &index)
         .current_dir(tree)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -9618,7 +9674,7 @@ fn retired_source_head_if_clean(
         None,
     )?;
     let head = String::from_utf8(head.stdout)?.trim().to_string();
-    let status = archived_status(service.repo_root(), &tree, &head, None)?;
+    let status = archived_status(service.repo_root(), &tree, &head, None, None)?;
     let compacted = compacted_source_paths(&tree)?;
     if status
         .split(|byte| *byte == 0)
@@ -10806,7 +10862,8 @@ mod tests {
             managed.managed_worktree_id
         );
         assert!(
-            restorable_source_paths(&repo, &moved.dest, &head_ref, Some(Instant::now())).is_err(),
+            restorable_source_paths(&repo, &moved.dest, &head_ref, Some(Instant::now()), None)
+                .is_err(),
             "expired compaction deadline must bound restorable_source_paths"
         );
         drop(moved);
