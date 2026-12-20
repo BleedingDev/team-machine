@@ -969,7 +969,7 @@ const ConnectedSessionFeed = memo(function ConnectedSessionFeed({
       keyboardDockedComposerHeight={keyboardDockedComposerHeight}
       followComposerGrowth={followComposerGrowth}
       animateOpening={animateOpening}
-      onPreparedLayout={prepared && phoneChatRead.stage && !phoneChatRead.opening
+      onPreparedLayout={prepared && !phoneChatRead.opening
         ? reportPreparedLayout : undefined}
       loaded={showEmpty || (animateOpening
         ? !entering && (prepared || selected) && conversation.initialWindowReady

@@ -60,7 +60,7 @@ const listeners = new Set<() => void>()
 type PhoneChatRead = {
   sessionId: string
   opening: boolean
-  stage?: boolean
+  stageAt?: number
 }
 
 type CardPreparationPhase = 'prepare' | 'ready' | 'cancel'
@@ -73,17 +73,17 @@ export function preparePhoneChatCard(sessionId: string, phase: CardPreparationPh
 }
 
 let phoneChatRead: PhoneChatRead | undefined
-let phoneChatReleaseTimer: ReturnType<typeof setTimeout> | undefined
+let phoneChatTimer: ReturnType<typeof setTimeout> | undefined
 const phoneChatReadListeners = new Set<() => void>()
 
-function clearPhoneChatReleaseTimer() {
-  if (phoneChatReleaseTimer === undefined) return
-  clearTimeout(phoneChatReleaseTimer)
-  phoneChatReleaseTimer = undefined
+function clearPhoneChatTimer() {
+  if (phoneChatTimer === undefined) return
+  clearTimeout(phoneChatTimer)
+  phoneChatTimer = undefined
 }
 
 function publishPhoneChatRead(read?: PhoneChatRead) {
-  clearPhoneChatReleaseTimer()
+  clearPhoneChatTimer()
   phoneChatRead = read
   for (const listener of phoneChatReadListeners) listener()
 }
@@ -109,19 +109,29 @@ export function usePhoneChatRead() {
 
 export function preparePhoneChatRead(sessionId: string) {
   if (phoneChatRead?.opening) return
-  if (phoneChatRead?.sessionId === sessionId) {
-    clearPhoneChatReleaseTimer()
-    return
+  // read immediately, but give the table's pan recognizer time to cancel a swipe.
+  publishPhoneChatRead({ sessionId, opening: false, stageAt: performance.now() + 40 })
+}
+
+export function schedulePhoneChatCard(read: PhoneChatRead) {
+  if (read !== phoneChatRead || read.stageAt === undefined || phoneChatTimer !== undefined) return
+  const timer = setTimeout(() => {
+    phoneChatTimer = undefined
+    preparePhoneChatCard(read.sessionId, 'prepare')
+  }, Math.max(0, read.stageAt - performance.now()))
+  phoneChatTimer = timer
+  return () => {
+    if (phoneChatTimer === timer) clearPhoneChatTimer()
   }
-  publishPhoneChatRead({ sessionId, opening: false, stage: true })
 }
 
 export function releasePhoneChatPress(sessionId: string, released = false) {
   const pressed = phoneChatRead
   if (!pressed || pressed.opening || pressed.sessionId !== sessionId) return
+  clearPhoneChatTimer()
   if (released) {
     // uikit may call didSelectRow after the touch-up and its ca commit.
-    phoneChatReleaseTimer = setTimeout(() => releasePhoneChatRead(pressed), 50)
+    phoneChatTimer = setTimeout(() => releasePhoneChatRead(pressed), 50)
     return
   }
   queueMicrotask(() => {
@@ -133,7 +143,7 @@ export function openPhoneChatRead(sessionId: string) {
   const read: PhoneChatRead = {
     sessionId,
     opening: true,
-    stage: phoneChatRead?.sessionId === sessionId && phoneChatRead.stage,
+    stageAt: phoneChatRead?.sessionId === sessionId ? phoneChatRead.stageAt : undefined,
   }
   publishPhoneChatRead(read)
   return read
@@ -141,7 +151,7 @@ export function openPhoneChatRead(sessionId: string) {
 
 export function releasePhoneChatRead(read: PhoneChatRead) {
   if (phoneChatRead !== read) return
-  if (read.stage) preparePhoneChatCard(read.sessionId, 'cancel')
+  if (read.stageAt) preparePhoneChatCard(read.sessionId, 'cancel')
   publishPhoneChatRead()
 }
 

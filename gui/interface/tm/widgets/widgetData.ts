@@ -205,7 +205,7 @@ export function useWidgetValues(definition: WidgetDefinition, options: WidgetOpt
   const providers = definition.data.flatMap(namespace => Object.hasOwn(PROVIDERS, namespace) ? [PROVIDERS[namespace]!] : [])
   const parts = providers.map(useProvider => useProvider(options, active))
   const published = providers.length < definition.data.length
-  const id = definition.scope === 'global' ? 'global:' + definition.id : definition.id
+  const id = `${definition.scope}:${definition.id}`
   const [row, result] = useQuery(widgetData, { id }, { enabled: active && published })
   const connected = useTeamMachineConnected()
   const machine = useTeamMachineMachineRows(active && published)?.find((entry) => entry.machine_id === row?.machine_id)

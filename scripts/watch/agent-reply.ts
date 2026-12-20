@@ -9,6 +9,7 @@ type Result = { code: 0 | 80; message: string }
 type WatchOptions = {
   env: NodeJS.ProcessEnv
   read: Read
+  pending?: Map<string, Promise<unknown>>
   now: () => number
   pause: (ms: number) => Promise<unknown>
   log: (line: string) => void
@@ -65,7 +66,7 @@ function newestMail(value: unknown, aliases: Set<string>, floor: number, since: 
 }
 
 export async function watchReply(initialSession: string, options: WatchOptions): Promise<Result> {
-  const { env, read, now, pause, log, interval } = options
+  const { env, read, pending, now, pause, log, interval } = options
   const quietAfter = Number(env.TM_WATCH_QUIET_SECONDS || 300) * 1000
   const quietInterval = Number(env.TM_WATCH_QUIET_INTERVAL || 60) * 1000
   const idleChild = Number(env.TM_WATCH_IDLE_CHILD_SECONDS || 600) * 1000
@@ -74,6 +75,16 @@ export async function watchReply(initialSession: string, options: WatchOptions):
   const openInterval = Number(env.TM_WATCH_OPEN_PROBE_SECONDS || Math.min(300, probeWindow || 300)) * 1000
 
   const show = async (...args: string[]) => json(await read('show', ...args))
+  // siblings can share an in-flight observation. confirmations always read again.
+  const observe = (phase: 'parent' | 'baseline' | 'poll' | undefined, ...args: string[]) => {
+    if (!phase || !pending) return show(...args)
+    const key = JSON.stringify([phase, ...args])
+    const active = pending.get(key)
+    if (active) return active
+    const result = show(...args).finally(() => pending.delete(key))
+    pending.set(key, result)
+    return result
+  }
   const writeMarker = (path: string | undefined, value = '') => {
     if (path) writeFileSync(path, value)
   }
@@ -96,7 +107,7 @@ export async function watchReply(initialSession: string, options: WatchOptions):
     if (!waiter || (!force && now() - waiterChecked < parentInterval)) return
     waiterChecked = now()
     for (let hops = 0; hops < 8; hops++) {
-      const row = object(await show(waiter))
+      const row = object(await (force ? show(waiter) : observe('parent', waiter)))
       if (!row) return
       const successor = string(row.successor_id)
       if (!successor || successor === waiter) {
@@ -111,9 +122,9 @@ export async function watchReply(initialSession: string, options: WatchOptions):
   }
 
   const aliases = () => [session, watchedId, watchedSlug, ...earlier].filter(Boolean)
-  const mail = async (since = 0) => {
+  const mail = async (since = 0, phase?: 'baseline' | 'poll') => {
     if (!waiter) return undefined
-    const history = await show('mail', waiter, '--history', '--json')
+    const history = await observe(phase, 'mail', waiter, '--history', '--json')
     return newestMail(history, new Set(aliases().map(unqualified)), baseline, Math.max(since, replySince))
   }
   const duplicate = (detail: string): Result => ({
@@ -135,7 +146,7 @@ export async function watchReply(initialSession: string, options: WatchOptions):
 
   await refreshWaiter()
   replySince = rearmedAt
-  const initialMail = rearmedAt ? undefined : await mail()
+  const initialMail = rearmedAt ? undefined : await mail(0, 'baseline')
   if (initialMail) {
     baseline = initialMail.seq
     log(`${session}'s newest mail to you before this wait is ${initialMail.detail}; this wait settles only on a newer reply (read it: tm show mail ${waiter} --history)`)
@@ -255,7 +266,7 @@ export async function watchReply(initialSession: string, options: WatchOptions):
           if (reply?.consumed) return duplicate(reply.detail)
         }
       } else {
-        const reply = await mail()
+        const reply = await mail(0, 'poll')
         if (reply?.consumed) return duplicate(reply.detail)
         if (reply && (await turns())?.closed) {
           const confirmed = await mail()
@@ -315,18 +326,19 @@ async function main() {
     return { code, stdout }
   }
 
+  const pending = positionals.length > 1 ? new Map<string, Promise<unknown>>() : undefined
   const live = new Map<number, Promise<{ index: number; result: Result; lines: string[] }>>()
   function covers() {
     const path = env.TM_WAIT_COVERS
     if (!path || positionals.length === 1) return
-    const pending = Array.from(live.keys(), (index) => `${positionals[index]}\n`).join('')
-    writeFileSync(`${path}.tmp`, pending)
+    const targets = Array.from(live.keys(), (index) => `${positionals[index]}\n`).join('')
+    writeFileSync(`${path}.tmp`, targets)
     renameSync(`${path}.tmp`, path)
   }
   for (const [index, session] of positionals.entries()) {
     const lines: string[] = []
     const watch = watchReply(session, {
-      env, read, now: Date.now, pause: (ms) => delay(ms, undefined, { signal }), interval,
+      env, read, pending, now: Date.now, pause: (ms) => delay(ms, undefined, { signal }), interval,
       waiter: values.parent || env.TM_WAIT_SESSION || '',
       log: positionals.length === 1 ? console.log : (line) => lines.push(line),
     })

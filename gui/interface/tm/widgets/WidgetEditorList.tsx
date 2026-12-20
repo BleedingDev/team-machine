@@ -29,13 +29,13 @@ export function WidgetEditorList({ surface }: { surface: WidgetSurface }) {
         </div>
       ))}
       <span {...groupTitle}>Add</span>
-      {addable.map(({ definition, size }) => (
-        <div key={definition.id} {...editorRow}>
+      {addable.map(({ id, definition, size }) => (
+        <div key={id} {...editorRow}>
           <div {...rowText}>
             <span {...rowTitle}>{definition.title}</span>
             <span {...rowDetail}>{WIDGET_SIZES.filter((entry) => definition.sources[entry]).map((entry) => SIZE_LABEL[entry]).join(', ')}</span>
           </div>
-          <UI.Button {...rowButton} aria-label={`Add ${definition.title}`} onClick={() => widgetActions.add(shown, definition.id, size)}>
+          <UI.Button {...rowButton} aria-label={`Add ${definition.title}`} onClick={() => widgetActions.add(shown, id, size)}>
             <Plus size={14} color="green10" />
           </UI.Button>
         </div>

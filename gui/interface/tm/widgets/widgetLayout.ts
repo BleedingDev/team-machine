@@ -34,7 +34,7 @@ function useWidgets(surface: WidgetSurface, editing = false) {
     for (const row of catalogs ?? []) {
       for (const widget of row.widget_catalog ?? []) {
         const id = widget.scope === 'global' ? widget.id : `${widget.scope}:${widget.id}`
-        if (!catalog.has(id)) catalog.set(id, { ...widget, id })
+        if (!catalog.has(id)) catalog.set(id, widget)
       }
     }
     const placed = layouts[surface].flatMap(placement => {
@@ -77,7 +77,8 @@ export function useWidgetEditor(surface: WidgetSurface, open = true) {
   const rank = (id: string) => order.includes(id) ? order.indexOf(id) : order.length
   return {
     placed,
-    addable: [...catalog.values()].sort((a, b) => rank(a.id) - rank(b.id)).map((definition) => ({
+    addable: [...catalog].sort(([a], [b]) => rank(a) - rank(b)).map(([id, definition]) => ({
+      id,
       definition,
       size: WIDGET_SIZES.find((size) => definition.sources[size])!,
     })),

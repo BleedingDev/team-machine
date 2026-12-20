@@ -38,7 +38,7 @@ import { useZeroMachines } from '../workspace/useWorkspace'
 import { useSelectedMessageWindow } from '../session/useSelectedMessageWindow'
 import { useSelectedMessageTimelineBridge } from '../session/useSelectedMessageTimelineBridge'
 import { useSessionSnapshotCache } from '../session/useSessionSnapshotCache'
-import { preparePhoneChatCard, releasePhoneChatRead, usePhoneChatRead } from '~/interface/tm/mobile/mobileChatOpenIntent'
+import { schedulePhoneChatCard, releasePhoneChatRead, usePhoneChatRead } from '~/interface/tm/mobile/mobileChatOpenIntent'
 import type { SessionRow } from './zeroSchema'
 import type {
   ConnectionStatus,
@@ -1287,9 +1287,7 @@ const TeamMachineConversationProvider = memo(function TeamMachineConversationPro
   })
   const { initialWindowReady, loadOlderMessages } = conversation
   useLayoutEffect(() => {
-    if (!initialWindowReady || !phoneChatRead?.stage || phoneChatRead.opening) return
-    const frame = requestAnimationFrame(() => preparePhoneChatCard(phoneChatRead.sessionId, 'prepare'))
-    return () => cancelAnimationFrame(frame)
+    if (initialWindowReady && phoneChatRead && !phoneChatRead.opening) return schedulePhoneChatCard(phoneChatRead)
   }, [initialWindowReady, phoneChatRead])
   const { prefetchSessions, refreshSessionGitActivity } = useSessionContextLoader({
     client,

@@ -38,15 +38,15 @@ export function WidgetEditor({ surface, open, onClose }: { surface: WidgetSurfac
           </NativeSection>
         ) : null}
         <NativeSection title="Add">
-          {addable.map(({ definition, size }) => (
+          {addable.map(({ id, definition, size }) => (
             <RowButton
-              key={definition.id}
+              key={id}
               label={definition.title}
               subtitle={WIDGET_SIZES.filter((entry) => definition.sources[entry]).map((entry) => SIZE_LABEL[entry]).join(', ')}
               symbol="plus.circle"
               symbolColor="green"
               chevron={false}
-              onPress={() => widgetActions.add(shown, definition.id, size)}
+              onPress={() => widgetActions.add(shown, id, size)}
             />
           ))}
         </NativeSection>
