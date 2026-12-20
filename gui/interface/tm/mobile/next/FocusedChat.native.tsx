@@ -930,6 +930,17 @@ const ConnectedSessionFeed = memo(function ConnectedSessionFeed({
   }, [sessionId])
   const sessionLoaded = useSessionConversationLoaded(sessionId)
   const animateOpening = One.platform === 'ios' && !sessionId.startsWith('pending-session-')
+  const navigation = useNavigation()
+  // keep a ready transcript in the first frame. mount late rows after the native push.
+  const [entering, setEntering] = useState(
+    active && prepared && phoneChatRead.opening && !conversation.initialWindowReady,
+  )
+  if (entering && !active) setEntering(false)
+  useLayoutEffect(() => {
+    if (!entering) return
+    markChatMilestone(sessionId, 'rowsDeferred')
+    return navigation.addListener('transitionEnd', () => setEntering(false))
+  }, [entering, navigation, sessionId])
   const storedActivity = useSessionActivity(sessionId)
   const selected = conversation.conversationSessionId === sessionId
   const sessionActivity = useMemo(
@@ -961,7 +972,7 @@ const ConnectedSessionFeed = memo(function ConnectedSessionFeed({
       onPreparedLayout={prepared && phoneChatRead.stage && !phoneChatRead.opening
         ? reportPreparedLayout : undefined}
       loaded={showEmpty || (animateOpening
-        ? (prepared || selected) && conversation.initialWindowReady
+        ? !entering && (prepared || selected) && conversation.initialWindowReady
         : sessionLoaded)}
       hasMore={selected ? conversation.conversationHasMore : undefined}
       loadingOlder={selected && conversation.conversationLoadingOlder}

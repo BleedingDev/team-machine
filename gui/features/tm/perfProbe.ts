@@ -23,6 +23,7 @@ type Milestone =
   | 'storeStart'
   | 'storeEnd'
   | 'storeCommit'
+  | 'rowsDeferred'
   | 'rowsRendered'
 
 type OpenMeasure = {
@@ -136,6 +137,7 @@ export function markChatMilestone(sessionId: string, milestone: Milestone, at = 
   if (milestone === 'rows') measureOpenLag(at)
   measure.marks[milestone] = at
   if (measure.marks.rows === undefined) return
+  if (measure.marks.rowsDeferred !== undefined && measure.marks.rowsRendered === undefined) return
   if (measure.marks.firstFrame !== undefined && measure.marks.frame !== undefined) {
     finishOpen(measure)
   } else if (milestone === 'rows') {

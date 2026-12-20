@@ -12,11 +12,11 @@
     ],
     "jsx": "react-jsx",
     "strict": true,
-    "strictFunctionTypes": false,
+    "strictFunctionTypes": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
     "types": [
-      "bun-types/test"
+      "bun-types"
     ],
     "lib": [
       "dom",
