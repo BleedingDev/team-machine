@@ -5,7 +5,7 @@ import { DOCK_SHEET_MIN, DOCK_SHEET_MIN_HEIGHT, DockSheetContent, setDockSheetDe
 import { column, fill, row } from '~/interface/layout'
 import { BoardTasks } from './BoardTasks.native'
 import { CodeView } from './CodeView.native'
-import { Fleet, useFleetMachines } from './Fleet.native'
+import { Fleet } from './Fleet.native'
 import { FeedList } from './FeedList.native'
 import { WidgetDashboard } from './widgets/WidgetDashboard.native'
 import { reselectTab } from '../tabReselect'
@@ -143,15 +143,10 @@ function DockPane({ id, active }: { id: DockId; active: boolean }) {
     case 'code':
       return <CodeView active={active} warm />
     case 'fleet':
-      return <FleetPane active={active} />
+      return <Fleet active={active} />
     case 'home':
       return <FeedList active={active} warm filter="all" />
   }
-}
-
-function FleetPane({ active }: { active: boolean }) {
-  const machines = useFleetMachines(active)
-  return <Fleet machines={machines} active={active} warm />
 }
 
 const sheetPage = style(column, fill)

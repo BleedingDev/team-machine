@@ -62,7 +62,6 @@ import {
   useTeamMachineSessionsSelector,
   useTeamMachineBoardRowData,
   useTeamMachineProjectWorktreeRows,
-  useTeamMachineMachineRows,
   useTeamMachineMachineRowsSelector,
   useTeamMachineSessionCommitCount,
   useTeamMachineSessionDiffFileCount,
@@ -80,7 +79,7 @@ import { Terminal } from '~/interface/icons/lucide'
 import { composerCornerButton, composerCornerButtonOn } from './composerCornerButton'
 import { OverviewGrid } from '../../OverviewGrid'
 import { useNeedsAttention } from '../../useNeedsAttention'
-import { buildOverview, compactMachineLabels, overviewMachines, sessionHeaderIdentity, sessionMetaCard, type OverviewCard, type OverviewMachine } from '../../overviewModel'
+import { buildOverview, compactMachineLabels, sessionHeaderIdentity, sessionMetaCard, type OverviewCard } from '../../overviewModel'
 import { SessionRowMeta } from '../../SessionRowMeta'
 import { ChatHeaderMetaChip } from '../ChatHeaderMetaChip'
 import { useSharedMobileComposerOccupiedHeight, useSharedMobileComposerSurface } from '../../SharedMobileComposer'
@@ -93,8 +92,7 @@ import { MiniToastSheetViewport, useMiniToastBottomOffset } from '../MiniToast'
 import { OverviewMoreMenu } from '../overview/OverviewMoreMenu'
 import { useOverviewAgentPresentations } from '../overview/useOverviewAgentPresentations'
 import { useOverviewWorkflowRun } from '../overview/useOverviewWorkflowRun'
-import type { OverviewEmptyProject } from '../../overviewGridNativeTypes'
-import { emptyBoardProjects } from '../useSpawnMenuItems'
+import { emptyBoardProjects, useSpawnMenuItemsForRows } from '../useSpawnMenuItems'
 import { useStableMenuActions, useStableValue } from '../useStableMenuActions'
 import { SESSION_TITLE_LINES_HEIGHT, SessionTitleMenu, type SessionMenuContent } from '../SessionTitleMenu'
 import { AgentInfoCard, type InfoCardOrigin, type InfoCardPull } from './AgentInfoCard'
@@ -117,7 +115,6 @@ import { setMainSurfacePref, useMainSurfacePref } from '~/features/session/mainS
 import { markSessionViewed, readSessionViewCursors, useSessionViewCursorsHydrated } from '../sessionViewCursor'
 import { nowMs } from '~/features/tm/now'
 import { settleAttention } from '../../useNeedsAttention'
-import { useBoardCards } from '../useBoardCards'
 import { AgentPauseProvider, type AgentPauseCard } from '../../agentPause'
 import { pendingChatRequest, useChatNoticesTail, withoutRequestRow, type ChatRequest } from '../../ChatRequest'
 
@@ -348,7 +345,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
     return { sessionId: nextSession.id, title, subtitle, summary }
   })
   // the open chat only reads pause control for its own session; full-board pause
-  // cards mount inside NextBoardExpanded when the sheet is actually raised.
+  // cards mount only with the sessions pane.
   const openPauseCards = useMemo<readonly AgentPauseCard[]>(
     () =>
       open && open.state !== SESSION_STOPPING
@@ -1718,53 +1715,6 @@ function TaskRowsBridge({ onRows }: { onRows: (rows: readonly TaskAssignmentRow[
   return null
 }
 
-// the overview's live cards, built by the same pipeline the overview board uses.
-// inactive skips the build and keeps the last stabilized cards: a pushed chat's
-// first paint needs no cards, and an unfocused shell underneath keeps its painted
-// chrome without rebuilding every card on background ticks.
-export function useNextBoardCards(active = true): OverviewCard[] {
-  const sessions = useTeamMachineSessions()
-  const overviewRows = useTeamMachineBoardRowData()
-  const tasks = useTaskAssignments()
-  const sortMode = useOverviewSort()
-  const cursorsHydrated = useSessionViewCursorsHydrated()
-  const viewedAtBySession = useMemo(
-    () => readSessionViewCursors(),
-    // per-row unread state subscribes in OverviewGrid's BoardRow so markSessionViewed never rebuilds the list.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cursorsHydrated, sessions.liveRows],
-  )
-  const presentations = useOverviewAgentPresentations(useMachineConfigCatalogGlobals().rows)
-  const built = useMemo(
-    () =>
-      active
-        ? buildOverview(
-        sessions.liveRows.filter((row) => row.state !== SESSION_STOPPING),
-        overviewRows.projectRows,
-        overviewRows.worktreeRows,
-        overviewRows.machineRows,
-        sortMode,
-        tasks.rows,
-        viewedAtBySession,
-        'live',
-        presentations,
-      )
-        : null,
-    [
-      active,
-      overviewRows.machineRows,
-      overviewRows.projectRows,
-      overviewRows.worktreeRows,
-      presentations,
-      sessions.liveRows,
-      sortMode,
-      tasks.rows,
-      viewedAtBySession,
-    ],
-  )
-  return useBoardCards(built)
-}
-
 type NextBoardHostProps = {
   openId: string
   onOpen: (id: string) => void
@@ -1849,7 +1799,7 @@ const NextBoardHost = memo(function NextBoardHost(props: NextBoardHostProps) {
       />
     )
   }
-  return <NextBoardExpanded {...props} />
+  return <NextBoard {...props} />
 })
 
 function sameDockEntries(a: DockEntry[], b: DockEntry[]): boolean {
@@ -1944,65 +1894,6 @@ function NextBoardMinimized({
   )
 }
 
-type NextBoardActiveSnapshot = {
-  cards: OverviewCard[]
-  spawnTargets: ReturnType<typeof useSpawnMenuItems>['spawnTargets']
-}
-const EMPTY_SPAWN_TARGETS: ReturnType<typeof useSpawnMenuItems>['spawnTargets'] = []
-const INITIAL_NEXT_BOARD_SNAPSHOT: NextBoardActiveSnapshot = {
-  cards: NO_CARDS,
-  spawnTargets: EMPTY_SPAWN_TARGETS,
-}
-const EMPTY_OVERVIEW_MACHINES: OverviewMachine[] = []
-
-// unmount board-card and spawn-target subscriptions while the sheet is minimized
-// so live fleet/activity/task/project ticks do not wake the hidden board behind a chat.
-const NextBoardActiveBridge = memo(function NextBoardActiveBridge({
-  onSnapshot,
-}: {
-  onSnapshot: (snapshot: NextBoardActiveSnapshot) => void
-}) {
-  const cards = useNextBoardCards(true)
-  const { spawnTargets } = useSpawnMenuItems()
-  useLayoutEffect(() => {
-    onSnapshot({ cards, spawnTargets })
-  }, [cards, onSnapshot, spawnTargets])
-  return null
-})
-
-const NextBoardDashboardBridge = memo(function NextBoardDashboardBridge({
-  cards,
-  onMachines,
-}: {
-  cards: OverviewCard[]
-  onMachines: (machines: OverviewMachine[]) => void
-}) {
-  const machineRows = useTeamMachineMachineRows()
-  const machines = useMemo(() => overviewMachines(cards, machineRows), [cards, machineRows])
-  useLayoutEffect(() => {
-    onMachines(machines)
-  }, [machines, onMachines])
-  return null
-})
-
-const NextBoardDashboardPane = memo(function NextBoardDashboardPane({
-  active,
-  cards,
-  sessionId,
-}: {
-  active: boolean
-  cards: OverviewCard[]
-  sessionId: string
-}) {
-  const [machines, setMachines] = useState<OverviewMachine[]>(EMPTY_OVERVIEW_MACHINES)
-  return (
-    <>
-      <NextBoardDashboardBridge cards={cards} onMachines={setMachines} />
-      <Fleet active={active} warm={true} machines={machines} sessionId={sessionId} />
-    </>
-  )
-})
-
 const NextBoardDockBar = memo(function NextBoardDockBar({
   openId,
   view,
@@ -2035,7 +1926,7 @@ const NextBoardDockBar = memo(function NextBoardDockBar({
   )
 })
 
-function NextBoardExpanded({
+const NextBoard = memo(function NextBoard({
   openId,
   onOpen,
   view,
@@ -2049,80 +1940,6 @@ function NextBoardExpanded({
   onShowChat,
   siblingSheetRef,
 }: NextBoardHostProps) {
-  const active = sidebar || !minimized
-  const [boardSnapshot, setBoardSnapshot] = useState<NextBoardActiveSnapshot>(INITIAL_NEXT_BOARD_SNAPSHOT)
-  const onBoardSnapshot = useCallback((next: NextBoardActiveSnapshot) => {
-    setBoardSnapshot((prev) =>
-      prev.cards === next.cards && prev.spawnTargets === next.spawnTargets ? prev : next,
-    )
-  }, [])
-  const { cards, spawnTargets } = boardSnapshot
-  const emptyProjects = useMemo(() => emptyBoardProjects(spawnTargets), [spawnTargets])
-  const launchableWorkspaceKeys = useMemo(
-    () => new Set(spawnTargets.filter((target) => target.treeId).map((target) => target.groupKey)),
-    [spawnTargets],
-  )
-  const openNewChatInWorkspace = useCallback((workspaceGroupKey: string) => {
-    const target = spawnTargets.find((candidate) => candidate.groupKey === workspaceGroupKey)
-    if (target?.treeId) siblingSheetRef.current?.open('new-chat', '', undefined, 'replace', target)
-  }, [siblingSheetRef, spawnTargets])
-  return (
-    <AgentPauseProvider cards={active ? cards : NO_CARDS}>
-      {active ? <NextBoardActiveBridge onSnapshot={onBoardSnapshot} /> : null}
-      <NextBoard
-        cards={cards}
-        openId={openId}
-        onOpen={onOpen}
-        view={view}
-        feedFilter={feedFilter}
-        onFeedFilter={onFeedFilter}
-        onFeedOpened={onFeedOpened}
-        minimized={minimized}
-        sidebar={sidebar}
-        familyVisit={familyVisit}
-        onSelectView={onSelectView}
-        onShowChat={onShowChat}
-        emptyProjects={emptyProjects}
-        launchableWorkspaceKeys={launchableWorkspaceKeys}
-        onNewChatInWorkspace={openNewChatInWorkspace}
-      />
-    </AgentPauseProvider>
-  )
-}
-
-const NextBoard = memo(function NextBoard({
-  cards,
-  openId,
-  onOpen,
-  view,
-  feedFilter,
-  onFeedFilter,
-  onFeedOpened,
-  minimized,
-  sidebar = false,
-  familyVisit = 0,
-  onSelectView,
-  onShowChat,
-  emptyProjects,
-  launchableWorkspaceKeys,
-  onNewChatInWorkspace,
-}: {
-  cards: OverviewCard[]
-  openId: string
-  onOpen: (id: string) => void
-  view: BoardView
-  feedFilter: FeedFilter
-  onFeedFilter: (filter: FeedFilter) => void
-  onFeedOpened?: () => void
-  minimized: boolean
-  sidebar?: boolean
-  familyVisit?: number
-  onSelectView: (view: BoardView) => void
-  onShowChat: () => void
-  emptyProjects?: readonly OverviewEmptyProject[]
-  launchableWorkspaceKeys?: ReadonlySet<string>
-  onNewChatInWorkspace?: (workspaceGroupKey: string) => void
-}) {
   // the sheet sizes its content to the current detent, so the board fills the
   // visible sheet and each view scrolls to its own end at every detent. a fixed
   // large-detent height hid the bottom of every list at medium.
@@ -2137,15 +1954,13 @@ const NextBoard = memo(function NextBoard({
   if (boardVisible && !mounted.includes(view)) setMounted([...mounted, view])
   // the dock marks the new chat with the tap; the views follow in a render behind it.
   const paneId = useDeferredValue(openId)
-  const sessionCards = useMemo(() => (familyVisit ? familyCards(cards, paneId) : cards), [cards, familyVisit, paneId])
-  const centerRequest = useMemo(() => (familyVisit ? { sessionId: paneId, token: familyVisit } : undefined), [familyVisit, paneId])
   const panes: Record<BoardView, ReactNode> = {
     // each view opens on what belongs to the open chat: its tasks, its machine
     // and account, its commits. the session list leaves the machines out, since
-    // the dashboard holds them.
-    sessions: <BoardSessions active={boardVisible && view === 'sessions'} cards={sessionCards} centerRequest={centerRequest} openId={paneId} onOpen={onOpen} emptyProjects={familyVisit ? undefined : emptyProjects} launchableWorkspaceKeys={launchableWorkspaceKeys} onNewChatInWorkspace={onNewChatInWorkspace} />,
+    // fleet holds them.
+    sessions: <BoardSessions active={boardVisible && view === 'sessions'} familyVisit={familyVisit} openId={paneId} onOpen={onOpen} siblingSheetRef={siblingSheetRef} />,
     feed: <FeedList active={boardVisible && view === 'feed'} warm={true} sessionId={paneId} filter={feedFilter} onFilter={onFeedFilter} onOpenChat={onOpen} onOpened={onFeedOpened} />,
-    machines: <NextBoardDashboardPane active={boardVisible && view === 'machines'} cards={cards} sessionId={paneId} />,
+    machines: <Fleet active={boardVisible && view === 'machines'} sessionId={paneId} />,
     dashboard: <WidgetDashboard active={boardVisible && view === 'dashboard'} />,
     tasks: <BoardTasks active={boardVisible && view === 'tasks'} warm={true} sessionId={paneId} />,
     code: <CodeView active={boardVisible && view === 'code'} warm={true} sessionId={paneId} />,
@@ -2372,27 +2187,69 @@ function DockButton({
   )
 }
 
-type BoardSessionsLanesSnapshot = {
+type BoardSessionsSnapshot = {
+  cards: OverviewCard[]
+  spawnTargets: ReturnType<typeof useSpawnMenuItems>['spawnTargets']
   rows: readonly SessionRow[]
   tasks: ReturnType<typeof useStaffedLanes>['tasks']
   lanes: ReturnType<typeof useStaffedLanes>['lanes']
 }
-const EMPTY_BOARD_SESSIONS_LANES: BoardSessionsLanesSnapshot = {
+const EMPTY_BOARD_SESSIONS: BoardSessionsSnapshot = {
+  cards: NO_CARDS,
+  spawnTargets: [],
   rows: [],
   tasks: [],
   lanes: [],
 }
 
-const BoardSessionsLanesBridge = memo(function BoardSessionsLanesBridge({
+// keep the grid mounted while hidden, but subscribe to live board data only while in use.
+const BoardSessionsBridge = memo(function BoardSessionsBridge({
   onSnapshot,
 }: {
-  onSnapshot: (snapshot: BoardSessionsLanesSnapshot) => void
+  onSnapshot: (snapshot: BoardSessionsSnapshot) => void
 }) {
-  const { rows } = useTeamMachineSessions()
+  const sessions = useTeamMachineSessions()
+  const overviewRows = useTeamMachineBoardRowData()
+  const assignments = useTaskAssignments()
+  const sortMode = useOverviewSort()
+  const cursorsHydrated = useSessionViewCursorsHydrated()
+  const viewedAtBySession = useMemo(
+    () => readSessionViewCursors(),
+    // per-row unread state subscribes in OverviewGrid's BoardRow so markSessionViewed never rebuilds the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cursorsHydrated, sessions.liveRows],
+  )
+  const presentations = useOverviewAgentPresentations(useMachineConfigCatalogGlobals().rows)
+  const cards = useMemo(
+    () =>
+      buildOverview(
+        sessions.liveRows.filter((row) => row.state !== SESSION_STOPPING),
+        overviewRows.projectRows,
+        overviewRows.worktreeRows,
+        overviewRows.machineRows,
+        sortMode,
+        assignments.rows,
+        viewedAtBySession,
+        'live',
+        presentations,
+      ),
+    [
+      overviewRows.machineRows,
+      overviewRows.projectRows,
+      overviewRows.worktreeRows,
+      presentations,
+      sessions.liveRows,
+      sortMode,
+      assignments.rows,
+      viewedAtBySession,
+    ],
+  )
+  const { rows } = sessions
   const { tasks, lanes } = useStaffedLanes(rows)
+  const { spawnTargets } = useSpawnMenuItemsForRows(overviewRows)
   useLayoutEffect(() => {
-    onSnapshot({ rows, tasks, lanes })
-  }, [lanes, onSnapshot, rows, tasks])
+    onSnapshot({ cards, spawnTargets, rows, tasks, lanes })
+  }, [cards, lanes, onSnapshot, rows, spawnTargets, tasks])
   return null
 })
 
@@ -2419,31 +2276,25 @@ function familyCards(cards: OverviewCard[], openId: string): OverviewCard[] {
 
 const BoardSessions = memo(function BoardSessions({
   active,
-  cards,
-  centerRequest,
   openId,
   onOpen,
-  emptyProjects,
-  launchableWorkspaceKeys,
-  onNewChatInWorkspace,
-}: {
-  active: boolean
-  cards: OverviewCard[]
-  centerRequest?: { sessionId: string; token: number }
-  openId?: string
-  onOpen: (id: string) => void
-  emptyProjects?: readonly OverviewEmptyProject[]
-  launchableWorkspaceKeys?: ReadonlySet<string>
-  onNewChatInWorkspace?: (workspaceGroupKey: string) => void
-}) {
-  const [lanesSnapshot, setLanesSnapshot] = useState<BoardSessionsLanesSnapshot>(EMPTY_BOARD_SESSIONS_LANES)
-  const onLanesSnapshot = useCallback((next: BoardSessionsLanesSnapshot) => {
-    setLanesSnapshot((prev) =>
-      prev.rows === next.rows && prev.tasks === next.tasks && prev.lanes === next.lanes ? prev : next,
-    )
-  }, [])
-  const { rows: sessionRows, tasks: slotTasks, lanes: slotLanes } = lanesSnapshot
-  const attention = useNeedsAttention(cards, openId, false)
+  familyVisit,
+  siblingSheetRef,
+}: Pick<NextBoardHostProps, 'openId' | 'onOpen' | 'familyVisit' | 'siblingSheetRef'> & { active: boolean }) {
+  const [snapshot, setSnapshot] = useState(EMPTY_BOARD_SESSIONS)
+  const { cards, spawnTargets, rows: sessionRows, tasks: slotTasks, lanes: slotLanes } = snapshot
+  const sessionCards = useMemo(() => (familyVisit ? familyCards(cards, openId) : cards), [cards, familyVisit, openId])
+  const centerRequest = useMemo(() => (familyVisit ? { sessionId: openId, token: familyVisit } : undefined), [familyVisit, openId])
+  const emptyProjects = useMemo(() => emptyBoardProjects(spawnTargets), [spawnTargets])
+  const launchableWorkspaceKeys = useMemo(
+    () => new Set(spawnTargets.filter((target) => target.treeId).map((target) => target.groupKey)),
+    [spawnTargets],
+  )
+  const openNewChatInWorkspace = useCallback((workspaceGroupKey: string) => {
+    const target = spawnTargets.find((candidate) => candidate.groupKey === workspaceGroupKey)
+    if (target?.treeId) siblingSheetRef.current?.open('new-chat', '', undefined, 'replace', target)
+  }, [siblingSheetRef, spawnTargets])
+  const attention = useNeedsAttention(sessionCards, openId, false)
   const [slotsEditor, setSlotsEditor] = useState<{ laneId: string; seatNumber?: number; open: boolean; visit: number }>()
   const slotLane = slotsEditor && slotTasks.find((task) => task.id === slotsEditor.laneId)
   const openSlotsEditor = useCallback((laneId: string, seatNumber?: number) => {
@@ -2453,11 +2304,11 @@ const BoardSessions = memo(function BoardSessions({
     setSlotsEditor((current) => current && { ...current, open: false })
   }, [])
   return (
-    <>
-      {active || slotsEditor?.open ? <BoardSessionsLanesBridge onSnapshot={onLanesSnapshot} /> : null}
+    <AgentPauseProvider cards={active ? cards : NO_CARDS}>
+      {active || slotsEditor?.open ? <BoardSessionsBridge onSnapshot={setSnapshot} /> : null}
       <OverviewGrid
         groundColor="transparent"
-        cards={cards}
+        cards={sessionCards}
         selectedSessionId={openId}
         centerSessionRequest={centerRequest}
         chatTargetSessionId={openId}
@@ -2466,9 +2317,9 @@ const BoardSessions = memo(function BoardSessions({
         hideFilterRow
         topInset={0}
         bottomInset={24}
-        emptyProjects={emptyProjects}
+        emptyProjects={familyVisit ? undefined : emptyProjects}
         launchableWorkspaceKeys={launchableWorkspaceKeys}
-        onNewChatInWorkspace={onNewChatInWorkspace}
+        onNewChatInWorkspace={openNewChatInWorkspace}
         slotLanes={slotLanes}
         onConfigureSlots={openSlotsEditor}
         attention={attention.entries}
@@ -2490,7 +2341,7 @@ const BoardSessions = memo(function BoardSessions({
           }}
         />
       ) : null}
-    </>
+    </AgentPauseProvider>
   )
 })
 

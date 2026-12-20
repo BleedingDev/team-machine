@@ -73,7 +73,7 @@ const Swift = iOS
 const EMPTY_RESOURCE_POINTS: readonly MachineResourceSample[] = []
 
 // the fleet's machines with their session counts, held while the page is hidden
-export function useFleetMachines(active: boolean) {
+function useFleetMachines(active: boolean) {
   const [held, setHeld] = useState<ReturnType<typeof overviewMachines>>()
   const observe = active || !held
   const sessions = useFleetMachineSessions(observe)
@@ -132,26 +132,22 @@ function useAccountActions(
 }
 
 export const Fleet = memo(function Fleet({
-  machines,
-  active = true,
-  warm = false,
+  active,
   sessionId,
   title,
 }: {
-  machines: readonly OverviewMachine[]
-  active?: boolean
-  // the shell has settled after launch: read ahead of the first visit.
-  warm?: boolean
+  active: boolean
   // the open chat, whose machine and account head the list.
   sessionId?: string
   // the tab shell's page title: titled, the list is the root of the tab's stack.
   title?: string
 }) {
+  const machines = useFleetMachines(active)
   const [seen, setSeen] = useState(active)
   if (active && !seen) setSeen(true)
   const [seeded, setSeeded] = useState(false)
-  const keepQueries = warm && title !== undefined
-  const observe = active || keepQueries || (warm && !seeded)
+  const keepQueries = title !== undefined
+  const observe = active || keepQueries || !seeded
   const accounts = useAccounts(observe)
   const liveCatalog = useMachineConfigCatalogGlobals(observe)
   if (

@@ -94,7 +94,9 @@ async function promotePhoneFramework(appRepo: string, appSHA: string, repo: stri
   const required = pin
   if (isGitAncestor(repo, tip, required)) return { tip, required }
   await fetchPhoneCommits(repo, required)
-  const { stdout: merged } = await gitRemote(repo, ['merge-tree', '--write-tree', tip, required])
+  // the lander regenerates outputs when it promotes landing to main, so main and the landing-fed tip
+  // disagree on them; the tip's landing copy is the newer one.
+  const { stdout: merged } = await gitRemote(repo, ['merge-tree', '--write-tree', '-X', 'ours', tip, required])
   const tree = merged.trim()
   if (!sha40.test(tree)) throw new Error(`Could not merge framework pin ${required} into ${branch}`)
   // the tip's own date keeps the merge identical for the same inputs, so later rounds see no new framework

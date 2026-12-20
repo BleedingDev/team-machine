@@ -64,7 +64,7 @@ import { BoardTasks } from './BoardTasks.native'
 import { CodeView } from './CodeView.native'
 import { FeedList, type FeedFilter } from './FeedList.native'
 import { useDock, type DockEntry } from './FocusedChat.native'
-import { Fleet, useFleetMachines } from './Fleet.native'
+import { Fleet } from './Fleet.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
@@ -651,11 +651,10 @@ export const FocusedDashboardTab = memo(function FocusedDashboardTab() {
 export const FocusedFleetTab = memo(function FocusedFleetTab() {
   const shared = useContext(FocusedShellContext)
   const isFocused = useIsFocused()
-  const machines = useFleetMachines(isFocused)
   if (!shared) return null
   return (
     <ShellPage active={isFocused} ground="systemGroupedBackground">
-      <Fleet machines={machines} active={isFocused} warm={true} title="Fleet" />
+      <Fleet active={isFocused} title="Fleet" />
     </ShellPage>
   )
 })
