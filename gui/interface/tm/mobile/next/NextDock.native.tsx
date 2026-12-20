@@ -1,6 +1,7 @@
 import { One, style, systemColor, useRouter, type Href, type SFSymbolName } from 'one'
 import { iOS } from 'one/ios'
-import { Activity, useCallback, useState } from 'react'
+import { Activity, useCallback, useLayoutEffect, useState } from 'react'
+import { DOCK_SHEET_MIN, DOCK_SHEET_MIN_HEIGHT, DockSheetContent, setDockSheetDetent, useDockSheetDetent } from './DockSheet.native'
 import { column, fill, row } from '~/interface/layout'
 import { BoardTasks } from './BoardTasks.native'
 import { CodeView } from './CodeView.native'
@@ -24,20 +25,15 @@ const DOCK_ITEMS: readonly DockItem[] = [
 const RESELECT_TAB = { home: 'chats', dashboard: 'dashboard', tasks: 'tasks', code: 'code', fleet: 'fleet' } as const
 
 const Swift = iOS
-const keepPresented = () => {}
 const VIEW_BAR_HEIGHT = 44
 const BAR_TOP = 5
 const BAR_BOTTOM = 4
-export const DOCK_MIN_HEIGHT = BAR_TOP + VIEW_BAR_HEIGHT + BAR_BOTTOM
+export const DOCK_MIN_HEIGHT = DOCK_SHEET_MIN_HEIGHT
 // the floating sheet's side inset at its resting height
 export const DOCK_SIDE_INSET = 28
 // how far the resting sheet's top sits below the safe area plus its detent
 export const DOCK_SAFE_AREA_OVERLAP = 14
-const DOCK_MIN = { height: DOCK_MIN_HEIGHT } as const
-const DETENTS = [DOCK_MIN, 'medium', 'large'] as const
-type Detent = (typeof DETENTS)[number]
-const canonical = (detent: Detent): Detent =>
-  typeof detent === 'object' && detent.height === DOCK_MIN_HEIGHT ? DOCK_MIN : detent
+const DOCK_MIN = DOCK_SHEET_MIN
 
 // a touch-down names the icon the finger started on, so a drag that raises
 // the sheet opens on it.
@@ -85,23 +81,22 @@ function DockButton({ item, selected, onPressStart, onPress }: {
   )
 }
 
-// the phone's tab bar is this sheet. at rest it is the dock; a tap on a
+// the phone's tab bar is the dock sheet (DockSheet.native.tsx). at rest it is the dock; a tap on a
 // primary icon goes to that page, a drag up raises the page under the finger
 // over the current one, and a tap on a raised page's icon lowers it again.
-// each new raise request raises its pane.
 export function HomeDockSheet({ current, raise }: { current: DockId; raise: { id: DockId } | undefined }) {
   const router = useRouter()
-  const [detent, setDetent] = useState<Detent>(DOCK_MIN)
+  const detent = useDockSheetDetent()
+  const setDetent = setDockSheetDetent
   const [view, setView] = useState<DockId>(current)
   const [mounted, setMounted] = useState<readonly DockId[]>([])
-  const [raiseSeen, setRaiseSeen] = useState(raise)
-  if (raise !== raiseSeen) {
-    setRaiseSeen(raise)
-    if (raise) {
-      setView(raise.id)
-      setDetent('large')
-    }
-  }
+  // each new raise request raises its pane; one already seen at mount does not
+  const [raiseSeen] = useState(raise)
+  useLayoutEffect(() => {
+    if (!raise || raise === raiseSeen) return
+    setView(raise.id)
+    setDetent('large')
+  }, [raise, raiseSeen, setDetent])
   const raised = detent !== DOCK_MIN
   // a pane mounts once raised, or on the touch-down that may drag it up
   if (raised && !mounted.includes(view)) setMounted([...mounted, view])
@@ -120,20 +115,9 @@ export function HomeDockSheet({ current, raise }: { current: DockId; raise: { id
     }
     if (item.id === view) setDetent(DOCK_MIN)
     else setView(item.id)
-  }, [current, raised, router, view])
-  const onDetent = useCallback((next: unknown) => setDetent(canonical(next as Detent)), [])
+  }, [current, raised, router, view, setDetent])
   return (
-    <Swift.Sheet
-      isPresented
-      onIsPresentedChange={keepPresented}
-      presentationDetents={DETENTS}
-      selectedDetent={detent}
-      onSelectedDetentChange={onDetent}
-      interactiveDismissDisabled
-      presentationBackgroundInteraction={{ enabledUpThrough: DOCK_MIN }}
-      presentationDragIndicator="hidden"
-      presentationContentInteraction="scrolls"
-    >
+    <DockSheetContent name="home" initial={DOCK_MIN}>
       <div {...sheetPage} data-testid="next-dock-sheet">
         <div style={{ marginTop: BAR_TOP, marginBottom: BAR_BOTTOM }}>
           <DockRow selected={raised ? view : current} onPressStart={onPressStart} onPress={onPress} />
@@ -146,7 +130,7 @@ export function HomeDockSheet({ current, raise }: { current: DockId; raise: { id
           ))}
         </div>
       </div>
-    </Swift.Sheet>
+    </DockSheetContent>
   )
 }
 

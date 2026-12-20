@@ -1536,7 +1536,7 @@ fn record_delivery_error(
     }
 }
 
-fn shell_script_runs_from_argv(record: &SessionRecord) -> bool {
+pub(crate) fn shell_script_runs_from_argv(record: &SessionRecord) -> bool {
     record.harness == crate::harness::Harness::Shell
         && record.runner_mode == Some(crate::config_engine::RunnerMode::Terminal)
         && !record.command.is_empty()

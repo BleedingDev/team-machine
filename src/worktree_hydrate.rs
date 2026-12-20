@@ -1595,16 +1595,20 @@ fn workspace_link_candidates(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in entries {
         let path = entry.path();
-        let is_real_dir = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir());
-        if entry.file_name().to_string_lossy().starts_with('@') && is_real_dir {
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+            out.push(path);
+        } else if entry.file_name().as_bytes().starts_with(b"@")
+            && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
+        {
             let Ok(scoped) = fs::read_dir(&path) else {
                 continue;
             };
-            let mut children: Vec<_> = scoped.filter_map(|child| child.ok()).collect();
+            let mut children: Vec<_> = scoped
+                .flatten()
+                .filter(|child| child.file_type().is_ok_and(|kind| kind.is_symlink()))
+                .collect();
             children.sort_by_key(|child| child.file_name());
             out.extend(children.into_iter().map(|child| child.path()));
-        } else {
-            out.push(path);
         }
     }
     out
@@ -1617,9 +1621,6 @@ fn prune_stale_link(
     display: &str,
     report: &mut HydrateReport,
 ) {
-    if !fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return;
-    }
     let Ok(raw) = fs::read_link(link) else {
         return;
     };
@@ -1633,9 +1634,17 @@ fn prune_stale_link(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Stale::Dead(format!(
             "dead link (target {raw} does not resolve)"
         ))),
-        Ok(resolved) if donor_root.is_some_and(|donor| resolved.starts_with(donor)) => Some(
-            Stale::Donor(format!("points into the donor checkout ({raw})"), resolved),
-        ),
+        Ok(resolved)
+            if donor_root.is_some_and(|donor| {
+                resolved.starts_with(donor)
+                    && !(tree.worktree.starts_with(donor) && resolved.starts_with(tree.worktree))
+            }) =>
+        {
+            Some(Stale::Donor(
+                format!("points into the donor checkout ({raw})"),
+                resolved,
+            ))
+        }
         Ok(_) => None,
         Err(_) => None,
     };
@@ -1785,10 +1794,9 @@ fn prune_shadowed_package(
     name: &Path,
     report: &mut HydrateReport,
 ) {
-    if let Some(version) = package_version(path)
-        && let Some((ancestor, ancestor_version)) = ancestor_package_version(tree, level, name)
-        && version == ancestor_version
+    if let Some((ancestor, version)) = ancestor_package_version(tree, level, name)
         && let Some(manifest) = package_manifest(path)
+        && manifest.get("version").and_then(|v| v.as_str()) == Some(version.as_str())
         && nested_copy_is_redundant(tree, path, &ancestor, &manifest)
     {
         let published = tree.published_path(path);
@@ -2668,9 +2676,6 @@ fn relativize_cached_install_links(cached: &Path, source: &Path) {
 }
 
 fn relativize_cached_link(link: &Path, source_root: &Path, entry_root: &Path) {
-    if !fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return;
-    }
     let Ok(raw) = fs::read_link(link) else {
         return;
     };
@@ -4189,7 +4194,7 @@ mod tests {
         fs::create_dir(nm.join("@scope/real-package")).unwrap();
         symlink("missing", nm.join("@scope/real-package/nested-dead")).unwrap();
 
-        let target = root.path().join("target");
+        let target = donor.join("target");
         add_worktree(&donor, &target, "branch-target");
         fs::remove_dir_all(target.join("packages/donor-only")).unwrap();
 
@@ -4245,11 +4250,9 @@ mod tests {
             "repointed link should stay relative, got {}",
             raw.display()
         );
-        assert!(
-            !fs::canonicalize(&repointed)
-                .unwrap()
-                .starts_with(fs::canonicalize(&donor).unwrap()),
-            "repointed link must not resolve into the donor checkout"
+        assert_eq!(
+            fs::canonicalize(&repointed).unwrap(),
+            fs::canonicalize(target.join("packages/foo")).unwrap()
         );
         assert_eq!(
             report.repointed_links,

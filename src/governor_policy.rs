@@ -18,13 +18,15 @@ pub(super) struct Candidate {
     pub cpu_percent: f64,
     pub deadline_bound: bool,
     pub holds_shared_lock: bool,
-    /// the heavy window priority the job runs under; 0 outside one.
-    pub priority: i64,
+    pub command: bool,
+    pub classified: bool,
+    pub priority: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
 pub(super) struct Paused {
     pub root_pid: u32,
+    pub yield_to_queue: bool,
     pub paused_at_ms: u64,
     pub cpu_percent: Option<f64>,
     pub deadline_bound: bool,
@@ -43,6 +45,8 @@ pub(super) struct Observation {
     pub cores: u64,
     pub quiet_held: bool,
     pub quiet_waiting: bool,
+    pub waiting_cores: Option<u32>,
+    pub heavy_idle_percent: Option<f64>,
     pub builder_only: bool,
     pub paused_count: usize,
     pub clocks: Clocks,
@@ -62,6 +66,8 @@ pub(super) enum Decision {
 pub(super) struct Action {
     pub root_pid: u32,
     pub reason: String,
+    #[serde(default)]
+    pub yield_to_queue: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]

@@ -26,6 +26,8 @@ struct PausedProcess {
     started_at_ms: u64,
     #[serde(default)]
     supervisor: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    yield_to_queue: bool,
 }
 
 impl PausedProcess {
@@ -58,7 +60,12 @@ impl PausedProcess {
 pub(crate) fn paused_jobs() -> anyhow::Result<u32> {
     let mut ledger = PauseLedger::default();
     ledger.read()?;
-    Ok(ledger.jobs.len().try_into().unwrap_or(u32::MAX))
+    // a pause yielding capacity must not itself block the waiting grant.
+    Ok(ledger
+        .jobs
+        .keys()
+        .filter(|root| !ledger.yielding(**root))
+        .count() as u32)
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +74,12 @@ struct PauseLedger {
 }
 
 impl PauseLedger {
+    fn yielding(&self, root: u32) -> bool {
+        self.jobs
+            .get(&root)
+            .is_some_and(|members| members.iter().any(|p| p.yield_to_queue))
+    }
+
     fn path() -> anyhow::Result<std::path::PathBuf> {
         crate::home_layout::GOVERNOR_PAUSES.path()
     }
@@ -97,12 +110,30 @@ impl PauseLedger {
     }
 
     fn pause(&mut self, root: u32, members: &[&ProcessRawEntry]) -> anyhow::Result<bool> {
+        self.pause_for(root, members, None)
+    }
+
+    fn pause_for(
+        &mut self,
+        root: u32,
+        members: &[&ProcessRawEntry],
+        yielding_session: Option<&str>,
+    ) -> anyhow::Result<bool> {
         let quiet_background = cfg!(target_os = "macos")
             && crate::windows::configured_local_policy()
                 .is_ok_and(|policy| policy.quiet_background_jobs);
         // registration and signalling share the admission lock: protect the exact holder, never its
         // workload, and keep its timer and cleanup running.
         crate::windows::with_gate(|state| {
+            if let Some(session) = yielding_session
+                && (state.heavy_queue().next().is_none()
+                    || state.grants.iter().any(|grant| {
+                        grant.session.as_deref() == Some(session)
+                            || members.iter().any(|p| p.pid == grant.holder_pid)
+                    }))
+            {
+                return Ok(false);
+            }
             if quiet_background
                 && state
                     .grants
@@ -120,7 +151,7 @@ impl PauseLedger {
                 .collect();
             supervisors.extend(window_ancestors(state));
             supervisors.extend(crate::windows::quiet_members(state));
-            self.pause_under_gate(root, members, &supervisors)?;
+            self.pause_under_gate(root, members, &supervisors, yielding_session.is_some())?;
             Ok(true)
         })?
     }
@@ -130,6 +161,7 @@ impl PauseLedger {
         root: u32,
         members: &[&ProcessRawEntry],
         supervisors: &HashSet<(u32, u64)>,
+        yield_to_queue: bool,
     ) -> anyhow::Result<()> {
         let previous = self.jobs.get(&root).cloned().unwrap_or_default();
         let mut retained = previous.clone();
@@ -168,6 +200,7 @@ impl PauseLedger {
                 pid,
                 started_at_ms,
                 supervisor: supervisors.contains(&(pid, started_at_ms)),
+                yield_to_queue: pid == root && yield_to_queue,
             });
         }
         if targets.is_empty() && retained == previous {
@@ -1101,10 +1134,19 @@ impl LoadGovernor {
                 .placement
                 == crate::config_engine::MachinePlacement::Excluded
         });
+        let waiting_cores = load
+            .windows
+            .filter(|w| w.heavy_waiting > 0)
+            .and_then(|_| crate::windows::snapshot().ok())
+            .and_then(|windows| windows.heavy_queue().map(|entry| entry.cores).min());
         let observation = policy::Observation {
             observed_at_ms: now_ms,
             local_idle_percent: local_cpu_idle,
             cores: load.cores,
+            waiting_cores,
+            heavy_idle_percent: waiting_cores
+                .and_then(|_| tm_machine::machine::read_fresh_placement_cache(now_ms).ok())
+                .and_then(|cache| cache.local_heavy_minimum_idle_percent),
             quiet_held,
             quiet_waiting: !quiet_background
                 && load
@@ -1252,6 +1294,7 @@ impl LoadGovernor {
             .filter_map(|job| {
                 Some(policy::Paused {
                     root_pid: job.root_pid,
+                    yield_to_queue: inner.pauses.yielding(job.root_pid),
                     paused_at_ms: job.paused_at_ms?,
                     cpu_percent: inner.paused_cpu_percent.get(&job.root_pid).copied(),
                     deadline_bound: job.deadline_bound,
@@ -1266,19 +1309,10 @@ impl LoadGovernor {
                     shared_lock_holders(&settings.shared_lock_dirs)
                 }
             });
-            let grant_priority: HashMap<u32, i64> = crate::windows::snapshot()
-                .map(|windows| {
-                    windows
-                        .grants
-                        .into_iter()
-                        .filter(|grant| grant.kind == crate::windows::WindowKind::Heavy)
-                        .map(|grant| {
-                            let priority = grant.priority.max(grant.boost.unwrap_or(i32::MIN));
-                            (grant.holder_pid, i64::from(priority))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let windows = match crate::windows::snapshot() {
+                Ok(windows) => windows,
+                Err(error) => return inner.recover_from_policy_failure(&error),
+            };
             heavy_jobs
                 .values()
                 .filter(|job| !inner.pauses.jobs.contains_key(&job.job_root))
@@ -1290,12 +1324,22 @@ impl LoadGovernor {
                         .map(|p| p.cpu_percent)
                         .sum(),
                     deadline_bound: job.deadline_bound,
+                    command: job.command,
+                    classified: job.heavy_kind != "exec",
                     holds_shared_lock: attribution.holds_shared_lock(job.job_root, holders),
-                    priority: attribution
-                        .tree(job.job_root)
-                        .filter_map(|proc| grant_priority.get(&proc.pid).copied())
-                        .max()
-                        .unwrap_or(0),
+                    priority: windows
+                        .grants
+                        .iter()
+                        .filter(|grant| {
+                            grant.kind == crate::windows::WindowKind::Heavy
+                                && ((job.command
+                                    && grant.session.as_ref() == Some(&job.session_id))
+                                    || attribution
+                                        .tree(job.job_root)
+                                        .any(|proc| proc.pid == grant.holder_pid))
+                        })
+                        .map(|grant| i64::from(grant.priority.max(grant.boost.unwrap_or(i32::MIN))))
+                        .max(),
                 })
                 .collect()
         } else {
@@ -1371,7 +1415,11 @@ impl LoadGovernor {
                 .expect("validated policy job")
                 .cpu_percent;
             let members: Vec<_> = attribution.members(target.job_root).collect();
-            match inner.pauses.pause(target.job_root, &members) {
+            let yielding_session = action.yield_to_queue.then_some(target.session_id.as_str());
+            match inner
+                .pauses
+                .pause_for(target.job_root, &members, yielding_session)
+            {
                 Ok(true) => {}
                 Ok(false) => break 'pause,
                 Err(error) => {
@@ -1498,6 +1546,7 @@ pub fn load_governor_settings() -> LoadGovernorSettings {
 
 #[derive(Debug)]
 struct HeavyJobCandidate {
+    command: bool,
     pid: u32,
     job_root: u32,
     root_age_secs: u64,
@@ -1676,12 +1725,18 @@ impl<'a> Attribution<'a> {
         sessions: &'a [SessionRecord],
         protection: &'a Protection,
     ) -> Self {
-        // `headless == false` marks interactive; a headless shell session is a detached command
-        // worker, the heavy-job population.
+        // an inline login shell also has a headless pty wrapper.
+        let sessions = sessions.iter().filter(|s| {
+            s.headless
+                && (s.harness != crate::harness::Harness::Shell
+                    || s.command_streams
+                    || (s.roster_hidden != Some(true)
+                        && !crate::shell_argv::is_bare_shell(&s.command)))
+        });
         let mut session_by_pid = HashMap::new();
         let mut wrapper_pids = HashSet::new();
         let local_machine = crate::machine::this_machine_id();
-        for session in sessions.iter().filter(|s| s.headless) {
+        for session in sessions.clone() {
             if session
                 .machine_id
                 .as_deref()
@@ -1689,7 +1744,13 @@ impl<'a> Attribution<'a> {
             {
                 continue;
             }
-            session_by_pid.insert(session.pid, session);
+            // a command's leader is part of its job. root at the wrapper's child
+            // so parallel workers contribute to one cpu reading.
+            if session.wrapper_pid.is_none()
+                || !crate::commands::spawn::shell_script_runs_from_argv(session)
+            {
+                session_by_pid.insert(session.pid, session);
+            }
             if let Some(wpid) = session.wrapper_pid {
                 session_by_pid.insert(wpid, session);
                 wrapper_pids.insert(wpid);
@@ -1729,8 +1790,6 @@ impl<'a> Attribution<'a> {
             wrapper_pids.insert(pid);
         }
         let session_by_id: HashMap<&str, &SessionRecord> = sessions
-            .iter()
-            .filter(|s| s.headless)
             .flat_map(|s| {
                 std::iter::once((s.id.as_str(), s)).chain(s.slug.as_deref().map(|slug| (slug, s)))
             })
@@ -1919,19 +1978,33 @@ impl<'a> Attribution<'a> {
             let Some(lineage) = self.lineage(proc, true).filter(|l| !l.protected) else {
                 continue;
             };
-            let Some(heavy_kind) = is_heavy_job(
+            let command = crate::commands::spawn::shell_script_runs_from_argv(lineage.session);
+            let heavy_kind = is_heavy_job(
                 &proc.comm_base,
                 &proc.args,
                 lineage.sim_ancestor,
                 heavy_classes,
-            ) else {
-                continue;
+            );
+            let heavy_kind = match heavy_kind {
+                Some(kind) => kind,
+                None if command
+                    && proc.pid == lineage.job_root
+                    && !lineage.sim_ancestor
+                    && !crate::process_classifier::is_emulator_base(&proc.comm_base)
+                    && !crate::process_classifier::is_tm_control_base(&proc.comm_base) =>
+                {
+                    "exec"
+                }
+                None => continue,
             };
             let mut deadline_bound =
                 matches!(heavy_kind, "playwright" | "test_runner" | "simulator");
             if let Some(current) = jobs.get_mut(&lineage.job_root) {
                 deadline_bound |= current.deadline_bound;
-                if order(proc) >= order(self.proc_map[&current.pid]) {
+                if heavy_kind == "exec"
+                    || (current.heavy_kind != "exec"
+                        && order(proc) >= order(self.proc_map[&current.pid]))
+                {
                     current.deadline_bound = deadline_bound;
                     continue;
                 }
@@ -1939,6 +2012,7 @@ impl<'a> Attribution<'a> {
             jobs.insert(
                 lineage.job_root,
                 HeavyJobCandidate {
+                    command,
                     pid: proc.pid,
                     job_root: lineage.job_root,
                     root_age_secs: self.proc_map[&lineage.job_root].etime_secs,
@@ -2080,6 +2154,7 @@ mod tests {
             pid,
             started_at_ms: started_at_ms + 1,
             supervisor: false,
+            yield_to_queue: false,
         };
         recycled.signal(libc::SIGSTOP).unwrap();
         assert!(

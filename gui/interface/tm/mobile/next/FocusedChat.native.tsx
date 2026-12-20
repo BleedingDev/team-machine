@@ -9,6 +9,7 @@ import { RETRO_BAR_TEXT } from '~/interface/skins/skinTokens'
 import { RETRO_CONTROL_SIZE } from '../../RetroTimelineChrome'
 import { headerBackOptions } from '../../HeaderKey.native'
 import { barSkinOf, ShellTabBarFrame, ShellTabButton, shellTabRow, ShellTabWell, TAB_ROW_HEIGHT } from './ShellTabBar'
+import { DOCK_SHEET_MIN, DockSheetContent, setDockSheetDetent, useDockSheetDetent, type DockSheetDetent } from './DockSheet.native'
 import { ease } from '../../ease'
 import { useLatestRef, useStableCallback } from '../../useStableCallback'
 import {
@@ -125,7 +126,6 @@ const cornerControlsRow = style(row, { alignItems: 'center' })
 // a receipt this close to the exit is the exit itself
 
 const Swift = iOS
-const keepPresented = () => {}
 const StartupDockLayout = createContext<(() => void) | undefined>(undefined)
 // the minimized board is the dock: a row of sf symbols with no drag indicator.
 // in a chat the sheet rests here instead of closing, the chat stays usable
@@ -195,13 +195,8 @@ const COMPOSER_SIDE_INSET = 12
 // native split view does. the sidebar takes a reading column's width.
 const SIDEBAR_MIN_WINDOW = 600
 const SIDEBAR_WIDTH = 320
-const BOARD_MIN = { height: BOARD_MIN_HEIGHT } as const
-const BOARD_DETENTS = [BOARD_MIN, 'medium', 'large'] as const
-type BoardDetent = (typeof BOARD_DETENTS)[number]
-// the native sheet reports its height detent as a fresh object, so map it back
-// to BOARD_MIN; the identity checks below treat the minimized board as BOARD_MIN.
-const canonicalDetent = (detent: BoardDetent): BoardDetent =>
-  typeof detent === 'object' && detent.height === BOARD_MIN_HEIGHT ? BOARD_MIN : detent
+// the board's height is the phone's one dock sheet's (DockSheet.native.tsx)
+const BOARD_MIN = DOCK_SHEET_MIN
 
 // the board's height, view and feed filter, kept across launches
 // (specs/mobile-ui-state.md). the first chat a launch shows takes them back;
@@ -277,7 +272,12 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
     setSelection((previous) => previous.routeId === routeId ? { routeId, id } : previous)
   }, [routeId])
   const [initialBoard] = useState(takeSavedBoard)
-  const [detent, setDetent] = useState<BoardDetent>(initialBoard.detent === 'min' ? BOARD_MIN : initialBoard.detent)
+  const detent = useDockSheetDetent()
+  const setDetent = setDockSheetDetent
+  // the first chat a launch shows takes the saved board height back
+  useLayoutEffect(() => {
+    setDockSheetDetent(initialBoard.detent === 'min' ? BOARD_MIN : initialBoard.detent)
+  }, [initialBoard])
   const navigation = useNavigation()
   const [view, setView] = useState<BoardView>(initialBoard.view)
   // keep the feed filter when lowering the board unmounts its panes.
@@ -493,7 +493,8 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
   // on the iPhone Duo's folded cover display, the chat lives inside the tabs
   // stack where the native side rail already holds every tab.
   const dockShown = !sidebar && !coverDisplay && (startup || dockReady) && isFocused && !whatsNewOpen
-  usePipSheetAvoidance((barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT) + insets.bottom, dockShown)
+  // the glass dock is the phone's dock sheet, which declares its own pip avoidance
+  usePipSheetAvoidance((barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT) + insets.bottom, dockShown && customDock)
   const [composerLaidOut, setComposerLaidOut] = useState(false)
   const [dockLaidOut, setDockLaidOut] = useState(false)
   const onComposerLayout = useCallback(() => setComposerLaidOut(true), [])
@@ -599,26 +600,42 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
       ) : null}
       {isRetro ? <Stack.Screen options={retroChatHeader} /> : null}
       {isChrome ? <ChromeDisplayBezel /> : null}
-      {dockShown && (!customDock || detent !== BOARD_MIN) ? (
+      {dockShown && !customDock ? (
+        <DockSheetContent name="chat">
+          <StartupDockLayout.Provider value={startup ? onDockLayout : undefined}>
+            <DockPressStart.Provider value={pressView}>
+              <NextBoardHost
+                openId={resolvedOpenId}
+                onOpen={switchChat}
+                view={view}
+                feedFilter={feedFilter}
+                onFeedFilter={setFeedFilter}
+                onFeedOpened={lowerBoard}
+                minimized={detent === BOARD_MIN}
+                familyVisit={familyVisit}
+                onSelectView={selectView}
+                onShowChat={showChat}
+                siblingSheetRef={siblingSheetRef}
+              />
+            </DockPressStart.Provider>
+          </StartupDockLayout.Provider>
+          {siblingSheet}
+          <MiniToastSheetViewport raised={detent !== BOARD_MIN} />
+        </DockSheetContent>
+      ) : null}
+      {dockShown && customDock && detent !== BOARD_MIN ? (
         <Swift.Sheet
-          key={customDock ? 'custom' : 'glass'}
           // reset on unmount also clears the dimming view on older native builds.
-          isPresented={customDock ? detent !== BOARD_MIN : true}
-          onIsPresentedChange={
-            customDock
-              ? (presented) => {
-                  if (!presented) setDetent(BOARD_MIN)
-                }
-              : keepPresented
-          }
-          presentationDetents={customDock ? (['medium', 'large'] as const) : BOARD_DETENTS}
-          selectedDetent={customDock ? (detent === BOARD_MIN ? 'medium' : detent) : detent}
-          onSelectedDetentChange={(next) => setDetent(canonicalDetent(next as BoardDetent))}
-          interactiveDismissDisabled={!customDock}
+          isPresented={detent !== BOARD_MIN}
+          onIsPresentedChange={(presented) => {
+            if (!presented) setDetent(BOARD_MIN)
+          }}
+          presentationDetents={['medium', 'large'] as const}
+          selectedDetent={detent === BOARD_MIN ? 'medium' : detent}
+          onSelectedDetentChange={(next) => setDetent(next as DockSheetDetent)}
           presentationBackground={barSkin ? ground : undefined}
           // the raised hardware board squares its corners to the console's panels
           presentationCornerRadius={barSkin === 'hardware' ? 12 : undefined}
-          presentationBackgroundInteraction={customDock ? undefined : { enabledUpThrough: BOARD_MIN }}
           presentationDragIndicator="hidden"
           presentationContentInteraction="scrolls"
         >

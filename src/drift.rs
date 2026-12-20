@@ -610,21 +610,18 @@ fn scan_worktree(
 /// scan: the worktrees of a project share one round trip, while a "published" answer never outlives the
 /// exchange that proved it. a TTL would rebuild the stale-evidence bug this type exists to kill.
 type RemoteShas = Option<Arc<RemoteAdvertisement>>;
-type RemoteTagShas = Option<Arc<RemoteTagAdvertisement>>;
 
-/// one live remote's advertised tips, plus the SHA its HEAD names. the default-branch tip is carried
-/// separately as the cheapest proof: a tree behind its default branch is published, and one exclusion
-/// answers that. `tips` are the advertised SHAs usable as commit parents: heads, HEAD and peeled tag
-/// commits (unpeeled annotated-tag lines name tag objects, which cannot parent a commit).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct RemoteAdvertisement {
-    shas: Vec<String>,
-    tips: Vec<String>,
+    heads: Vec<String>,
     head: Option<String>,
     queue: Vec<(String, String)>,
+    // ls-remote already receives the tags. defer peeling and graph work until heads fail.
+    tag_lines: String,
+    #[serde(skip)]
+    tags: OnceLock<RemoteTagAdvertisement>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RemoteTagAdvertisement {
     shas: Vec<String>,
     tips: Vec<String>,
@@ -636,38 +633,27 @@ pub(crate) fn set_scan_remote_refs_cache(dir: PathBuf) {
     let _ = SCAN_REMOTE_REFS_CACHE.set(dir);
 }
 
-fn remote_cache_file(dir: &Path, kind: &str, repo: &Path, url: &str) -> PathBuf {
+fn remote_cache_file(dir: &Path, repo: &Path, url: &str) -> PathBuf {
     let key = format!("{}\0{url}", repo.display());
     dir.join(format!(
-        "{kind}-{}.json",
+        "refs-{}.json",
         crate::federation::sha256_hex(key.as_bytes())
     ))
 }
 
-fn read_cached_remote<T: serde::de::DeserializeOwned>(
-    dir: &Path,
-    kind: &str,
-    repo: &Path,
-    url: &str,
-) -> Option<Option<T>> {
-    let bytes = std::fs::read(remote_cache_file(dir, kind, repo, url)).ok()?;
+fn read_cached_remote(dir: &Path, repo: &Path, url: &str) -> Option<Option<RemoteAdvertisement>> {
+    let bytes = std::fs::read(remote_cache_file(dir, repo, url)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-fn write_cached_remote<T: serde::Serialize>(
-    dir: &Path,
-    kind: &str,
-    repo: &Path,
-    url: &str,
-    value: Option<&T>,
-) {
+fn write_cached_remote(dir: &Path, repo: &Path, url: &str, value: Option<&RemoteAdvertisement>) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
     let Ok(bytes) = serde_json::to_vec(&value) else {
         return;
     };
-    let target = remote_cache_file(dir, kind, repo, url);
+    let target = remote_cache_file(dir, repo, url);
     let tmp = target.with_extension(format!("json.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &target).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -687,9 +673,6 @@ pub(crate) struct RemoteRefs {
     /// `None` records a remote that failed this scan, so an unreachable host costs one timeout for the
     /// whole scan. the cell is single-flight: concurrent askers wait on the first round trip.
     by_url: Mutex<HashMap<String, Arc<OnceLock<RemoteShas>>>>,
-    /// tag advertisements are fetched lazily, only when heads and queue refs leave a checkout unproven:
-    /// querying thousands of tags up front dominated every worktree removal.
-    tags_by_url: Mutex<HashMap<String, Arc<OnceLock<RemoteTagShas>>>>,
     /// object store for this scan's proof roots, outside every scanned repository so the scan never writes
     /// user-visible objects; removed when the scan's `RemoteRefs` drops. `None` remembers a creation failure.
     proof_store: OnceLock<Option<tempfile::TempDir>>,
@@ -708,7 +691,6 @@ impl RemoteRefs {
         Self {
             scanning_trees: false,
             by_url: Mutex::new(HashMap::new()),
-            tags_by_url: Mutex::new(HashMap::new()),
             proof_store: OnceLock::new(),
             cache_dir,
         }
@@ -743,8 +725,7 @@ impl RemoteRefs {
             // the timeout, and from inside the tree it pinned it against `tm git worktree remove`.
             let repo = crate::worktree_lifecycle::git_common_dir(path)?;
             if let Some(dir) = self.cache_dir.as_deref()
-                && let Some(cached) =
-                    read_cached_remote::<RemoteAdvertisement>(dir, "shas", &repo, url)
+                && let Some(cached) = read_cached_remote(dir, &repo, url)
             {
                 return cached.map(Arc::new);
             }
@@ -754,35 +735,9 @@ impl RemoteRefs {
                 fetch_default_branch_if_behind(&repo, remote, url, ad.head.as_slice());
             }
             if let Some(dir) = self.cache_dir.as_deref() {
-                write_cached_remote(dir, "shas", &repo, url, advertisement.as_ref());
+                write_cached_remote(dir, &repo, url, advertisement.as_ref());
             }
             advertisement.map(Arc::new)
-        })
-        .clone()
-    }
-
-    fn tag_shas(&self, path: &Path, url: &str) -> RemoteTagShas {
-        let cell = self
-            .tags_by_url
-            .lock()
-            .expect("drift remote tag refs")
-            .entry(url.to_string())
-            .or_default()
-            .clone();
-        cell.get_or_init(|| {
-            let repo = crate::worktree_lifecycle::git_common_dir(path)?;
-            if let Some(dir) = self.cache_dir.as_deref()
-                && let Some(cached) =
-                    read_cached_remote::<RemoteTagAdvertisement>(dir, "tags", &repo, url)
-            {
-                return cached.map(Arc::new);
-            }
-            crate::worktree_lifecycle::phase("asking the remote which tags it holds");
-            let tags = ls_remote_tag_shas(&repo, url).ok();
-            if let Some(dir) = self.cache_dir.as_deref() {
-                write_cached_remote(dir, "tags", &repo, url, tags.as_ref());
-            }
-            tags.map(Arc::new)
         })
         .clone()
     }
@@ -853,8 +808,6 @@ impl RemoteRefs {
 /// or force-moved remotely leaves its tracking ref untouched (only `--prune` drops it), so local refs
 /// go stale in the direction that reads unpublished work as safe.
 fn ls_remote_shas(path: &Path, url: &str) -> Result<RemoteAdvertisement> {
-    // query heads, HEAD and land-queue refs first; tags are fetched lazily only when a checkout stays
-    // unproven, because tag-heavy repos add tens of seconds to every worktree removal.
     let output = run_remote_git(
         path,
         &[
@@ -863,78 +816,58 @@ fn ls_remote_shas(path: &Path, url: &str) -> Result<RemoteAdvertisement> {
             url,
             "HEAD",
             "refs/heads/*",
+            "refs/tags/*",
             "refs/land-queue/tickets/*",
             "refs/land-queue/results/*",
         ],
         url,
     )?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut shas = Vec::new();
-    let mut refs = Vec::new();
-    let mut head = None;
-    let mut queue = Vec::new();
-    for line in stdout.lines() {
-        if line.starts_with("ref: ") {
-            continue;
-        }
-        let mut fields = line.split_whitespace();
-        let (Some(sha), Some(name)) = (fields.next(), fields.next()) else {
+    let mut ad = RemoteAdvertisement::default();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some((sha, name)) = line.split_once('\t') else {
             continue;
         };
-        if name.starts_with("refs/land-queue/") {
-            queue.push((sha.to_string(), name.to_string()));
+        if sha.starts_with("ref: ") {
             continue;
         }
-        if name == "HEAD" {
-            head = Some(sha.to_string());
-        }
-        shas.push(sha.to_string());
-        refs.push((sha.to_string(), name.to_string()));
-    }
-    Ok(RemoteAdvertisement {
-        shas,
-        tips: proof_tips(&refs),
-        head,
-        queue,
-    })
-}
-
-fn ls_remote_tag_shas(path: &Path, url: &str) -> Result<RemoteTagAdvertisement> {
-    let output = run_remote_git(path, &["ls-remote", url, "refs/tags/*"], url)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut shas = Vec::new();
-    let mut refs = Vec::new();
-    for line in stdout.lines() {
-        let mut fields = line.split_whitespace();
-        let (Some(sha), Some(name)) = (fields.next(), fields.next()) else {
-            continue;
-        };
-        shas.push(sha.to_string());
-        refs.push((sha.to_string(), name.to_string()));
-    }
-    Ok(RemoteTagAdvertisement {
-        shas,
-        tips: proof_tips(&refs),
-    })
-}
-
-/// the advertised SHAs usable as commit parents for the proof root: heads, HEAD and peeled tag commits.
-/// a `refs/tags/v1^{}` line proves v1 is annotated, whose unpeeled line names a tag object that cannot
-/// parent a commit. an unpeeled line with no peeled sibling is a lightweight tag and stays.
-fn proof_tips(refs: &[(String, String)]) -> Vec<String> {
-    let peeled: HashSet<&str> = refs
-        .iter()
-        .filter_map(|(_, name)| name.strip_suffix("^{}"))
-        .collect();
-    let mut tips = Vec::new();
-    for (sha, name) in refs {
-        let lightweight = name.starts_with("refs/tags/") && !peeled.contains(name.as_str());
-        if name == "HEAD" || name.starts_with("refs/heads/") || name.ends_with("^{}") || lightweight
-        {
-            tips.push(sha.clone());
+        if name.starts_with("refs/tags/") {
+            ad.tag_lines.push_str(line);
+            ad.tag_lines.push('\n');
+        } else if name.starts_with("refs/land-queue/") {
+            ad.queue.push((sha.to_owned(), name.to_owned()));
+        } else if name == "HEAD" || name.starts_with("refs/heads/") {
+            if name == "HEAD" {
+                ad.head = Some(sha.to_owned());
+            }
+            ad.heads.push(sha.to_owned());
         }
     }
-    tips
+    Ok(ad)
+}
+
+impl RemoteAdvertisement {
+    fn tag_refs(&self) -> &RemoteTagAdvertisement {
+        self.tags.get_or_init(|| {
+            let refs = self
+                .tag_lines
+                .lines()
+                .filter_map(|line| line.split_once('\t'));
+            // an annotated tag object cannot parent the proof commit. keep its peeled target.
+            let peeled: HashSet<_> = refs
+                .clone()
+                .filter_map(|(_, name)| name.strip_suffix("^{}"))
+                .collect();
+            let mut shas = Vec::new();
+            let mut tips = Vec::new();
+            for (sha, name) in refs {
+                shas.push(sha.to_owned());
+                if !peeled.contains(name) {
+                    tips.push(sha.to_owned());
+                }
+            }
+            RemoteTagAdvertisement { shas, tips }
+        })
+    }
 }
 
 /// a HEAD only reachable from a tip the checkout has never seen cannot be proven published (a clean
@@ -1103,8 +1036,7 @@ struct RemotePublication {
     queue: Vec<(String, String, String, String)>,
     /// each remote's default-branch tip: a subset of `shas`, kept apart for the cheap proof in `unpublished_count`.
     default_heads: Vec<String>,
-    remote_urls: Vec<String>,
-    tags_loaded: bool,
+    tag_sources: Vec<Arc<RemoteAdvertisement>>,
     /// the exclusion root for the full walk, if the scan could write one. a missing root leaves publication
     /// unknown, never published.
     proof: Option<ProofRoot>,
@@ -1114,37 +1046,26 @@ struct RemotePublication {
 
 impl RemotePublication {
     fn load_tags(&mut self, path: &Path, remotes: &RemoteRefs) -> bool {
-        if self.tags_loaded || self.remote_urls.is_empty() {
+        if self.tag_sources.is_empty() {
             return false;
         }
-        self.tags_loaded = true;
-        let mut added = false;
-        let was_complete = self.complete;
-        for tags in remotes.query(&self.remote_urls, |url| remotes.tag_shas(path, url)) {
-            if let Some(tags) = tags {
-                if !tags.shas.is_empty() {
-                    self.shas.extend(tags.shas.iter().cloned());
-                    self.tips.extend(tags.tips.iter().cloned());
-                    added = true;
-                }
-            } else {
-                self.complete = false;
+        for ad in self.tag_sources.drain(..) {
+            let tags = ad.tag_refs();
+            self.shas.extend(tags.shas.iter().cloned());
+            self.tips.extend(tags.tips.iter().cloned());
+        }
+        self.shas.sort();
+        self.shas.dedup();
+        self.tips.sort();
+        self.tips.dedup();
+        self.proof = match remotes.proof_root(&self.tips) {
+            Ok(proof) => Some(proof),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "scan tag proof root unwritable");
+                None
             }
-        }
-        if added {
-            self.shas.sort();
-            self.shas.dedup();
-            self.tips.sort();
-            self.tips.dedup();
-            self.proof = match remotes.proof_root(&self.tips) {
-                Ok(proof) => Some(proof),
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "scan tag proof root unwritable");
-                    None
-                }
-            };
-        }
-        added || (was_complete && !self.complete)
+        };
+        true
     }
 }
 
@@ -1158,10 +1079,9 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
         .filter(|remote| !remote.is_empty())
         .collect::<Vec<_>>();
     let mut shas = Vec::new();
-    let mut tips = Vec::new();
     let mut queue = Vec::new();
     let mut default_heads = Vec::new();
-    let mut remote_urls = Vec::new();
+    let mut tag_sources = HashMap::new();
     let mut complete = true;
     let replies = remotes.query(&configured, |remote| {
         let url = git_checked(path, &["remote", "get-url", remote]).ok()?;
@@ -1174,10 +1094,8 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
             continue;
         };
         let url = url.trim();
-        remote_urls.push(url.to_string());
         if let Some(advertisement) = advertisement {
-            shas.extend(advertisement.shas.iter().cloned());
-            tips.extend(advertisement.tips.iter().cloned());
+            shas.extend(advertisement.heads.iter().cloned());
             queue.extend(advertisement.queue.iter().map(|(sha, name)| {
                 (
                     remote.to_string(),
@@ -1187,18 +1105,18 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
                 )
             }));
             default_heads.extend(advertisement.head.iter().cloned());
+            if !advertisement.tag_lines.is_empty() {
+                tag_sources.insert(url.to_owned(), advertisement);
+            }
         } else {
             complete = false;
         }
     }
     shas.sort();
     shas.dedup();
-    tips.sort();
-    tips.dedup();
+    let tips = shas.clone();
     default_heads.sort();
     default_heads.dedup();
-    remote_urls.sort();
-    remote_urls.dedup();
     // a remote advertising no refs yields a parentless root, so the walks count the whole history against
     // it, as with an empty exclusion list. only a store failure leaves no proof, and that tree reads
     // unknown, never published.
@@ -1214,8 +1132,7 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
         tips,
         queue,
         default_heads,
-        remote_urls,
-        tags_loaded: false,
+        tag_sources: tag_sources.into_values().collect(),
         proof,
         has_remotes: !configured.is_empty(),
         complete,
@@ -2580,7 +2497,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_tags_are_fetched_lazily_only_when_heads_leave_head_unproven() {
+    fn tag_proofs_are_lazy_and_scoped_to_one_remote_snapshot() {
         let root = tempfile::tempdir().expect("root");
         let repo = root.path().join("repo");
         let remote = root.path().join("remote.git");
@@ -2592,61 +2509,31 @@ mod tests {
             &["remote", "add", "origin", remote.to_str().unwrap()],
         );
         git(&repo, &["push", "-q", "-u", "origin", "main"]);
-        git(&repo, &["remote", "set-head", "origin", "main"]);
-
-        let remotes = RemoteRefs::default();
-        assert_eq!(remotes.unpublished_ref_commits(&repo, "HEAD"), Some(0));
-        assert!(
-            remotes.tags_by_url.lock().unwrap().is_empty(),
-            "heads already proved HEAD published; refs/tags/* should not be queried"
-        );
-
         git(&repo, &["checkout", "-qb", "tagged-only"]);
-        std::fs::write(repo.join("release.txt"), "v1\n").unwrap();
-        git(&repo, &["add", "release.txt"]);
-        git(&repo, &["commit", "-qm", "tagged release"]);
+        git(&repo, &["commit", "--allow-empty", "-qm", "tagged release"]);
         git(&repo, &["tag", "-a", "v1.0", "-m", "release v1.0"]);
         git(&repo, &["push", "-q", "origin", "refs/tags/v1.0"]);
 
-        let remotes_for_tag = RemoteRefs::default();
-        assert_eq!(
-            remotes_for_tag.unpublished_ref_commits(&repo, "HEAD"),
-            Some(0)
-        );
-        assert!(
-            !remotes_for_tag.tags_by_url.lock().unwrap().is_empty(),
-            "unproven HEAD must fall back to querying refs/tags/*"
-        );
-    }
-
-    #[test]
-    fn shared_remote_refs_cache_reuses_advertisements_across_instances() {
-        let root = tempfile::tempdir().expect("root");
-        let repo = root.path().join("repo");
-        let remote = root.path().join("remote.git");
         let cache = root.path().join("cache");
-        init_repo(&repo);
-        std::fs::create_dir_all(&remote).unwrap();
-        git(&remote, &["init", "-q", "--bare", "--initial-branch=main"]);
-        git(
-            &repo,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&repo, &["push", "-q", "-u", "origin", "main"]);
-        git(&repo, &["remote", "set-head", "origin", "main"]);
-        git(&repo, &["checkout", "-qb", "tagged-only"]);
-        std::fs::write(repo.join("release.txt"), "v1\n").unwrap();
-        git(&repo, &["add", "release.txt"]);
-        git(&repo, &["commit", "-qm", "tagged release"]);
-        git(&repo, &["tag", "-a", "v1.0", "-m", "release v1.0"]);
-        git(&repo, &["push", "-q", "origin", "refs/tags/v1.0"]);
-
         let first = RemoteRefs::with_cache_dir(Some(cache.clone()));
-        assert_eq!(first.unpublished_ref_commits(&repo, "HEAD"), Some(0));
+        assert_eq!(first.unpublished_ref_commits(&repo, "main"), Some(0));
+        let ad = first
+            .shas(&repo, "origin", remote.to_str().unwrap())
+            .unwrap();
+        assert!(ad.tags.get().is_none());
 
-        // remove the remote so a second instance can succeed only by reading the shared pass cache.
-        std::fs::remove_dir_all(&remote).unwrap();
+        // the same pass must prove the tagged commit from its first advertisement alone.
+        git(&repo, &["push", "-q", "origin", ":refs/tags/v1.0"]);
         let second = RemoteRefs::with_cache_dir(Some(cache));
         assert_eq!(second.unpublished_ref_commits(&repo, "HEAD"), Some(0));
+        assert_eq!(first.unpublished_ref_commits(&repo, "HEAD"), Some(0));
+        assert_eq!(
+            ad.tag_refs().tips,
+            [git_checked(&repo, &["rev-parse", "HEAD"]).unwrap()]
+        );
+        assert_eq!(
+            RemoteRefs::default().unpublished_ref_commits(&repo, "HEAD"),
+            Some(1)
+        );
     }
 }

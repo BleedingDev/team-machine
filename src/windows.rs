@@ -355,6 +355,12 @@ pub struct IdleSample {
 const MAX_RECENT_QUIET_RUNS: usize = 16;
 
 impl WindowState {
+    pub(crate) fn heavy_queue(&self) -> impl Iterator<Item = &WindowEntry> {
+        self.pending
+            .iter()
+            .filter(|entry| entry.kind == WindowKind::Heavy && !light_heavy(entry))
+    }
+
     fn track_quiet_idle(&mut self, now_ms: u64) {
         if self.has_quiet() {
             self.quiet_idle_since_ms = None;
@@ -3006,22 +3012,18 @@ pub fn summarize(
         .grants
         .iter()
         .find(|grant| grant.kind == WindowKind::Quiet);
-    let heavy_queue = || {
-        state
-            .pending
-            .iter()
-            .filter(|entry| entry.kind == WindowKind::Heavy && !light_heavy(entry))
-    };
     WindowSummary {
         governor_paused_jobs,
         heavy_held: heavy_slots_used(counted_heavy(&state.grants), per_slot) as u32
             + emulator_heavy,
         heavy_reserved_cores: reserved_heavy_cores(state, now_ms, None),
-        heavy_waiting: heavy_queue().count() as u32,
-        heavy_waiting_cores: heavy_queue()
+        heavy_waiting: state.heavy_queue().count() as u32,
+        heavy_waiting_cores: state
+            .heavy_queue()
             .map(|entry| entry.cores)
             .fold(0u32, u32::saturating_add),
-        heavy_waiting_priority: heavy_queue()
+        heavy_waiting_priority: state
+            .heavy_queue()
             .map(|entry| effective_priority(entry, policy, now_ms))
             .max(),
         quiet: quiet_grant.is_some(),

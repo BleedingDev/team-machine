@@ -25,6 +25,7 @@ import { useFeedHistoryLoad } from '~/interface/tm/mobile/feedHistoryPref'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { useCoverDisplay } from '~/interface/tm/mobile/coverDisplay'
 import { ChatsStartup } from '~/interface/tm/mobile/next/ChatsStartup'
+import { DockSheet } from '~/interface/tm/mobile/next/DockSheet'
 import { openChat, openFocusedChat } from '~/interface/tm/mobile/next/openFocusedChat'
 import { MainChatReturnSelectionContext, mainChatReturnSelection } from '~/interface/tm/mobile/mainChatOrder'
 import { useActiveSelectionId } from '~/interface/tm/selectionStore'
@@ -138,6 +139,7 @@ const AppRouteStack = memo(function AppRouteStack({ chatsStartup }: { chatsStart
               <ShareAutoPipBridge />
               <SiteCardProvider>
                 <RootRouteStack />
+                {One.platform === 'ios' && <DockSheet />}
               </SiteCardProvider>
             </FloatingPipProvider>
           </SharedMobileComposerProvider>
