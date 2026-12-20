@@ -226,16 +226,16 @@ mod tests {
         }
 
         {
-            let (_guard, home) = crate::test_env::EnvGuard::temp_state_home();
-            std::fs::create_dir_all(home.join("config")).unwrap();
-            std::fs::write(
-                home.join("config/hooks.yaml"),
-                r#"privilege:
-  enabled: true
-  confirm_window_ms: 300000
-  allowed_models:
-    - model_regex: '(?i)(?:^|[^a-z0-9])alpha(?:$|[^a-z0-9])'
-      effort_regex: '(?i)^(high|xhigh)$'
+            let policy = crate::policy::Policy::from_toml(
+                r#"[privilege]
+[[privilege.allowed_models]]
+model_regex = '(?i)(?:^|[^a-z0-9])alpha(?:$|[^a-z0-9])'
+effort_regex = '(?i)^(high|xhigh)$'
+[[rule]]
+on = ["PreToolUse"]
+match = "/^sudo /"
+unless_large_model = true
+action = "block"
 "#,
             )
             .unwrap();
@@ -247,79 +247,42 @@ mod tests {
                 runner: None,
                 origin,
             };
-            // the existing cloud bridge drops the origin. repeated requests cannot
-            // reach confirmation without authenticated propagation.
-            for now in [1000, 2000] {
-                let denied = crate::policy::privilege_verdict(
-                    "sudo -n true",
-                    &caller("baseline", None),
-                    now,
-                )
-                .unwrap();
-                assert!(denied.is_block());
-                assert!(!denied.reason.unwrap().contains("Rerun"));
-            }
-            let proof = CloudSpawnPrivilege::mint_with_key(
-                "source",
-                "target",
-                "session-auth",
-                origin("gpt-6.1-alpha", "high"),
-                "digest".into(),
-                1000,
-                [7; 32],
-            )
-            .unwrap();
-            let verified = proof
-                .verify_with_key("source", "target", "digest", 2000, [7; 32])
-                .unwrap();
-            let first = crate::policy::privilege_verdict(
-                "sudo -n true",
-                &caller("shell-a", Some(verified.clone())),
-                2000,
-            )
-            .unwrap();
-            assert!(first.is_block());
-            assert!(first.reason.unwrap().contains("Rerun"));
-            assert!(
-                crate::policy::privilege_verdict(
-                    "sudo -n true",
-                    &caller("shell-b", Some(verified.clone())),
-                    3000
-                )
-                .is_none()
-            );
-            assert!(
-                crate::policy::privilege_verdict(
-                    "sudo -n true",
-                    &caller("shell-c", Some(verified)),
-                    4000
+            let blocked = |caller: &crate::policy::PrivilegeCaller| {
+                policy
+                    .evaluate_for(
+                        &crate::policy::PolicyInput {
+                            event: crate::policy::CanonicalEvent::PreToolUse,
+                            tool: Some("Bash"),
+                            command: Some("sudo -n true"),
+                            cwd: None,
+                        },
+                        Some(caller),
+                    )
+                    .is_block()
+            };
+            // the existing cloud bridge drops the origin, so a shell without one stays small.
+            assert!(blocked(&caller("baseline", None)));
+            let verified = |model, effort| {
+                CloudSpawnPrivilege::mint_with_key(
+                    "source",
+                    "target",
+                    "session-auth",
+                    origin(model, effort),
+                    "digest".into(),
+                    1000,
+                    [7; 32],
                 )
                 .unwrap()
-                .is_block()
-            );
-            let proof = CloudSpawnPrivilege::mint_with_key(
-                "source",
-                "target",
-                "session-md",
-                origin("gpt-6.1-alpha", "medium"),
-                "digest".into(),
-                1000,
-                [7; 32],
-            )
-            .unwrap();
-            for now in [2000, 3000] {
-                let verified = proof
-                    .verify_with_key("source", "target", "digest", now, [7; 32])
-                    .unwrap();
-                let denied = crate::policy::privilege_verdict(
-                    "sudo -n true",
-                    &caller("medium", Some(verified)),
-                    now,
-                )
-                .unwrap();
-                assert!(denied.is_block());
-                assert!(!denied.reason.unwrap().contains("Rerun"));
-            }
+                .verify_with_key("source", "target", "digest", 2000, [7; 32])
+                .unwrap()
+            };
+            let shell = caller("shell-a", Some(verified("gpt-6.1-alpha", "high")));
+            assert!(!blocked(&shell));
+            assert_eq!(shell.approval_principal(), "origin-lg");
+            assert!(blocked(&caller(
+                "shell-b",
+                Some(verified("gpt-6.1-alpha", "medium"))
+            )));
         }
     }
 }

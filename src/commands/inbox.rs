@@ -185,8 +185,14 @@ fn refuse_repeat_ask() -> Result<()> {
     let Some(session) = crate::authorization::current_session() else {
         return Ok(());
     };
+    // a held command waits on its own approval question, which never blocks a conversation ask.
     for open in inbox::list().into_iter().filter(|item| {
-        item.has_pending_decision() && item.session_id.as_deref() == Some(session.as_str())
+        item.has_pending_decision()
+            && item.session_id.as_deref() == Some(session.as_str())
+            && item
+                .payload
+                .as_ref()
+                .is_none_or(|payload| payload.approval_request.is_none())
     }) {
         let record = crate::session::load_record(&session)?;
         if let Some(settled) = inbox::withdraw_after_chat(&open, &record)? {
@@ -799,6 +805,14 @@ fn answer_item(item_id: String, text: Option<String>, option_index: Option<usize
                     "answering {} needs a running daemon so the origin waiter on the other machine can receive it",
                     item.item_id
                 );
+            }
+            if crate::authorization::current_session().is_some()
+                && item
+                    .payload
+                    .as_ref()
+                    .is_some_and(|payload| payload.approval_request.is_some())
+            {
+                bail!("only a person answers an approval request");
             }
             let answer = resolve_answer(&item, text, option_index)?;
             let answered = inbox::record_answer(&item_id, &answer)?;

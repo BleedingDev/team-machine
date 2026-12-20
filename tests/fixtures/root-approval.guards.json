@@ -1,0 +1,46 @@
+[
+  {
+    "id": "root-small-model",
+    "match": "/(?:^|[({`]|\\$\\()\\s*(?:(?:env|command|exec|nohup|time|nice|xargs|caffeinate)(?:\\s+-\\S+)*\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*(?:\\S*/)?(?:sudo|doas|su)(?:\\s|$|[)`])/",
+    "shell_aware": true,
+    "per_command": true,
+    "unless_large_model": true,
+    "say": "root commands are refused for this model (example guard)."
+  },
+  {
+    "id": "root-approval",
+    "match": "/(?:^|[({`]|\\$\\()\\s*(?:(?:env|command|exec|nohup|time|nice|xargs|caffeinate)(?:\\s+-\\S+)*\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*(?:\\S*/)?(?:sudo|doas|su)(?:\\s|$|[)`])/",
+    "shell_aware": true,
+    "per_command": true,
+    "approval": true,
+    "say": "this command runs as root (example guard)."
+  },
+  {
+    "id": "admin-osascript-small-model",
+    "match": "/(?i)(?:^|[\\s;&|(`])(?:\\S*/)?osascript\\b[^\\n]*administrator privileges/",
+    "tools": [
+      "Bash",
+      "shell",
+      "local_shell",
+      "exec_command",
+      "run_terminal_cmd",
+      "terminal"
+    ],
+    "unless_large_model": true,
+    "say": "root commands are refused for this model (example guard)."
+  },
+  {
+    "id": "admin-osascript-approval",
+    "match": "/(?i)(?:^|[\\s;&|(`])(?:\\S*/)?osascript\\b[^\\n]*administrator privileges/",
+    "tools": [
+      "Bash",
+      "shell",
+      "local_shell",
+      "exec_command",
+      "run_terminal_cmd",
+      "terminal"
+    ],
+    "approval": true,
+    "say": "this command runs as root (example guard)."
+  }
+]

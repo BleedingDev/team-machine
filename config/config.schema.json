@@ -1283,15 +1283,6 @@
           ],
           "format": "double"
         },
-        "inventory_external_steps_per_second": {
-          "description": "directory entries per second an automatic disk inventory reads from a root on a volume other than home's; on the heavy data volume it drops to a quarter while a heavy window is held. absent leaves them unpaced.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 1
-        },
         "inventory_quiet_rest_secs": {
           "description": "seconds the disk inventory rests between passes while this Linux host's I/O is\nquiet (PSI io full avg60 under 5%); otherwise the fleet `disk.refresh_rest_secs` applies.",
           "type": [
@@ -1311,6 +1302,15 @@
             "type": "number",
             "format": "double"
           }
+        },
+        "inventory_external_steps_per_second": {
+          "description": "directory entries per second an automatic disk inventory reads from a root on a volume\nother than home's; on the heavy data volume it drops to a quarter while a heavy window is\nheld. absent leaves them unpaced.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
         },
         "quiet_patience_secs": {
           "description": "Seconds a quiet drain may hold a later heavy request before declining.\nAbsent or zero keeps the ordinary quiet admission deadline.",
@@ -4061,6 +4061,11 @@
           "type": "boolean",
           "default": false
         },
+        "approval": {
+          "description": "a firing block asks the owner instead of refusing outright: the guard\nposts the exact command as an inbox question (allow once, allow for this\nsession, deny), and the rule stays quiet for a command the owner allowed.\na block without this flag wins over one with it.",
+          "type": "boolean",
+          "default": false
+        },
         "per_command": {
           "description": "Apply a shell-aware match and its exception to each command in a\ncompound shell line separately.",
           "type": "boolean",
@@ -4392,13 +4397,9 @@
       }
     },
     "PrivilegePolicy": {
-      "description": "privileged-command restrictions are opt-in, with no compiled model ladder.",
+      "description": "the configured definition of a large model, with no compiled model ladder.",
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": false
-        },
         "allowed_models": {
           "type": "array",
           "items": {
@@ -4406,13 +4407,8 @@
           },
           "default": []
         },
-        "confirm_window_ms": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "default": 0
-        },
-        "shim_confirm_runners": {
+        "hookless_runners": {
+          "description": "runners whose harness has no pre-tool hook, so the PATH guard (sudo,\ndoas, su, osascript) applies `approval` rules itself. other runners'\nhooks already judged the command the agent typed.",
           "type": "array",
           "items": {
             "type": "string"

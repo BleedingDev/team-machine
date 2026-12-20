@@ -66,9 +66,7 @@ name = "huge"
 model_regex = "(?i)gamma"
 effort_regex = "^(xhigh|max)$"
 [privilege]
-enabled = true
-confirm_window_ms = 300000
-shim_confirm_runners = ["shim-fixture"]
+hookless_runners = ["shim-fixture"]
 [[privilege.allowed_models]]
 model_regex = "(?i)(?:^|[^a-z0-9])alpha(?:$|[^a-z0-9])"
 effort_regex = "(?i)^(high|xhigh)$"

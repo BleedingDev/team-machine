@@ -594,9 +594,42 @@ fn hydrate_selected(
     // staging dirs drop before this guard, so the close runs after their fds are shut.
     let _release_handles = HydrationHandleGuard { root: target };
     let mut report = HydrateReport::default();
-    if share_tracked && same_volume(donor, target) {
-        share_tracked_files(donor, target, &mut report);
-    }
+    let sharing =
+        share_tracked && same_volume(donor, target) && exclude_hydration_staging(target).is_ok();
+    std::thread::scope(|scope| {
+        let mut refresh = None;
+        if sharing {
+            let configured = crate::config_engine::worktree_setting(|cfg| cfg.share_budget_secs);
+            let budget = Duration::from_secs(configured.map_or(20, |secs| u64::from(secs.get())));
+            let deadline = Instant::now() + budget;
+            share_tracked_files(donor, target, &mut report, deadline);
+            // only tracked stat data changes. refresh it alongside ignored paths, joining before setup sees the tree.
+            if !report.shared_tracked.is_empty() {
+                refresh = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                            let _ = crate::git_operations::run_git_with_timeout(
+                                target,
+                                &["update-index", "-q", "--refresh"],
+                                remaining,
+                            );
+                        }
+                    })
+                    .ok();
+            }
+        }
+        hydrate_included(donor, target, phase, report, sharing, refresh)
+    })
+}
+
+fn hydrate_included(
+    donor: &Path,
+    target: &Path,
+    phase: HydrationPhase,
+    mut report: HydrateReport,
+    staging_excluded: bool,
+    refresh: Option<std::thread::ScopedJoinHandle<'_, ()>>,
+) -> Result<HydrateReport> {
     let include_path = target.join(".worktreeinclude");
     let Ok(text) = fs::read_to_string(&include_path) else {
         return Ok(report);
@@ -619,7 +652,9 @@ fn hydrate_selected(
             });
         }
     };
-    exclude_hydration_staging(target)?;
+    if !staging_excluded {
+        exclude_hydration_staging(target)?;
+    }
     let declared_roots = phase != HydrationPhase::Remaining;
     report.deferred = phase == HydrationPhase::Creation
         && patterns
@@ -677,6 +712,10 @@ fn hydrate_selected(
     }
     // resolve source identity before copying dependencies: an unreadable head found later wastes earlier copies.
     let same_source = if selected.iter().any(|(_, required)| *required) {
+        // git diff would otherwise rehash all shared files again against the old index.
+        if let Some(refresh) = refresh {
+            let _ = refresh.join();
+        }
         source_trees_match(donor, target)?
     } else {
         true
@@ -2759,36 +2798,28 @@ fn environment_copy_temp(dst: &Path) -> PathBuf {
 /// tracked files below this stay as git wrote them: clone, compare and rename cost more than the blocks they share. in a large checkout, files at or above it are 431 of 33k tracked files and 558 of 832 MiB.
 const SHARED_TRACKED_MIN_BYTES: u64 = 256 * 1024;
 
-const SHARE_STAGE: &str = ".tm-hydrate-share";
-
 /// replaces each large tracked file with a clone of the donor's file when byte-identical to what git wrote, so same-volume trees share blocks. the clone is compared after it is taken, so a racing donor edit leaves git's file in place. mode and mtime stay git's; any failure keeps git's file and never fails hydration. sharing is an optimization the launch waits on, so it stops at a time budget (each replace took over a second on a loaded external drive). files not reached keep git's copy.
-fn share_tracked_files(donor: &Path, target: &Path, report: &mut HydrateReport) {
-    // clones are staged in one hidden directory, never beside the tracked file: a status mid-pass lists no temp and no failure leaves one in a source directory.
-    if exclude_hydration_staging(target).is_err() {
+fn share_tracked_files(donor: &Path, target: &Path, report: &mut HydrateReport, deadline: Instant) {
+    let _timing = HydrationTrace::step("share_tracked", None);
+    let Ok(stage) = tempfile::Builder::new()
+        .prefix(".tm-hydrate-share-")
+        .tempdir_in(target)
+    else {
         return;
-    }
-    let stage = target.join(SHARE_STAGE);
-    let _ = fs::remove_dir_all(&stage);
-    if fs::create_dir(&stage).is_err() {
+    };
+    let Ok((disk, block)) = hydration_disk_guard(stage.path()) else {
         return;
-    }
-    share_tracked_into(donor, target, &stage, report);
-    let _ = fs::remove_dir_all(&stage);
-}
-
-fn share_tracked_into(donor: &Path, target: &Path, stage: &Path, report: &mut HydrateReport) {
-    let configured = crate::config_engine::worktree_setting(|cfg| cfg.share_budget_secs);
-    let budget = Duration::from_secs(configured.map_or(20, |secs| u64::from(secs.get())));
-    let deadline = Instant::now() + budget;
+    };
     let output = match crate::git_operations::run_git_with_timeout(
         target,
         &["ls-files", "-s", "-z"],
-        budget,
+        deadline.saturating_duration_since(Instant::now()),
     ) {
         Ok(output) if output.status.success() => output,
         _ => return,
     };
-    for entry in output.stdout.split(|byte| *byte == 0) {
+    let mut buffers = [vec![0_u8; 1 << 18], vec![0_u8; 1 << 18]];
+    for (index, entry) in output.stdout.split(|byte| *byte == 0).enumerate() {
         if std::time::Instant::now() >= deadline {
             report
                 .warnings
@@ -2817,7 +2848,21 @@ fn share_tracked_into(donor: &Path, target: &Path, stage: &Path, report: &mut Hy
         {
             continue;
         }
-        match share_tracked_file(&src, &dst, &dst_meta, stage) {
+        let temp = stage.path().join(index.to_string());
+        let shared = (|| -> Result<bool> {
+            cow_clone_guarded(&src, &temp, &disk, block, false)?;
+            if !files_identical(&temp, &dst, &mut buffers)? {
+                return Ok(false);
+            }
+            fs::set_permissions(&temp, dst_meta.permissions())?;
+            File::options()
+                .write(true)
+                .open(&temp)?
+                .set_times(fs::FileTimes::new().set_modified(dst_meta.modified()?))?;
+            fs::rename(&temp, &dst)?;
+            Ok(true)
+        })();
+        match shared {
             Ok(true) => {
                 report.shared_tracked_bytes += dst_meta.len();
                 report.shared_tracked.push(relative.to_string());
@@ -2828,53 +2873,13 @@ fn share_tracked_into(donor: &Path, target: &Path, stage: &Path, report: &mut Hy
                 .push(format!("kept git's copy of {relative}: {error:#}")),
         }
     }
-    if report.shared_tracked.is_empty() {
-        return;
-    }
-    // the clones carry new inodes and ctimes: refresh so git does not rehash them on every status. the optional refresh shares the copy budget.
-    if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        let _ = crate::git_operations::run_git_with_timeout(
-            target,
-            &["update-index", "-q", "--refresh"],
-            remaining,
-        );
-    }
 }
 
-fn share_tracked_file(
-    src: &Path,
-    dst: &Path,
-    dst_meta: &fs::Metadata,
-    stage: &Path,
-) -> Result<bool> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    // the stage is this pass's own empty directory and a clone refuses an existing path, so nothing the project owns is replaced.
-    let temp = stage.join(NEXT_TEMP.fetch_add(1, Ordering::Relaxed).to_string());
-    let shared = (|| -> Result<bool> {
-        cow_clone(src, &temp, false)?;
-        if !files_identical(&temp, dst)? {
-            return Ok(false);
-        }
-        fs::set_permissions(&temp, dst_meta.permissions())?;
-        File::options()
-            .write(true)
-            .open(&temp)?
-            .set_times(fs::FileTimes::new().set_modified(dst_meta.modified()?))?;
-        fs::rename(&temp, dst)?;
-        Ok(true)
-    })();
-    if !matches!(shared, Ok(true)) {
-        let _ = fs::remove_file(&temp);
-    }
-    shared
-}
-
-fn files_identical(left: &Path, right: &Path) -> Result<bool> {
-    let mut left = io::BufReader::with_capacity(1 << 20, File::open(left)?);
-    let mut right = io::BufReader::with_capacity(1 << 20, File::open(right)?);
-    let (mut a, mut b) = (vec![0_u8; 1 << 16], vec![0_u8; 1 << 16]);
+fn files_identical(left: &Path, right: &Path, [a, b]: &mut [Vec<u8>; 2]) -> Result<bool> {
+    let mut left = File::open(left)?;
+    let mut right = File::open(right)?;
     loop {
-        let read = left.read(&mut a)?;
+        let read = left.read(a)?;
         if read == 0 {
             return Ok(right.read(&mut b[..1])? == 0);
         }

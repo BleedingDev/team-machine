@@ -228,6 +228,8 @@ export interface Guard {
   action?: 'block' | 'warn'
   on?: 'before' | 'after'
   shell_aware?: boolean
+  /** ask the owner (allow once, for the session, or deny) instead of refusing */
+  approval?: boolean
   [field: string]: unknown
 }
 

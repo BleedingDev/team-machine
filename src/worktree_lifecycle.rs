@@ -8646,16 +8646,29 @@ impl ReleaseSource {
     }
 
     fn read(service: &GitOperations, path: &Path) -> Result<Self> {
+        Self::read_with_head(service, path, |_| ()).map(|(source, ())| source)
+    }
+
+    fn read_with_head<T>(
+        service: &GitOperations,
+        path: &Path,
+        on_head: impl FnOnce(&[u8]) -> T,
+    ) -> Result<(Self, T)> {
         let read_git = |args: &[&str]| Self::read_git(path, args);
-        Ok(Self {
-            managed: service.find_managed_by_path(path)?,
-            lock: lock_reason(path)?,
-            head: read_git(&["rev-parse", "HEAD"])?,
+        let managed = service.find_managed_by_path(path)?;
+        let lock = lock_reason(path)?;
+        let head = read_git(&["rev-parse", "HEAD"])?;
+        let evidence = on_head(&head);
+        let source = Self {
+            managed,
+            lock,
+            head,
             status: Self::read_status(path)?,
             git_dir: read_git(&["rev-parse", "--path-format=absolute", "--git-dir"])?,
             common_dir: read_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?,
             head_ref: read_git(&["rev-parse", "--symbolic-full-name", "HEAD"])?,
-        })
+        };
+        Ok((source, evidence))
     }
 
     fn read_status(path: &Path) -> Result<Vec<u8>> {
@@ -8717,17 +8730,7 @@ impl ReleaseSource {
     }
 
     fn unchanged(&self, service: &GitOperations, path: &Path) -> Result<bool> {
-        if !is_linked_worktree_root(path) {
-            return Ok(false);
-        }
-        let current = Self::read(service, path)?;
-        Ok(self.managed == current.managed
-            && self.lock == current.lock
-            && self.head == current.head
-            && self.status == current.status
-            && self.git_dir == current.git_dir
-            && self.common_dir == current.common_dir
-            && self.head_ref == current.head_ref)
+        Ok(is_linked_worktree_root(path) && *self == Self::read(service, path)?)
     }
 }
 
@@ -8747,22 +8750,33 @@ impl ReleaseObservation {
         remotes: &drift::RemoteRefs,
     ) -> Result<Self> {
         phase("checking release evidence");
-        Ok(Self::from_source(
-            ReleaseSource::read(service, path)?,
-            path,
-            remotes,
-        ))
+        // probe the captured commit while status walks the tree, before taking the release lock.
+        std::thread::scope(|scope| {
+            let (source, proof) = ReleaseSource::read_with_head(service, path, |head| {
+                let head = head.to_vec();
+                scope.spawn(move || Self::unpublished(&head, path, remotes))
+            })?;
+            let unpublished = proof.join().unwrap_or(true);
+            Ok(Self {
+                source,
+                unpublished,
+            })
+        })
     }
 
     fn from_source(source: ReleaseSource, path: &Path, remotes: &drift::RemoteRefs) -> Self {
-        let unpublished = std::str::from_utf8(source.head.trim_ascii_end())
-            .ok()
-            .and_then(|head| remotes.unpublished_ref_commits(path, head))
-            .is_none_or(|count| count > 0);
+        let unpublished = Self::unpublished(&source.head, path, remotes);
         Self {
             source,
             unpublished,
         }
+    }
+
+    fn unpublished(head: &[u8], path: &Path, remotes: &drift::RemoteRefs) -> bool {
+        std::str::from_utf8(head.trim_ascii_end())
+            .ok()
+            .and_then(|head| remotes.unpublished_ref_commits(path, head))
+            .is_none_or(|count| count > 0)
     }
 
     fn unchanged(&self, service: &GitOperations, path: &Path) -> Result<bool> {

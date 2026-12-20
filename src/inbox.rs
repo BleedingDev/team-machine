@@ -74,6 +74,15 @@ pub struct InboxPayload {
     pub secret_request: Option<SecretRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_shown: Option<SecretShown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_request: Option<ApprovalRequest>,
+}
+
+/// a command an `approval` guard rule held for the owner (`crate::approval`); only a person answers it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ApprovalRequest {
+    pub command: String,
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1359,10 +1368,9 @@ fn withdraw_in(
             || origin_is_remote(&current)
             || waiter == WaiterState::Live
             || (current.is_blocking_question() && waiter != WaiterState::Dead)
-            || current
-                .payload
-                .as_ref()
-                .is_some_and(|payload| payload.secret_request.is_some())
+            || current.payload.as_ref().is_some_and(|payload| {
+                payload.secret_request.is_some() || payload.approval_request.is_some()
+            })
         {
             return Ok(current);
         }

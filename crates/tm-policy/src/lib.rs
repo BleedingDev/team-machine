@@ -136,6 +136,12 @@ pub struct RuleFields {
     /// does not fire inside a script `tm wait --exec` runs detached.
     #[serde(default)]
     pub detached_ok: bool,
+    /// a firing block asks the owner instead of refusing outright: the guard
+    /// posts the exact command as an inbox question (allow once, allow for this
+    /// session, deny), and the rule stays quiet for a command the owner allowed.
+    /// a block without this flag wins over one with it.
+    #[serde(default)]
+    pub approval: bool,
     /// Apply a shell-aware match and its exception to each command in a
     /// compound shell line separately.
     #[serde(default)]
@@ -478,17 +484,16 @@ pub struct ModelEffortRule {
     pub effort_regex: Option<String>,
 }
 
-/// privileged-command restrictions are opt-in, with no compiled model ladder.
+/// the configured definition of a large model, with no compiled model ladder.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct PrivilegePolicy {
     #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
     pub allowed_models: Vec<ModelEffortRule>,
+    /// runners whose harness has no pre-tool hook, so the PATH guard (sudo,
+    /// doas, su, osascript) applies `approval` rules itself. other runners'
+    /// hooks already judged the command the agent typed.
     #[serde(default)]
-    pub confirm_window_ms: u64,
-    #[serde(default)]
-    pub shim_confirm_runners: Vec<String>,
+    pub hookless_runners: Vec<String>,
 }
 
 /// Authorization actions a session never holds while its model matches, even
@@ -639,6 +644,35 @@ static SESSION_ENDED: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLoc
 /// ended-session check so the restore guard only protects live authors.
 pub fn set_session_ended(ended: fn(&str) -> bool) {
     let _ = SESSION_ENDED.set(ended);
+}
+
+/// what a firing `approval` rule asks the owner to allow.
+pub struct ApprovalAsk<'a> {
+    /// the session whose approvals count; an ephemeral `tm exec` shell asks as its origin.
+    pub principal: &'a str,
+    pub command: &'a str,
+    pub cwd: &'a Path,
+    pub reason: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Approval {
+    Allowed,
+    /// waiting on the owner's answer to this inbox item.
+    Asked(String),
+    /// the owner answered this item with something other than an allow.
+    Refused {
+        item: String,
+        answer: String,
+    },
+}
+
+type Approver = fn(&ApprovalAsk<'_>) -> Result<Approval>;
+static APPROVER: std::sync::OnceLock<Approver> = std::sync::OnceLock::new();
+
+/// the store behind `approval` rules; without one they refuse like any block.
+pub fn set_approver(approver: Approver) {
+    let _ = APPROVER.set(approver);
 }
 
 static PRESSURE_OFFER: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
@@ -873,6 +907,16 @@ impl Policy {
 
     /// evaluate for a known caller; `None` counts as small for `unless_large_model`.
     pub fn evaluate_for(&self, input: &PolicyInput, caller: Option<&PrivilegeCaller>) -> Verdict {
+        self.evaluate_rules(input, caller, true).0
+    }
+
+    /// `ask` lets `approval` rules fire; the flag says the verdict is one.
+    fn evaluate_rules(
+        &self,
+        input: &PolicyInput,
+        caller: Option<&PrivilegeCaller>,
+        ask: bool,
+    ) -> (Verdict, bool) {
         let large = || caller.is_some_and(|caller| caller.effective_allowed(&self.privilege));
         let shell_commands = input
             .command
@@ -880,6 +924,9 @@ impl Policy {
             .map(|command| executed_shell_commands(command, true));
         let mut best: Option<&CompiledRule> = None;
         for cr in &self.rules {
+            if cr.rule.fields.approval && !ask {
+                continue;
+            }
             let matches = if cr.rule.fields.shell_aware {
                 shell_commands.as_ref().is_some_and(|commands| {
                     commands.iter().any(|command| {
@@ -917,7 +964,14 @@ impl Policy {
             }
             let stronger = match best {
                 None => true,
-                Some(b) => cr.rule.fields.action.severity() > b.rule.fields.action.severity(),
+                Some(b) => {
+                    let (severity, held) = (
+                        cr.rule.fields.action.severity(),
+                        b.rule.fields.action.severity(),
+                    );
+                    severity > held
+                        || (severity == held && b.rule.fields.approval && !cr.rule.fields.approval)
+                }
             };
             if stronger {
                 best = Some(cr);
@@ -933,7 +987,7 @@ impl Policy {
         };
 
         if verdict.is_block() {
-            return verdict;
+            return (verdict, best.is_some_and(|cr| cr.rule.fields.approval));
         }
 
         // admission needs unmasked operands; rule matching masks literals separately.
@@ -954,13 +1008,13 @@ impl Policy {
                     if let Some(heavy_verdict) = self.heavy_placement(kind, piece, input.cwd)
                         && heavy_verdict.is_block()
                     {
-                        return heavy_verdict;
+                        return (heavy_verdict, false);
                     }
                 }
             }
         }
 
-        verdict
+        (verdict, false)
     }
 
     pub fn check_heavy_placement(&self, command: &str, cwd: Option<&str>) -> Option<Verdict> {
@@ -7022,14 +7076,15 @@ pub fn evaluate_hook_with_caller(
         command: Some(command),
         cwd: cwd.to_str(),
     };
-    let verdict = policy.evaluate_for(&input, caller.as_ref());
+    let (verdict, approval) = policy.evaluate_rules(&input, caller.as_ref(), true);
+    let verdict = gate_approval(policy, &input, cwd, caller.as_ref(), verdict, approval);
     let verdict = gate_named_restore(verdict, event, tool, command, cwd, caller.as_ref());
     let verdict = gate_zsh_modifier(verdict, event, tool, command);
     let hook = HOOK_EVALUATOR
         .get()
         .filter(|_| !policy.executable_hooks.is_empty())
         .map(|evaluate| evaluate(&policy.executable_hooks, &input, caller.as_ref()));
-    let verdict = gate_privilege(verdict, event, tool, command, caller);
+    let verdict = gate_emulator(verdict, event, tool, command, caller.as_ref());
     match hook {
         Some(hook) => verdict.strongest(hook),
         None => verdict,
@@ -7466,22 +7521,65 @@ fn foreign_restore_block(
     None
 }
 
-pub fn gate_privilege(
+/// an `approval` block passes once the owner allowed the command, and otherwise names the request.
+/// people's own sessions (no caller) are never asked.
+fn gate_approval(
+    policy: &Policy,
+    input: &PolicyInput,
+    cwd: &Path,
+    caller: Option<&PrivilegeCaller>,
+    verdict: Verdict,
+    approval: bool,
+) -> Verdict {
+    if !approval {
+        return verdict;
+    }
+    let Some(caller) = caller else {
+        return policy.evaluate_rules(input, None, false).0;
+    };
+    let Some(approve) = APPROVER.get() else {
+        return verdict;
+    };
+    let say = verdict
+        .reason
+        .as_deref()
+        .unwrap_or("this command needs the owner's approval.");
+    let ask = ApprovalAsk {
+        principal: caller.approval_principal(),
+        command: input.command.unwrap_or_default().trim(),
+        cwd,
+        reason: say,
+    };
+    let reason = match approve(&ask) {
+        Ok(Approval::Allowed) => return policy.evaluate_rules(input, Some(caller), false).0,
+        Ok(Approval::Asked(item)) => format!(
+            "{say} Approval requested from the owner as {item}: the answer arrives as a message (or arm `tm wait --exec 'tm session inbox wait {item}'`), then rerun the identical command."
+        ),
+        Ok(Approval::Refused { item, answer }) => format!(
+            "{say} The owner answered {item} with \u{201c}{answer}\u{201d}, so this command stays refused."
+        ),
+        Err(error) => format!("{say} Asking the owner failed: {error:#}"),
+    };
+    Verdict {
+        action: Action::Block,
+        reason: Some(reason),
+        message_to: None,
+    }
+}
+
+fn gate_emulator(
     verdict: Verdict,
     event: CanonicalEvent,
     tool: Option<&str>,
     command: &str,
-    caller: Option<PrivilegeCaller>,
+    caller: Option<&PrivilegeCaller>,
 ) -> Verdict {
     if verdict.is_block() || event != CanonicalEvent::PreToolUse || !tool.is_none_or(is_shell_tool)
     {
         return verdict;
     }
     caller
-        .and_then(|caller| {
-            emulator_launch_verdict(command, &caller.session)
-                .or_else(|| privilege_verdict(command, &caller, now_ms()))
-        })
+        .and_then(|caller| emulator_launch_verdict(command, &caller.session))
         .unwrap_or(verdict)
 }
 
@@ -7739,20 +7837,27 @@ impl PrivilegeCaller {
         self.allowed_model(policy) || (self.model_unknown() && self.origin_allowed(policy))
     }
 
-    /// confirm under stable origin because each `tm exec` is a fresh ephemeral session id.
-    fn confirm_principal(&self, policy: &PrivilegePolicy) -> &str {
-        if !self.allowed_model(policy) && self.model_unknown() && self.origin_allowed(policy) {
-            self.origin
-                .as_ref()
-                .map(|origin| origin.session.as_str())
-                .unwrap_or(self.session.as_str())
-        } else {
-            self.session.as_str()
+    /// approvals count under the stable origin because each `tm exec` is a fresh ephemeral session id.
+    pub fn approval_principal(&self) -> &str {
+        match &self.origin {
+            Some(origin) if self.model_unknown() => origin.session.as_str(),
+            _ => self.session.as_str(),
         }
+    }
+
+    /// a harness pre-tool hook already judged what this session typed.
+    fn hooked(&self, policy: &PrivilegePolicy) -> bool {
+        !self.model_unknown()
+            && !self.runner.as_deref().is_some_and(|runner| {
+                policy
+                    .hookless_runners
+                    .iter()
+                    .any(|configured| runner.starts_with(configured))
+            })
     }
 }
 
-/// PATH shim for hookless harnesses and origin-borrowing shells via refuse-once confirmation.
+/// PATH shim for hookless harnesses, origin-borrowing shells and escalation inside scripts.
 pub fn run_privilege_shim_check(args: &[String]) -> i32 {
     let Some(caller) = PrivilegeCaller::from_env() else {
         return 0;
@@ -7801,28 +7906,33 @@ pub fn run_privilege_shim_check(args: &[String]) -> i32 {
         })
         .collect::<Vec<_>>()
         .join(" ");
-    let policy = match current_privilege_policy() {
-        Ok(policy) => policy,
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
         Err(error) => {
-            eprintln!("privilege policy: {error:#}");
+            eprintln!("{}: cannot read the working directory: {error}", args[0]);
             return 1;
         }
     };
-    let verdict = if !caller.allowed_model(&policy)
-        || caller.runner.as_deref().is_some_and(|runner| {
-            policy
-                .shim_confirm_runners
-                .iter()
-                .any(|configured| runner.starts_with(configured))
-        }) {
-        privilege_verdict_with_policy(&command, &caller, now_ms(), &policy)
-    } else {
-        None
+    let policy = Policy::load_for(&cwd);
+    let input = PolicyInput {
+        event: CanonicalEvent::PreToolUse,
+        tool: Some("Bash"),
+        command: Some(&command),
+        cwd: cwd.to_str(),
     };
-    if let Some(verdict) = verdict {
+    let (verdict, approval) = policy.evaluate_rules(&input, Some(&caller), true);
+    let verdict = if approval && caller.hooked(&policy.privilege) {
+        policy.evaluate_rules(&input, Some(&caller), false).0
+    } else {
+        gate_approval(&policy, &input, &cwd, Some(&caller), verdict, approval)
+    };
+    if verdict.is_block() {
         eprintln!(
             "{}",
-            verdict.reason.as_deref().unwrap_or("root command refused")
+            verdict
+                .reason
+                .as_deref()
+                .unwrap_or("refused by Team Machine policy")
         );
         1
     } else {
@@ -8007,120 +8117,6 @@ fn emulator_launch_verdict(command: &str, session: &str) -> Option<Verdict> {
         })
 }
 
-/// check unquoted command piece or raw command for root/osascript privilege escalation.
-fn escalates(piece: &str, command: &str) -> bool {
-    static RUNNER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let runner = RUNNER.get_or_init(|| {
-        regex::Regex::new(
-            r#"(?:^|[({`]|\$\()\s*(?:(?:env|command|exec|nohup|time|nice|xargs|caffeinate)(?:\s+-\S+)*\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?(sudo|doas|su|osascript)(?:\s|$|[)`])"#,
-        )
-        .expect("privilege pattern compiles")
-    });
-    runner.captures_iter(&strip_quoted(piece)).any(|found| {
-        found.get(1).map(|name| name.as_str()) != Some("osascript")
-            || command
-                .to_ascii_lowercase()
-                .contains("administrator privileges")
-    })
-}
-
-fn command_escalates(command: &str) -> bool {
-    executed_shell_commands(mask_literal_message_args(command), true)
-        .iter()
-        .any(|cmd| {
-            unquoted_command_pieces(&cmd.text)
-                .into_iter()
-                .any(|piece| escalates(piece, command))
-        })
-}
-
-fn current_privilege_policy() -> Result<PrivilegePolicy> {
-    load_privilege_policy_for(&std::env::current_dir().context("read privilege policy cwd")?)
-}
-
-pub fn privilege_verdict(command: &str, caller: &PrivilegeCaller, now_ms: u64) -> Option<Verdict> {
-    if !command_escalates(command) {
-        return None;
-    }
-    match current_privilege_policy() {
-        Ok(policy) => privilege_verdict_with_policy(command, caller, now_ms, &policy),
-        Err(error) => Some(Verdict {
-            action: Action::Block,
-            reason: Some(format!("cannot load privilege policy: {error:#}")),
-            message_to: None,
-        }),
-    }
-}
-
-pub fn privilege_verdict_with_policy(
-    command: &str,
-    caller: &PrivilegeCaller,
-    now_ms: u64,
-    policy: &PrivilegePolicy,
-) -> Option<Verdict> {
-    if !policy.enabled {
-        return None;
-    }
-    if !command_escalates(command) {
-        return None;
-    }
-    let block = |reason: &str| {
-        Some(Verdict {
-            action: Action::Block,
-            reason: Some(format!("{reason} (Team Machine guardrail)")),
-            message_to: None,
-        })
-    };
-    if !caller.effective_allowed(policy) {
-        return block(
-            "sudo, doas, su and administrator osascript are refused unless the configured privilege policy allows the model and effort; a permission role does not change eligibility",
-        );
-    }
-    // a zero window trusts an eligible caller without the rerun.
-    if policy.confirm_window_ms == 0 {
-        return None;
-    }
-    let key = command.trim().to_string();
-    let principal = caller.confirm_principal(policy).to_string();
-    let confirmed = tm_machine::paths::state_dir().ok().and_then(|dir| {
-        let dir = dir.join("privilege-confirm");
-        std::fs::create_dir_all(&dir).ok()?;
-        // store as json since commands may hold delimiters; ignore legacy tsv files.
-        let path = dir.join(format!("{}.json", principal.replace(['/', '.'], "_")));
-        let mut pending: Vec<(u64, String)> =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
-                .unwrap_or_default();
-        pending.retain(|(at, _)| now_ms.saturating_sub(*at) < policy.confirm_window_ms);
-        let confirmed = match pending.iter().position(|(_, text)| *text == key) {
-            Some(index) => {
-                pending.remove(index);
-                true
-            }
-            None => {
-                pending.push((now_ms, key.clone()));
-                false
-            }
-        };
-        let body = serde_json::to_vec(&pending).ok()?;
-        tm_machine::paths::atomic_write_private(&path, &body).ok()?;
-        Some(confirmed)
-    });
-    if confirmed == Some(true) {
-        return None;
-    }
-    block(&format!(
-        "this command runs as root. Rerun the identical command within {} milliseconds only if root is truly needed for it",
-        policy.confirm_window_ms,
-    ))
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 /// reloads policy on each `current()` call when source file stamps change.
 pub struct LivePolicy {
     // no source stamp for a caller-supplied policy.
@@ -8247,23 +8243,6 @@ mod tests {
             let policy = super::Policy::from_toml("").unwrap();
             assert_eq!(policy.classify_heavy("custom-tool run"), None);
             assert_eq!(policy.classify_heavy("xcodebuild build"), None);
-            let caller = super::PrivilegeCaller {
-                session: "arbitrary-agent".into(),
-                permissions: None,
-                model: Some("arbitrary-model".into()),
-                effort: None,
-                runner: None,
-                origin: None,
-            };
-            assert_eq!(
-                super::privilege_verdict_with_policy(
-                    "sudo true",
-                    &caller,
-                    0,
-                    &super::PrivilegePolicy::default()
-                ),
-                None
-            );
             assert_eq!(
                 super::window_command_placement_with_policy(
                     "bun check",
@@ -8284,7 +8263,7 @@ mod tests {
             for raw in [
                 "[[runner.group_exclusions]]\nname='bad'\nmodel_regex='['\nreason='bad'",
                 "[[models.ranks]]\nmodel_regex='['\nrank=1",
-                "[privilege]\nenabled=true\nallowed_models=[{model_regex='['}]",
+                "[privilege]\nallowed_models=[{model_regex='['}]",
                 "[[command_placement.rules]]\ncommand_regex='['\nplacement='remote'",
             ] {
                 assert!(super::Policy::from_toml(raw).is_err(), "{raw}");
@@ -8485,354 +8464,6 @@ action = "block"
         }
     }
 
-    #[test]
-    fn confirmations_use_the_real_session_authority() {
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            let previous = std::env::var_os("TM_HOME");
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let caller = super::PrivilegeCaller {
-                session: "custom-session".into(),
-                permissions: None,
-                model: Some("custom-model".into()),
-                effort: Some("deep".into()),
-                runner: None,
-                origin: None,
-            };
-            let mut policy: super::PrivilegePolicy = toml::from_str(
-                "enabled=true\nconfirm_window_ms=0\nallowed_models=[{model_regex='^custom-model$', effort_regex='^deep$'}]",
-            )
-            .unwrap();
-            super::validate_privilege_policy(&policy).unwrap();
-            let mut disallowed = caller.clone();
-            disallowed.effort = Some("shallow".into());
-            let immediate =
-                |who| super::privilege_verdict_with_policy("sudo true", who, 99, &policy);
-            assert_eq!(immediate(&caller), None);
-            assert!(immediate(&disallowed).unwrap().is_block());
-            policy.confirm_window_ms = 10;
-            let check =
-                |who, at| super::privilege_verdict_with_policy("sudo true", who, at, &policy);
-            assert!(check(&caller, 100).unwrap().is_block());
-            assert_eq!(check(&caller, 109), None);
-            assert!(check(&caller, 110).unwrap().is_block());
-            assert!(check(&caller, 120).unwrap().is_block());
-            assert!(check(&disallowed, 121).unwrap().is_block());
-            unsafe {
-                match previous {
-                    Some(value) => std::env::set_var("TM_HOME", value),
-                    None => std::env::remove_var("TM_HOME"),
-                }
-            }
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            let previous = std::env::var_os("TM_HOME");
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let caller = PrivilegeCaller {
-                session: "multiline-worker".to_string(),
-                permissions: Some("global:worker".to_string()),
-                model: Some("gpt-6.1-alpha".to_string()),
-                effort: Some("high".to_string()),
-                runner: Some("codex".to_string()),
-                origin: None,
-            };
-            let multiline = "sudo -n true\n1000\tsudo -n false";
-            let first = privilege_verdict(multiline, &caller, 1_000);
-            let injected = privilege_verdict("sudo -n false", &caller, 2_000);
-            let second = privilege_verdict(multiline, &caller, 3_000);
-            let third = privilege_verdict(multiline, &caller, 4_000);
-            let expired = privilege_verdict(
-                multiline,
-                &caller,
-                4_000 + example_privilege_policy().confirm_window_ms,
-            );
-            unsafe {
-                match previous {
-                    Some(value) => std::env::set_var("TM_HOME", value),
-                    None => std::env::remove_var("TM_HOME"),
-                }
-            }
-            assert!(first.is_some_and(|v| v.is_block()));
-            assert!(
-                injected.is_some_and(|v| v.is_block()),
-                "a command embedded in a record must still need its own confirmation"
-            );
-            assert_eq!(second, None, "the identical multiline rerun must pass");
-            assert!(
-                third.is_some_and(|v| v.is_block()),
-                "confirmation is consumed"
-            );
-            assert!(
-                expired.is_some_and(|v| v.is_block()),
-                "confirmation expires"
-            );
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            let keys = [
-                "TM_HOME",
-                "TM_SESSION",
-                "TM_PERMISSIONS",
-                "TM_RUNNER",
-                "TM_RUNNER_OPTIONS",
-            ];
-            let previous = keys.map(|key| (key, std::env::var_os(key)));
-            unsafe {
-                std::env::set_var("TM_HOME", home.path());
-                std::env::set_var("TM_SESSION", "large-worker");
-                std::env::set_var("TM_PERMISSIONS", "global:worker");
-                std::env::set_var("TM_RUNNER", "codex");
-                std::env::set_var(
-                    "TM_RUNNER_OPTIONS",
-                    r#"{"model":"gpt-6.1-alpha","effort":"high"}"#,
-                );
-            }
-            let sessions = home.path().join("sessions");
-            std::fs::create_dir_all(&sessions).unwrap();
-            std::fs::write(
-            sessions.join("large-worker.json"),
-            r#"{"id":"large-worker","permissions":"global:worker","runner":"codex","runner_options":{"model":"gpt-6.1-alpha","effort":"high"}}"#,
-        )
-        .unwrap();
-            let caller = PrivilegeCaller::from_env().unwrap();
-            let first = privilege_verdict("sudo -n true", &caller, 1_000).unwrap();
-            let second = privilege_verdict("sudo -n true", &caller, 2_000);
-            for (key, value) in previous {
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-            assert!(first.is_block());
-            assert!(
-                first.reason.unwrap().contains("Rerun"),
-                "large workers need a confirmation path"
-            );
-            assert_eq!(second, None, "the identical large-worker rerun must pass");
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let shell = |session: &str| PrivilegeCaller {
-                session: session.to_string(),
-                permissions: Some("global:worker".to_string()),
-                model: None,
-                effort: None,
-                runner: None,
-                origin: Some(PrivilegeOrigin {
-                    session: "origin-lg".to_string(),
-                    model: Some("gpt-6.1-alpha".to_string()),
-                    effort: Some("high".to_string()),
-                    runner: Some("codex".to_string()),
-                }),
-            };
-            let first = privilege_verdict("sudo -n true", &shell("shell-a"), 1_000).unwrap();
-            assert!(first.is_block());
-            assert!(
-                first.reason.unwrap().contains("Rerun"),
-                "a large origin earns the refuse-once step, not the md refusal"
-            );
-            assert_eq!(
-                privilege_verdict("sudo -n true", &shell("shell-b"), 2_000),
-                None,
-            );
-            let dir = home.path().join("privilege-confirm");
-            assert!(dir.join("origin-lg.json").is_file());
-            assert!(!dir.join("shell-a.json").exists());
-            assert!(!dir.join("shell-b.json").exists());
-            assert!(
-                privilege_verdict("sudo -n true", &shell("shell-c"), 3_000)
-                    .is_some_and(|v| v.is_block())
-            );
-            unsafe { std::env::remove_var("TM_HOME") };
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let caller = PrivilegeCaller {
-                session: "md-agent".to_string(),
-                permissions: Some("global:worker".to_string()),
-                model: Some("gpt-6.1-luna".to_string()),
-                effort: Some("high".to_string()),
-                runner: Some("codex".to_string()),
-                origin: Some(PrivilegeOrigin {
-                    session: "origin-lg".to_string(),
-                    model: Some("gpt-6.1-alpha".to_string()),
-                    effort: Some("high".to_string()),
-                    runner: Some("codex".to_string()),
-                }),
-            };
-            for at in [1_000, 2_000] {
-                let verdict = privilege_verdict("sudo -n true", &caller, at).unwrap();
-                assert!(verdict.is_block());
-                assert!(
-                    verdict
-                        .reason
-                        .unwrap()
-                        .contains("configured privilege policy"),
-                    "a known md caller stays refused no matter who spawned it"
-                );
-            }
-            unsafe { std::env::remove_var("TM_HOME") };
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let shell = |origin: Option<PrivilegeOrigin>| PrivilegeCaller {
-                session: "shell-a".to_string(),
-                permissions: Some("global:worker".to_string()),
-                model: None,
-                effort: None,
-                runner: None,
-                origin,
-            };
-            let small_origin = || PrivilegeOrigin {
-                session: "origin-md".to_string(),
-                model: Some("gpt-6.1-luna".to_string()),
-                effort: Some("high".to_string()),
-                runner: Some("codex".to_string()),
-            };
-            for origin in [None, Some(small_origin())] {
-                let verdict = privilege_verdict("sudo -n true", &shell(origin), 1_000).unwrap();
-                assert!(verdict.is_block());
-                assert!(
-                    verdict
-                        .reason
-                        .unwrap()
-                        .contains("configured privilege policy")
-                );
-            }
-            unsafe { std::env::remove_var("TM_HOME") };
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let caller = |session: &str, permissions: &str| PrivilegeCaller {
-                session: session.to_string(),
-                permissions: Some(permissions.to_string()),
-                model: Some(
-                    if permissions.contains("worker") {
-                        "gpt-6.1-luna"
-                    } else {
-                        "gpt-6.1-alpha"
-                    }
-                    .to_string(),
-                ),
-                effort: Some("high".to_string()),
-                runner: Some("codex".to_string()),
-                origin: None,
-            };
-            let blocked = |verdict: Option<Verdict>| verdict.is_some_and(|v| v.is_block());
-            let escalating = [
-                "sudo kill 64843",
-                "cd /tmp && sudo -n fs_usage -w",
-                "FOO=1 /usr/bin/sudo true",
-                "env -i doas true",
-                "echo $(su root -c id)",
-                "ssh primary-64 sudo kill 1",
-                "bash -c 'sudo true'",
-                "osascript -e 'do shell script \"id\" with administrator privileges'",
-            ];
-            for command in escalating {
-                for permissions in ["global:worker-small", "global:worker"] {
-                    assert!(
-                        blocked(privilege_verdict(command, &caller("w1", permissions), 0)),
-                        "{permissions}: {command}"
-                    );
-                    assert!(blocked(privilege_verdict(
-                        command,
-                        &caller("w1", permissions),
-                        1
-                    )));
-                }
-                for (session, permissions) in [
-                    ("m1", "global:manager"),
-                    ("a1", "global:admin"),
-                    ("o1", "global:owner"),
-                ] {
-                    let caller = caller(session, permissions);
-                    assert!(
-                        blocked(privilege_verdict(command, &caller, 1_000)),
-                        "{command}"
-                    );
-                    assert_eq!(
-                        privilege_verdict(command, &caller, 2_000),
-                        None,
-                        "{command}"
-                    );
-                    assert!(blocked(privilege_verdict(command, &caller, 3_000)));
-                    let late = 3_000 + example_privilege_policy().confirm_window_ms;
-                    assert!(blocked(privilege_verdict(command, &caller, late)));
-                }
-            }
-            for harmless in [
-                "git commit -m 'run sudo later'",
-                "echo \"sudo is refused\"",
-                "grep -rn sudo src",
-                "osascript -e 'return 1'",
-                "visudo -c",
-                "pseudo-tool --run",
-            ] {
-                assert_eq!(
-                    privilege_verdict(harmless, &caller("w2", "global:worker"), 0),
-                    None,
-                    "{harmless}"
-                );
-            }
-            let manager = caller("m2", "global:manager");
-            assert!(blocked(privilege_verdict("sudo true", &manager, 0)));
-            assert!(blocked(privilege_verdict("sudo false", &manager, 1)));
-            let mut small_manager = caller("small-manager", "global:manager");
-            small_manager.model = Some("claude-sonnet-5-5".to_string());
-            small_manager.effort = Some("medium".to_string());
-            for at in [0, 1] {
-                assert!(blocked(privilege_verdict("sudo true", &small_manager, at)));
-            }
-            let quoted = caller("quoted", "global:manager");
-            assert!(blocked(privilege_verdict("sudo printf 'a  b'", &quoted, 0)));
-            assert!(blocked(privilege_verdict("sudo printf 'a b'", &quoted, 1)));
-            let verdict = gate_privilege(
-                Verdict::allow(),
-                CanonicalEvent::PreToolUse,
-                Some("Bash"),
-                "sudo true",
-                None,
-            );
-            assert!(!verdict.is_block());
-            unsafe { std::env::remove_var("TM_HOME") };
-        }
-    }
-
     fn example_policy_file() -> super::PolicyFile {
         toml::from_str(include_str!("../../../tests/fixtures/example-policy.toml"))
             .expect("example policy")
@@ -8840,18 +8471,6 @@ action = "block"
 
     fn example_tier_rules() -> Vec<super::TierRule> {
         example_policy_file().runner.tier_rules
-    }
-
-    fn example_privilege_policy() -> super::PrivilegePolicy {
-        example_policy_file().privilege.unwrap()
-    }
-
-    fn privilege_verdict(
-        command: &str,
-        caller: &super::PrivilegeCaller,
-        now: u64,
-    ) -> Option<super::Verdict> {
-        super::privilege_verdict_with_policy(command, caller, now, &example_privilege_policy())
     }
 
     #[test]
@@ -10007,8 +9626,28 @@ say = "example guard"
                 ("cat <<EOF\n$(echo \"${x:-\")\"}\"; sudo id)\nEOF", true),
                 ("bash <<EOF\nsudo true\nEOF", true),
                 ("sudo true", true),
+                ("cd /tmp && /usr/bin/sudo -n true", true),
+                ("env FOO=1 doas id", true),
+                ("echo 'sudo true'", false),
+                ("grep sudo notes.txt", false),
+                ("osascript -e 'display dialog \"hi\"'", false),
+                (
+                    "osascript -e 'do shell script \"id\" with administrator privileges'",
+                    true,
+                ),
             ] {
-                assert_eq!(super::command_escalates(command), escalates, "{command}");
+                let policy = super::Policy::from_guards(
+                    Path::new("root-approval.guards.json"),
+                    serde_json::from_str(include_str!(
+                        "../../../tests/fixtures/root-approval.guards.json"
+                    ))
+                    .unwrap(),
+                )
+                .unwrap();
+                let blocked = policy
+                    .evaluate(&input(CanonicalEvent::PreToolUse, "Bash", command))
+                    .is_block();
+                assert_eq!(blocked, escalates, "{command}");
             }
         }
 
@@ -10540,7 +10179,7 @@ say = "no prod deploys from an agent"
     fn recursive_delete_guard_requires_a_proven_local_target() {
         {
             let policy = Policy::from_toml(&format!(
-            "{}\n[privilege]\nenabled = false\n[[privilege.allowed_models]]\nmodel_regex = \"(?i)opus\"\neffort_regex = \"(?i)^(medium|high)$\"\n",
+            "{}\n[privilege]\n[[privilege.allowed_models]]\nmodel_regex = \"(?i)opus\"\neffort_regex = \"(?i)^(medium|high)$\"\n",
             r####"[[rule]]
 match = '''/(?:^|[\n;&|`("']|\$\()\s*(?:(?:sudo|doas|command|nohup|nice|timeout|exec)\s+|env(?:\s+\S+=\S+|\s+-[a-zA-Z0-9]+)*\s+)*(?:(?:\S*/)?rm\s+(?:--[a-zA-Z0-9_-]+\s+|-[a-zA-Z0-9]+\s+)*-[a-zA-Z0-9]*[rR][a-zA-Z0-9]*\b|(?:\S*/)?rm\s+(?:--[a-zA-Z0-9_-]+\s+|-[a-zA-Z0-9]+\s+)*--recursive\b|(?:\S*/)?find\b[^\n;|&`]*?\s-(?:delete|(?:exec|execdir|ok|okdir)\s+(?:\S*/)?rm\b)|(?:\S*/)?xargs\b[^\n;|&`]*?\s(?:\S*/)?rm\b)/'''
 on = ["PreToolUse"]
@@ -11941,214 +11580,7 @@ say = "pushing to main is guarded for one — get explicit user permission first
 "#;
 
     #[test]
-    fn large_caller_confirms_by_itself_and_ignores_a_small_origin() {
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let caller = PrivilegeCaller {
-                session: "lg-agent".to_string(),
-                permissions: Some("global:worker".to_string()),
-                model: Some("gpt-6.1-alpha".to_string()),
-                effort: Some("high".to_string()),
-                runner: Some("codex".to_string()),
-                origin: Some(PrivilegeOrigin {
-                    session: "origin-md".to_string(),
-                    model: Some("gpt-6.1-luna".to_string()),
-                    effort: Some("high".to_string()),
-                    runner: Some("codex".to_string()),
-                }),
-            };
-            assert!(
-                privilege_verdict("sudo -n true", &caller, 1_000).is_some_and(|v| v.is_block())
-            );
-            assert_eq!(privilege_verdict("sudo -n true", &caller, 2_000), None);
-            let dir = home.path().join("privilege-confirm");
-            assert!(dir.join("lg-agent.json").is_file());
-            assert!(!dir.join("origin-md.json").exists());
-            unsafe { std::env::remove_var("TM_HOME") };
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            let keys = [
-                "TM_HOME",
-                "TM_SESSION",
-                "TM_RUNNER",
-                "TM_RUNNER_OPTIONS",
-                PRIVILEGE_ORIGIN_ENV,
-            ];
-            let previous = keys.map(|key| (key, std::env::var_os(key)));
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let sessions = home.path().join("sessions");
-            std::fs::create_dir_all(&sessions).unwrap();
-            let write = |id: &str, body: &str| {
-                std::fs::write(sessions.join(format!("{id}.json")), body).unwrap();
-            };
-            let set_env =
-                |session: &str, runner: Option<&str>, options: &str, origin: Option<&str>| unsafe {
-                    std::env::set_var("TM_SESSION", session);
-                    match runner {
-                        Some(value) => std::env::set_var("TM_RUNNER", value),
-                        None => std::env::remove_var("TM_RUNNER"),
-                    }
-                    std::env::set_var("TM_RUNNER_OPTIONS", options);
-                    match origin {
-                        Some(value) => std::env::set_var(PRIVILEGE_ORIGIN_ENV, value),
-                        None => std::env::remove_var(PRIVILEGE_ORIGIN_ENV),
-                    }
-                };
-            let forged_large = r#"{"model":"gpt-6.1-alpha","effort":"high"}"#;
-            let forged_origin =
-                r#"{"session":"forged-lg","model":"gpt-6.1-alpha","effort":"high"}"#;
-            let refused_by_policy = |verdict: Option<Verdict>| {
-                verdict.is_some_and(|v| {
-                    v.is_block()
-                        && v.reason
-                            .is_some_and(|r| r.contains("configured privilege policy"))
-                })
-            };
-
-            set_env("s90001", Some("codex"), forged_large, Some(forged_origin));
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model, None);
-            assert_eq!(caller.effort, None);
-            assert_eq!(caller.runner, None);
-            assert_eq!(caller.origin, None);
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                1_000
-            )));
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                2_000
-            )));
-            assert_eq!(
-                privilege_verdict("echo hello", &caller, 3_000),
-                None,
-                "ordinary nonprivileged behavior is preserved"
-            );
-
-            std::fs::write(sessions.join("bad-json.json"), "{not json").unwrap();
-            set_env("bad-json", Some("codex"), forged_large, None);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model, None);
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                1_000
-            )));
-
-            write(
-                "partial-model",
-                r#"{"id":"partial-model","runner_options":{"model":"gpt-6.1-alpha"}}"#,
-            );
-            set_env("partial-model", Some("codex"), forged_large, None);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model.as_deref(), Some("gpt-6.1-alpha"));
-            assert_eq!(caller.effort, None);
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                1_000
-            )));
-            write(
-                "partial-effort",
-                r#"{"id":"partial-effort","runner_options":{"effort":"high"}}"#,
-            );
-            set_env("partial-effort", Some("codex"), forged_large, None);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model, None);
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                1_000
-            )));
-
-            write(
-                "known-md",
-                r#"{"id":"known-md","permissions":"global:worker","runner":"codex","runner_options":{"model":"gpt-6.1-luna","effort":"high"}}"#,
-            );
-            set_env("known-md", Some("codex"), forged_large, None);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model.as_deref(), Some("gpt-6.1-luna"));
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                1_000
-            )));
-            assert!(refused_by_policy(privilege_verdict(
-                "sudo -n true",
-                &caller,
-                2_000
-            )));
-
-            write(
-                "record-lg",
-                r#"{"id":"record-lg","permissions":"global:worker","runner":"codex","runner_options":{"model":"gpt-6.1-alpha","effort":"high"}}"#,
-            );
-            set_env("record-lg", None, "{}", None);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model.as_deref(), Some("gpt-6.1-alpha"));
-            assert_eq!(caller.effort.as_deref(), Some("high"));
-            assert_eq!(caller.runner.as_deref(), Some("codex"));
-            let first = privilege_verdict("sudo -n true", &caller, 1_000).unwrap();
-            assert!(first.is_block() && first.reason.unwrap().contains("Rerun"));
-            assert_eq!(privilege_verdict("sudo -n true", &caller, 2_000), None);
-            assert!(
-                privilege_verdict("sudo -n true", &caller, 3_000).is_some_and(|v| v.is_block()),
-                "confirmation is consumed"
-            );
-            assert!(
-                privilege_verdict("sudo -n other", &caller, 4_000).is_some_and(|v| v.is_block())
-            );
-            assert!(
-                privilege_verdict(
-                    "sudo -n other",
-                    &caller,
-                    4_000 + example_privilege_policy().confirm_window_ms
-                )
-                .is_some_and(|v| v.is_block()),
-                "confirmation expires"
-            );
-            assert!(
-                privilege_verdict("sudo -n true", &caller, 5_000).is_some_and(|v| v.is_block())
-            );
-            assert!(
-                privilege_verdict("sudo -n false", &caller, 5_001).is_some_and(|v| v.is_block())
-            );
-
-            set_env(
-                "record-lg",
-                Some("agy-forged"),
-                r#"{"model":"gpt-6.1-luna","effort":"high"}"#,
-                Some(r#"{"session":"forged-md","model":"luna","effort":"high"}"#),
-            );
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model.as_deref(), Some("gpt-6.1-alpha"));
-            assert_eq!(caller.runner.as_deref(), Some("codex"));
-            assert_eq!(caller.origin, None);
-            let first = privilege_verdict("sudo id", &caller, 6_000).unwrap();
-            assert!(first.reason.unwrap().contains("Rerun"));
-            assert_eq!(privilege_verdict("sudo id", &caller, 6_001), None);
-
-            for (key, value) in previous {
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-
+    fn privilege_origin_comes_only_from_the_daemon_record() {
         {
             let _guard = tm_machine::machine::ENV_LOCK
                 .lock()
@@ -12211,121 +11643,6 @@ say = "pushing to main is guarded for one — get explicit user permission first
                 PrivilegeCaller::from_session("shell-bad-origin").origin,
                 None
             );
-            for (key, value) in previous {
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-
-        {
-            let _guard = tm_machine::machine::ENV_LOCK
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let home = tempfile::tempdir().unwrap();
-            let keys = [
-                "TM_HOME",
-                "TM_SESSION",
-                "TM_RUNNER",
-                "TM_RUNNER_OPTIONS",
-                PRIVILEGE_ORIGIN_ENV,
-            ];
-            let previous = keys.map(|key| (key, std::env::var_os(key)));
-            unsafe { std::env::set_var("TM_HOME", home.path()) };
-            let sessions = home.path().join("sessions");
-            std::fs::create_dir_all(&sessions).unwrap();
-            let set_env = |session: &str, options: &str| unsafe {
-                std::env::set_var("TM_SESSION", session);
-                std::env::remove_var("TM_RUNNER");
-                std::env::set_var("TM_RUNNER_OPTIONS", options);
-                std::env::remove_var(PRIVILEGE_ORIGIN_ENV);
-            };
-            for shell in ["shell-x", "shell-y"] {
-                std::fs::write(
-                    sessions.join(format!("{shell}.json")),
-                    serde_json::json!({
-                        "id": shell,
-                        "permissions": "global:worker",
-                        "privilege_origin": {
-                            "session": "origin-lg",
-                            "model": "gpt-6.1-alpha",
-                            "effort": "high",
-                            "runner": "codex",
-                        },
-                    })
-                    .to_string(),
-                )
-                .unwrap();
-            }
-            set_env("shell-x", r#"{"model":"gpt-6.1-alpha","effort":"high"}"#);
-            let first_shell = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(first_shell.model, None, "forged own model must be ignored");
-            assert_eq!(first_shell.origin.as_ref().unwrap().session, "origin-lg");
-            let first = privilege_verdict("sudo -n true", &first_shell, 1_000).unwrap();
-            assert!(first.reason.unwrap().contains("Rerun"));
-            set_env("shell-y", r#"{"model":"gpt-6.1-alpha","effort":"high"}"#);
-            let second_shell = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(
-                privilege_verdict("sudo -n true", &second_shell, 2_000),
-                None,
-                "borrowing confirms under the origin across fresh shells"
-            );
-            let dir = home.path().join("privilege-confirm");
-            assert!(dir.join("origin-lg.json").is_file());
-            assert!(!dir.join("shell-x.json").exists());
-
-            std::fs::write(
-                sessions.join("shell-z.json"),
-                serde_json::json!({
-                    "id": "shell-z",
-                    "permissions": "global:worker",
-                    "privilege_origin": {
-                        "session": "origin-lg2",
-                        "model": "gpt-6.1-alpha",
-                        "effort": "high",
-                    },
-                })
-                .to_string(),
-            )
-            .unwrap();
-            set_env("shell-z", r#"{"model":"gpt-6.1-luna","effort":"high"}"#);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            assert_eq!(caller.model, None);
-            let verdict = privilege_verdict("sudo -n true", &caller, 3_000).unwrap();
-            assert!(
-                verdict.reason.unwrap().contains("Rerun"),
-                "a forged small model must not turn a borrow into a policy refusal"
-            );
-
-            std::fs::write(
-                sessions.join("shell-md.json"),
-                serde_json::json!({
-                    "id": "shell-md",
-                    "permissions": "global:worker",
-                    "privilege_origin": {
-                        "session": "origin-md",
-                        "model": "gpt-6.1-luna",
-                        "effort": "high",
-                    },
-                })
-                .to_string(),
-            )
-            .unwrap();
-            set_env("shell-md", r#"{"model":"gpt-6.1-alpha","effort":"high"}"#);
-            let caller = PrivilegeCaller::from_env().unwrap();
-            for at in [4_000, 4_001] {
-                let verdict = privilege_verdict("sudo -n true", &caller, at).unwrap();
-                assert!(
-                    verdict
-                        .reason
-                        .unwrap()
-                        .contains("configured privilege policy")
-                );
-            }
-
             for (key, value) in previous {
                 unsafe {
                     match value {

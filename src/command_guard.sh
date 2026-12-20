@@ -2,11 +2,11 @@
 # Team Machine command guard (src/git_guard.rs installs it as sudo, doas, su,
 # osascript, diskutil, umount, emulator and xcrun first on every agent session's PATH).
 #
-# root: pre-tool hooks judge the commands an agent types (crates/tm-policy
-# privilege_verdict); this catches what they cannot see: a harness with no
-# pre-command hook (agy) and a script that escalates inside a command.
-# the shared policy checker classifies the session here, so hookless agy
-# gets the same confirm-on-rerun step at this shim.
+# root: pre-tool hooks judge the commands an agent types against the tool-call
+# guards; this catches what they cannot see: a harness with no pre-command hook
+# (privilege.hookless_runners), a `tm exec` shell, and a script that escalates
+# inside a command. the shared policy checker applies the same guards here, so
+# an `approval` guard asks the owner from this shim too.
 #
 # unmount: a forced unmount pulls the backing pages out from under every
 # process running from that volume, and each one dies with SIGBUS. a plain

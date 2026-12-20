@@ -9,6 +9,7 @@ mod agent_tabs;
 mod agents;
 mod ansi;
 mod answer;
+mod approval;
 mod artifacts;
 mod attribution;
 mod authorization;
@@ -426,6 +427,7 @@ fn warn_for_stale_project_agents(invocation: &cli::Invocation) {
 
 fn run() -> Result<i32> {
     tm_policy::set_hook_evaluator(hooks::evaluate);
+    tm_policy::set_approver(approval::decide);
     tm_policy::set_session_ended(|id| match session::load_record_readonly(id) {
         Ok(record) => session::session_has_ended(&record),
         Err(error) => error.is::<session::SessionNotFound>(),

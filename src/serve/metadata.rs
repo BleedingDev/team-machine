@@ -1651,6 +1651,16 @@ pub(super) async fn inbox_answer_http_handler(
         crate::authorization::Action::InboxWrite,
         &crate::authorization::Resource::machine(state.machine_id.as_ref()),
     )?;
+    if actor.kind == crate::authorization::ActorKind::AgentSession
+        && crate::inbox::load(&input.id).is_ok_and(|item| {
+            item.payload
+                .is_some_and(|payload| payload.approval_request.is_some())
+        })
+    {
+        return Err(ApiError::forbidden(
+            "only a person answers an approval request",
+        ));
+    }
     let answered = tokio::task::spawn_blocking({
         let input = input.clone();
         move || apply_inbox_answer(&input)
