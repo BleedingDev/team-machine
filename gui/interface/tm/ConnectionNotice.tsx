@@ -2,9 +2,10 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { style, useRouter } from 'one'
 import * as UI from 'one/ui'
 import { mountedCloudZeroConnection } from '~/features/tm/cloud/cloudZeroTarget'
+import { setStoredDemoLaunch } from '~/features/tm/demoLaunchFlag'
 import { usePendingLocalDaemonStartup } from '~/features/tm/localDaemonStartup'
 import { nowMs } from '~/features/tm/now'
-import { IS_MACOS } from '~/features/tm/platform'
+import { IS_ANDROID, IS_MACOS } from '~/features/tm/platform'
 import { providerLabel } from '~/features/tm/providerLabel'
 import { useTeamMachineConnection, useTeamMachineMachineRowsSelector } from '~/features/tm/store'
 import { lastSyncAt } from '~/features/tm/zero/syncHistory'
@@ -13,6 +14,7 @@ import { zeroServerUrl } from '~/features/tm/zeroClientHelpers'
 import type { SessionRow } from '~/features/tm/zeroSchema'
 import { Clock, TriangleAlert, WifiOff } from '~/interface/icons/lucide'
 import { column, row } from '~/interface/layout'
+import { reloadApp } from '~/interface/platform/reloadApp'
 import { CHAT_TEXT, composerPillShadow, composerSurface, useShadowScheme } from './style'
 import { timeAgo } from './textUtils'
 import { WorkspaceGlass } from '~/ui/WorkspaceGlass'
@@ -23,7 +25,7 @@ const NOTICE_RADIUS = 18
 
 type NoticeAction = { label: string; onPress(): void }
 type NoticeKind = 'offline' | 'warning' | 'limit'
-export type ConnectionNoticeModel = { title: string; detail?: string; kind: NoticeKind; action?: NoticeAction }
+export type ConnectionNoticeModel = { title: string; detail?: string; kind: NoticeKind; actions?: NoticeAction[] }
 
 export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel | null {
   const { connection, reconnect } = useTeamMachineConnection()
@@ -57,28 +59,40 @@ export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel
   const synced = lastSync ? timeAgo(lastSync) : undefined
   const openSettings = { label: 'Open settings', onPress: () => void router.push('/settings') }
   const retry = { label: 'Reconnect', onPress: reconnect }
-  if (setup) return { title: 'Connect a machine', detail: 'Chats appear once Team Machine reaches a running machine.', kind: 'offline', action: openSettings }
-  if (auth) return { title: `Sign in to ${name} again`, detail: 'New messages and sends resume after sign-in.', kind: 'offline', action: openSettings }
-  if (reconnecting) return { title: `Reconnecting to ${name}…`, detail: synced && `Last synced ${synced}`, kind: 'offline', action: syncReconnecting ? { label: 'Retry now', onPress: reconnect } : undefined }
+  if (setup) {
+    const actions: NoticeAction[] = [openSettings]
+    if (IS_ANDROID && !session) {
+      actions.push({
+        label: 'Explore Demo',
+        onPress: () => {
+          setStoredDemoLaunch(true)
+          void reloadApp()
+        },
+      })
+    }
+    return { title: 'Connect a machine', detail: 'Chats appear once Team Machine reaches a running machine.', kind: 'offline', actions }
+  }
+  if (auth) return { title: `Sign in to ${name} again`, detail: 'New messages and sends resume after sign-in.', kind: 'offline', actions: [openSettings] }
+  if (reconnecting) return { title: `Reconnecting to ${name}…`, detail: synced && `Last synced ${synced}`, kind: 'offline', actions: syncReconnecting ? [{ label: 'Retry now', onPress: reconnect }] : undefined }
   const viewMachine = machineId
-    ? { label: 'View machine', onPress: () => void router.push({ pathname: '/machine/[id]', params: { id: machineId } }) }
+    ? [{ label: 'View machine', onPress: () => void router.push({ pathname: '/machine/[id]', params: { id: machineId } }) }]
     : undefined
   if (unreachable && !machine) {
-    return { title: 'Can’t reach your machine', detail: 'Check that Team Machine is running on it, then reconnect.', kind: 'offline', action: retry }
+    return { title: 'Can’t reach your machine', detail: 'Check that Team Machine is running on it, then reconnect.', kind: 'offline', actions: [retry] }
   }
   if (unreachable) {
     return {
       title: `${name} is offline`,
       detail: synced ? `Showing what synced ${synced}. Messages send when it’s back.` : 'Messages send when it’s back.',
       kind: 'offline',
-      action: retry,
+      actions: [retry],
     }
   }
   if (machineDown) {
     const seen = machine.last_seen_ms ? timeAgo(machine.last_seen_ms) : undefined
-    return { title: `${name} is offline`, detail: seen && `Last seen ${seen}`, kind: 'offline', action: viewMachine }
+    return { title: `${name} is offline`, detail: seen && `Last seen ${seen}`, kind: 'offline', actions: viewMachine }
   }
-  if (syncStopped) return { title: `Sync with ${name} stopped`, detail: synced && `Last synced ${synced}`, kind: 'offline', action: retry }
+  if (syncStopped) return { title: `Sync with ${name} stopped`, detail: synced && `Last synced ${synced}`, kind: 'offline', actions: [retry] }
   const agent = session?.harness ? providerLabel(session.harness) : 'The agent'
   if (limitWedged) {
     const account = session?.launch_account?.name?.trim()
@@ -88,14 +102,14 @@ export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel
         ? `Account ${account} is out of quota. Switch accounts or wait for reset.`
         : 'Waiting for quota reset or a handoff to another account.',
       kind: 'limit',
-      action: { label: 'View accounts', onPress: () => void router.push('/fleet') },
+      actions: [{ label: 'View accounts', onPress: () => void router.push('/fleet') }],
     }
   }
   return {
     title: `${agent} stopped with an error`,
     detail: `${name} is still online.`,
     kind: 'warning',
-    action: viewMachine,
+    actions: viewMachine,
   }
 }
 
@@ -103,10 +117,14 @@ export function useConnectionNotice(session?: SessionRow): ConnectionNoticeModel
 export function ConnectionNoticeRow({ notice, stacked = false }: { notice: ConnectionNoticeModel; stacked?: boolean }) {
   const Icon = notice.kind === 'offline' ? WifiOff : notice.kind === 'limit' ? Clock : TriangleAlert
   const iconColor = notice.kind === 'limit' ? 'var(--red10)' : 'var(--orange10)'
-  const action = notice.action ? (
-    <UI.Button {...noticeButton} style={stacked ? { alignSelf: 'flex-start', marginTop: 8 } : undefined} onClick={notice.action.onPress}>
-      <span {...noticeButtonText}>{notice.action.label}</span>
-    </UI.Button>
+  const actions = notice.actions ? (
+    <div {...noticeActions} style={stacked ? { alignSelf: 'flex-start', marginTop: 8 } : undefined}>
+      {notice.actions.map(({ label, onPress }) => (
+        <UI.Button key={label} {...noticeButton} onClick={onPress}>
+          <span {...noticeButtonText}>{label}</span>
+        </UI.Button>
+      ))}
+    </div>
   ) : null
   return (
     <div {...noticeRow} role="status" style={stacked ? { alignItems: 'flex-start' } : undefined}>
@@ -114,9 +132,9 @@ export function ConnectionNoticeRow({ notice, stacked = false }: { notice: Conne
       <div {...noticeText}>
         <span {...noticeTitle}>{notice.title}</span>
         {notice.detail ? <span {...noticeDetail}>{notice.detail}</span> : null}
-        {stacked ? action : null}
+        {stacked ? actions : null}
       </div>
-      {stacked ? null : action}
+      {stacked ? null : actions}
     </div>
   )
 }
@@ -164,6 +182,7 @@ const iconColumn = style(column, { width: 20, height: 20, alignItems: 'center', 
 const noticeText = style(column, { flex: 1, minWidth: 0, gap: 1 })
 const noticeTitle = style({ fontSize: CHAT_TEXT.label, lineHeight: '20px', fontWeight: '600', color: 'var(--color12)' })
 const noticeDetail = style({ fontSize: CHAT_TEXT.detail, lineHeight: `${CHAT_TEXT.detailLineHeight}px`, color: 'var(--color10)' })
+const noticeActions = style(row, { gap: 8, flexWrap: 'wrap' })
 const noticeButton = style(column, {
   minHeight: 32,
   paddingInline: 12,

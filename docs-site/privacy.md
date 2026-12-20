@@ -1,25 +1,26 @@
 ---
-title: Privacy
+title: Privacy Policy
 description: What Team Machine collects, what stays on your devices, and how permissions are used.
 order: 99
 ---
 
-_Last updated: December 1, 2026_
+_Last updated: December 10, 2026_
 
-Team Machine is a client for the Team Machine daemon you run on your own computers. It
-shows and controls the AI coding agent sessions on machines you pair with. Your code,
-transcripts, and credentials stay under your control.
+Tamagui LLC publishes Team Machine, a client for the Team Machine daemon you run on
+your own computers. The app shows and controls AI coding agent sessions on the machines
+you pair with. Your code, transcripts, and credentials stay under your control.
 
 ## What the app collects
-
-**We do not collect, sell, or track your personal data.** Team Machine has no user accounts,
-no advertising identifiers, and no third-party analytics or tracking SDKs.
 
 All session data (transcripts, summaries, task status, code diffs, and terminal output)
 lives on the machines you pair and travels directly between your device and your own daemon
 over the route you choose: your local network, your own Tailscale tailnet, or a tunnel you
 configure. If you opt in to Cloud Sync to reach your daemon away from home, payloads are
 end-to-end encrypted between your paired devices using keys stored only on your devices.
+
+The Android pairing scanner uses Google ML Kit to read QR codes on your device.
+ML Kit sends Google app and device information, an installation identifier, and scanner
+diagnostics over HTTPS. [Google ML Kit data disclosure](https://developers.google.com/ml-kit/android-data-disclosure)
 
 ## Support subscription
 
@@ -36,9 +37,13 @@ details or Apple ID. These reach us only when you choose to send them:
 ## What stays on your device
 
 - **Pairing credentials**: daemon URLs, access tokens, optional send PINs, and encryption
-  keys are stored in the iOS Keychain on your device.
+  keys are stored in the iOS Keychain or in storage protected by Android Keystore.
 - **Local cache**: session metadata and recent views are cached locally on your device so
   screens open immediately, and can be cleared at any time in Settings.
+
+Remove a saved connection in Settings → Connection. Clear the local cache in Settings →
+About. Your paired daemon stores its own session history. For deletion of information you
+sent to Support, use the contact below.
 
 ## Device permissions
 
@@ -51,17 +56,22 @@ Every permission is optional and requested only when you use the feature that ne
 - **Face ID**: verifies your identity locally before unlocking a saved Mac login for remote
   screen viewing. Biometric data never leaves iOS.
 - **Microphone and Speech Recognition**: transcribes voice dictation into your session
-  composer using on-device Apple Speech or transcription on your own paired daemon. Audio is
-  not sent to our servers or third-party speech clouds.
+  composer. iOS can use on-device Apple Speech. Android system dictation uses the device's
+  speech recognition service, which may process audio remotely. Daemon transcription sends
+  audio to your paired machine.
 - **Photo Library**: attaches images you explicitly select to a session message, or saves
   images and videos you choose to export from a session.
 
-## What Apple collects
+## App store diagnostics
 
 If you install Team Machine through TestFlight or the App Store, Apple may collect crash
 logs and usage diagnostics and share them with us according to your iOS settings and
 [Apple's privacy policy](https://www.apple.com/legal/privacy/). That data does not include
 your session content, code, or credentials.
+
+If you install from Google Play and opt in to Android usage and diagnostics, Google may
+provide us with crash and app responsiveness reports through Android vitals.
+[Google Play crash reporting](https://support.google.com/googleplay/android-developer/answer/9859174)
 
 ## Your agents' providers
 

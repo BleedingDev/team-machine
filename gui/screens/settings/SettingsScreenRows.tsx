@@ -26,6 +26,7 @@ import {
 } from '~/interface/skins/skinTokens'
 import { Skinned } from 'one/skin'
 import { column, fill, row, singleLine, textSize } from '~/interface/layout'
+import { openExternalUrl } from '~/interface/platform/siteActions'
 import { IS_MOBILE } from '~/features/tm/platform'
 import { SettingsIconBadge } from './SettingsScreenControls'
 import { ActionButton, Select } from '~/interface/tm/shellParts'
@@ -496,6 +497,16 @@ export const PressRow = memo(function PressRow({
     </UI.Button>
   )
 })
+
+export function PrivacyPolicyRow({ testID = 'settings-privacy' }: { testID?: string }) {
+  return (
+    <PressRow
+      testID={testID}
+      label="Privacy Policy"
+      onPress={() => void openExternalUrl('https://teammachine.sh/privacy')}
+    />
+  )
+}
 
 export const NavRow = memo(function NavRow({
   testID,

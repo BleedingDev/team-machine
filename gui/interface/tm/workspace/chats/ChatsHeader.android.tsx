@@ -1,5 +1,7 @@
 import { style, useRouter } from 'one'
 import { Android } from 'one/android'
+import { setStoredDemoLaunch, storedDemoLaunch } from '~/features/tm/demoLaunchFlag'
+import { reloadApp } from '~/interface/platform/reloadApp'
 import { fill, row, singleLine, textSize } from '~/interface/layout'
 import { useOwnerStatusSheet } from '../../OwnerStatusAction'
 import { workspaceFeedFilter } from '../feedState'
@@ -16,6 +18,7 @@ const chatsTitle = style(textSize[7], fill, { fontWeight: '700', color: 'var(--c
 const liveCount = style(textSize[2], singleLine, { color: 'var(--color10)', flexShrink: 0, marginRight: 4 })
 
 const action = { width: 48, height: 48 }
+const demo = storedDemoLaunch()
 
 // new chat is the screen's floating action button
 export function ChatsHeader({ live }: { live: number }) {
@@ -23,8 +26,19 @@ export function ChatsHeader({ live }: { live: number }) {
   const status = useOwnerStatusSheet()
   return (
     <div {...chatsHeader}>
-      <span {...chatsTitle}>Chats</span>
-      <span {...liveCount}>{live} live</span>
+      <span {...chatsTitle}>{demo ? 'Demo' : 'Chats'}</span>
+      {demo ? (
+        <Android.IconButton
+          accessibilityLabel="Exit Demo"
+          style={action}
+          onClick={() => {
+            setStoredDemoLaunch(false)
+            void reloadApp()
+          }}
+        >
+          <Android.Icon name="logout" size={24} />
+        </Android.IconButton>
+      ) : <span {...liveCount}>{live} live</span>}
       <Android.IconButton
         accessibilityLabel="Saved"
         style={action}

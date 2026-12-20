@@ -12,7 +12,7 @@ const desktopShared = [
 const macos = [...desktopShared, 'settings/passwords.tsx']
 const linux = [...desktopShared]
 
-const android = ['chats', 'feed', 'dashboard', 'tasks', 'code'].map((tab) => `(tabs)/(${tab})/**`)
+const android = ['chats', 'feed', 'dashboard', 'fleet', 'tasks', 'code'].map((tab) => `(tabs)/(${tab})/**`)
 
 export function workspaceRouteIgnores(platform: string | undefined) {
   if (platform === 'macos') return macos

@@ -11,6 +11,7 @@ import {
   ChoiceRow,
   InfoRow,
   PressRow,
+  PrivacyPolicyRow,
   Row,
   Section,
   SettingsIconBadge,
@@ -19,7 +20,6 @@ import {
 } from './SettingsScreenRows'
 
 const TERMS_URL = 'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/'
-const PRIVACY_URL = 'https://teammachine.sh/privacy'
 
 type Perk = { symbol: SFSymbolName; color: string; title: string; detail: string }
 
@@ -120,7 +120,7 @@ export function SupportScreen() {
 
         <Section>
           <PressRow testID="support-terms" label="Terms of Use" onPress={() => void openExternalUrl(TERMS_URL)} />
-          <PressRow testID="support-privacy" label="Privacy Policy" onPress={() => void openExternalUrl(PRIVACY_URL)} />
+          <PrivacyPolicyRow testID="support-privacy" />
         </Section>
       </SettingsScreenChrome>
     </div>

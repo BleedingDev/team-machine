@@ -468,9 +468,10 @@ export const ShareFileViewer = memo(function ShareFileViewer({
     [text, isMarkdown, item.title, onChromeChange],
   )
   const title = heading?.title
+  const chrome = useMemo(() => ({ title, copyText: content }), [content, title])
   useLayoutEffect(() => {
-    onChromeChange?.({ title, copyText: content })
-  }, [content, onChromeChange, title])
+    onChromeChange?.(chrome)
+  }, [chrome, onChromeChange])
   const markdown = useMentionMarkdown(isMarkdown ? heading?.body ?? text ?? '' : '')
   const hasInteractiveMarkdown =
     isMarkdown && !!content && INTERACTIVE_MARKDOWN_TAG_RE.test(content)

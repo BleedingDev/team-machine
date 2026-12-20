@@ -56,6 +56,7 @@ import {
   compactSettings,
   InfoRow,
   NavRow,
+  PrivacyPolicyRow,
   PressRow,
   Row,
   Section,
@@ -897,6 +898,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
     <>
       <Section>
         {phone ? null : supportRow}
+        <PrivacyPolicyRow />
         {/* the id map is only read while assembling a report, so build it on
             press rather than on every session change. */}
         <PressRow

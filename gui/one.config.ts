@@ -59,8 +59,8 @@ export const oneOptions = {
       {
         name: 'team-machine-strip-fixtures',
         setup(build) {
-          // demo/mock fixtures ship only in dev, demo, fixture, or conformance builds.
-          if (!stripFixtures) return
+          // android includes an offline demo for people who have not paired a machine.
+          if (!stripFixtures || process.env.ONE_PLATFORM === 'android') return
           const stubs = new Map<string, string>([
             [
               resolve(fixtureDataRoot, 'demoFixture.ts'),

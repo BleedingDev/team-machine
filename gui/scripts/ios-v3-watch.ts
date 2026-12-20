@@ -160,7 +160,7 @@ type State = {
   pushClock?: PushClock
   deliveryAlerts?: Partial<Record<DeliveryProblem, string>>
   unreachable?: { since: number; native?: true; reported?: true }
-  deviceServiceHungSince?: number
+  deviceService?: { hungSince: number; restartedAt?: number }
   lastGood?: { build: string; sources: string; installedOTA?: InstalledOTA }
   installCrashes?: number[]
   reportedRenderErrorAt?: number
@@ -319,13 +319,15 @@ function reportDeliveryProblem(kind: DeliveryProblem, key: string, message: stri
   save()
 }
 
-function logDelivery(event: 'build-installed', sources: string, at: number, clock: PushClock, details: string) {
+function logDelivery(event: 'build-installed', sources: string, at: number, clock: PushClock, details: string, heldUntil = 0) {
   const start = clock.pushedAt ?? clock.observedAt
   const elapsed = (at - start) / 1000
   const time = new Date(start).toISOString()
-  const message = `Phone delivery ${event} ${details} sources="${sources}" trigger=${clock.sha} ${clock.pushedAt === undefined ? 'first-observed' : 'push'}=${time} delivered=${new Date(at).toISOString()} elapsed=${elapsed.toFixed(1)}s`
+  const held = Math.max(0, (heldUntil - start) / 1000)
+  const message = `Phone delivery ${event} ${details} sources="${sources}" trigger=${clock.sha} ${clock.pushedAt === undefined ? 'first-observed' : 'push'}=${time} delivered=${new Date(at).toISOString()} elapsed=${elapsed.toFixed(1)}s${held ? ` cooldown=${held.toFixed(1)}s` : ''}`
   console.log(message)
-  if (elapsed > 20 * 60) alertPhoneLane(message)
+  // the install cooldown is deliberate; only the time after it can be slow.
+  if (elapsed - held > 20 * 60) alertPhoneLane(message)
 }
 
 function recordReachability(reachable: boolean, pendingNative = false) {
@@ -350,16 +352,28 @@ function recordReachability(reachable: boolean, pendingNative = false) {
   }
 }
 
+// devicectl stalls for a few minutes and recovers on its own; one restart clears a lasting hang.
+const deviceServiceGraceMs = 10 * 60_000
+
 function recordDeviceService(answering: boolean) {
   if (answering) {
-    if (state.deviceServiceHungSince === undefined) return
-    delete state.deviceServiceHungSince
+    if (state.deviceService === undefined) return
+    delete state.deviceService
     save()
     return
   }
-  const since = state.deviceServiceHungSince ??= Date.now()
+  const now = Date.now()
+  const hung = state.deviceService ??= { hungSince: now }
   save()
-  reportDeliveryProblem('device-service', String(since), `${hostname()}'s CoreDeviceService stopped answering devicectl at ${new Date(since).toISOString()}, so no build can reach the phone; the phone is not at fault. Restart CoreDeviceService in this Mac's launchctl user domain.`)
+  if (now - (hung.restartedAt ?? hung.hungSince) < deviceServiceGraceMs) return
+  if (hung.restartedAt === undefined) {
+    hung.restartedAt = now
+    save()
+    const restart = spawnSync('launchctl', ['kickstart', '-k', `user/${process.getuid!()}/com.apple.CoreDevice.CoreDeviceService`], { encoding: 'utf8', timeout: 30_000 })
+    console.error(`restarted CoreDeviceService after devicectl stopped answering at ${new Date(hung.hungSince).toISOString()}: exit ${restart.status} ${restart.stderr.trim()}`)
+    return
+  }
+  reportDeliveryProblem('device-service', String(hung.hungSince), `${hostname()}'s CoreDeviceService stopped answering devicectl at ${new Date(hung.hungSince).toISOString()} and still does ${Math.round((now - hung.restartedAt) / 60_000)} minutes after the watcher restarted it, so no build can reach the phone; the phone is not at fault.`)
 }
 
 function summarizeCrash(raw: string, file: string, savedPath: string, preservedBinary?: string): string | null {
@@ -1044,6 +1058,7 @@ try {
   clearTimeout(stallTimer)
   delete state.unreachable
   delete state.prepared
+  const heldUntil = state.installAfter
   delete state.installAfter
   if (state.observed === pair) delete state.retryAfter
   save()
@@ -1059,7 +1074,7 @@ try {
   const totalSeconds = ((performance.now() - updateStarted) / 1000).toFixed(1)
   const installSeconds = ((performance.now() - installStarted) / 1000).toFixed(1)
   console.log(`Installed build ${build} from ${pair} at ${new Date().toISOString()} in ${totalSeconds}s (${installSeconds}s for device admission and installation)`)
-  if (changedSources) logDelivery('build-installed', sources, state.installedAt, await deliveryClock(), `build=${build}`)
+  if (changedSources) logDelivery('build-installed', sources, state.installedAt, await deliveryClock(), `build=${build}`, heldUntil)
   await collectDiagnostics()
 } catch (error) {
   if (state.observed === pair) {
