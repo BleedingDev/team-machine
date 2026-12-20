@@ -87,7 +87,7 @@ type ChatRowBody =
   // consecutive fleet commands (tm send, tm run, tm share...) as one row of chips
   | { type: 'fleet'; id: string; tsMs: number; seq?: number; chips: FleetChip[] }
   // a session-level event printed in the timeline as a centered line, like the session ending
-  | { type: 'notice'; id: string; tsMs: number; seq?: number; text: string; detail?: string }
+  | { type: 'notice'; sharing?: boolean; id: string; tsMs: number; seq?: number; text: string; detail?: string }
   // a finished turn's calls and the sentences between them, folded to one line
   | { type: 'work'; id: string; tsMs: number; seq?: number; label: string; summary: string }
   // the agent's checklist for this turn, kept current in place by its later updates
@@ -617,7 +617,10 @@ export function buildSessionChatSegments(
   sessionLive = true,
   // folds each finished turn's work under one row; the running turn stays open
   fold?: { lastTurnRunning: boolean },
-  options?: { omitLeadingDaySeparator?: boolean },
+  options?: {
+    omitLeadingDaySeparator?: boolean
+    sharing?: { person: string; name?: string; position: number; since: number }[]
+  },
 ): { timelineRows: ChatRow[]; pendingRows: UserRow[] } {
   const rows: ChatRow[] = []
   const pendingRows: UserRow[] = []
@@ -650,6 +653,17 @@ export function buildSessionChatSegments(
       }
       rows.push(row)
     }
+  }
+
+  // split bursts before grouping so earlier events cannot follow the divider.
+  for (const grant of options?.sharing ?? []) {
+    if (!grant.name) continue
+    const index = rows.findIndex(row => row.seq != null ? row.seq > grant.position : row.tsMs > grant.since)
+    if (options?.omitLeadingDaySeparator && index === 0) continue
+    rows.splice(index < 0 ? rows.length : index, 0, {
+      type: 'notice', sharing: true, id: 'sharing-' + grant.person, tsMs: grant.since,
+      text: 'Shared with ' + grant.name + ' from here',
+    })
   }
 
   for (const item of conversation.pendingUsers) {

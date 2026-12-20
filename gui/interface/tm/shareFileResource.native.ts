@@ -179,28 +179,27 @@ export function useShareFileResource({
   const resourceKey = shareResourceKey(item, mode, viewUrl)
   const [attempt, setAttempt] = useState(0)
   const [playbackError, setPlaybackError] = useState<string>()
-  const syncResource = useMemo<ShareFileResourceState | undefined>(() => {
-    if (attempt > 0) return undefined
+  const initial = useMemo<ShareFileResourceState>(() => {
     if (!frozenDemo && fixtureUrl) {
       const textFixture = isText && shareMimeType(item) !== 'text/html'
       const content = initialContent ?? (textFixture ? decodeURIComponent(fixtureUrl.slice(fixtureUrl.indexOf(',') + 1)) : undefined)
       return { uri: fixtureUrl, content, loading: false }
     }
     if (initialContent !== undefined) return { content: initialContent, loading: false }
+    if (attempt > 0) return { loading: true }
     const remembered = resolvedResources.get(resourceKey)
     if (remembered) return { ...remembered, loading: false }
     if (!isText) {
       const diskCached = peekCachedShareFile(item)
       if (diskCached) return { uri: diskCached.uri, loading: false }
     }
-    return undefined
+    return { loading: true }
   }, [attempt, fixtureUrl, initialContent, isText, item, resourceKey])
-  const [resource, setResource] = useState<ShareFileResourceState>(() =>
-    syncResource ?? {
-      content: initialContent,
-      loading: initialContent === undefined,
-    }
-  )
+  const [result, setResult] = useState<{ key: string; attempt: number; resource: ShareFileResourceState }>()
+  const activeResource = initial.loading && result?.key === resourceKey && result.attempt === attempt
+    ? result.resource
+    : initial
+  const ready = !activeResource.loading && !activeResource.error
 
   const retry = useCallback(() => {
     resolvedResources.delete(resourceKey)
@@ -211,7 +210,6 @@ export function useShareFileResource({
   // a video streaming from the daemon fills the device cache only once the
   // player has its first data, so the copy never competes with startup for
   // bandwidth. cacheShareFile dedupes by share id and no-ops once cached.
-  const activeResource = syncResource ?? resource
   const streamingUrl = activeResource.uri && !activeResource.uri.startsWith('file:') ? activeResource.uri : undefined
   const reportPlaybackReady = useCallback(() => {
     setPlaybackError(undefined)
@@ -226,22 +224,14 @@ export function useShareFileResource({
   }, [])
 
   useEffect(() => {
-    if (syncResource) return
+    // a covered screen reconnects its effects with the file already loaded.
+    if (ready) return
     let active = true
+    const setResource = (resource: ShareFileResourceState) => setResult({ key: resourceKey, attempt, resource })
     const forceRefresh = attempt > 0
     if (forceRefresh) resolvedResources.delete(resourceKey)
 
     async function load() {
-      if (!frozenDemo && fixtureUrl) {
-        const isText = shareIsText(item) && shareMimeType(item) !== 'text/html'
-        const content = initialContent ?? (isText ? decodeURIComponent(fixtureUrl.slice(fixtureUrl.indexOf(',') + 1)) : undefined)
-        setResource({ uri: fixtureUrl, content, loading: false })
-        return
-      }
-      if (initialContent !== undefined) {
-        setResource({ content: initialContent, loading: false })
-        return
-      }
       const cloud = !frozenDemo && mode === 'edge'
       if (!viewUrl && !cloud && !shareIsText(item)) {
         setResource({ loading: false, error: 'No file URL is available' })
@@ -254,8 +244,6 @@ export function useShareFileResource({
       // edge bytes are end-to-end encrypted and decrypted in js, which AVPlayer
       // cannot read, so that path still transfers first.
       if (shareIsVideo(item) && !cloud && viewUrl) {
-        // a retry leaves the failed player through the loading state first.
-        setResource({ loading: true })
         if (forceRefresh) await evictCachedShareFile(item)
         const cached = forceRefresh ? undefined : await getCachedShareFile(item)
         const uri = cached?.uri ?? viewUrl
@@ -264,12 +252,9 @@ export function useShareFileResource({
         return
       }
 
-      setResource({
-        loading: true,
-        transfer: shareIsText(item)
-          ? undefined
-          : { phase: 'checking_cache', bytesWritten: 0, totalBytesExpected: null },
-      })
+      if (!shareIsText(item)) {
+        setResource({ loading: true, transfer: { phase: 'checking_cache', bytesWritten: 0, totalBytesExpected: null } })
+      }
 
       try {
         const loaded = await loadShareFile(resourceKey, item, viewUrl, cloud, forceRefresh, (progress) => {
@@ -293,7 +278,7 @@ export function useShareFileResource({
     return () => {
       active = false
     }
-  }, [attempt, mode, initialContent, item, fixtureUrl, resourceKey, syncResource, viewUrl])
+  }, [attempt, mode, item, resourceKey, ready, viewUrl])
 
   const envelopeStore = useMemo(
     () => createNativeEnvelopeStore(activeResource.uri),

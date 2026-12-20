@@ -52,7 +52,7 @@ import { SubscriptionGate, type LiveSubscriptionGate } from '~/features/tm/liveS
 import { useTeamMachineConnected, useTeamMachineRosterSession, useTeamMachineSessionsRead } from '~/features/tm/store'
 import { preparePhoneChatRead, releasePhoneChatPress } from './mobile/mobileChatOpenIntent'
 import { useFeedHistoryConfig } from './mobile/feedHistoryPref'
-import { LIST_X, LIST_Y, SLOT_ROW_HEIGHT } from './overviewGridNativeConstants'
+import { GROUP_GAP, LIST_X, LIST_Y, SLOT_ROW_HEIGHT } from './overviewGridNativeConstants'
 import {
   overviewListItemKey,
   overviewListItemSize,
@@ -99,7 +99,6 @@ function sessionIdAtBoardY(
   return item && (item.type === 'card' || item.type === 'child') ? item.card.sessionId : undefined
 }
 
-const fullRow = style(column, { width: '100%' })
 const emptyState = style(column, fill, {
   alignItems: 'center',
   justifyContent: 'center',
@@ -255,6 +254,8 @@ const BoardRow = memo(
     if (item.type === 'group') {
       content = (
         <OverviewGroupSeparator
+          topPadding={item.topPadding}
+          projectId={item.projectId}
           id={item.id}
           name={item.name}
           themeName={item.themeName}
@@ -266,8 +267,6 @@ const BoardRow = memo(
           onToggleCollapsed={toggleGroupCollapsed}
         />
       )
-    } else if (item.type === 'spacer') {
-      content = <div {...fullRow} style={{ height: item.height }} />
     } else if (item.type === 'workflow') {
       opacity = item.opacity ?? (item.dimmed ? 0.75 : undefined)
       content = <OverviewWorkflowRow item={item} />
@@ -531,7 +530,9 @@ export const OverviewGrid = memo(function OverviewGrid({
     needWorkspaces: !hideFilterRow,
   })
   // a retro timeline is one plain table: its section bars sit flush on the rows above
-  const listItems = useMemo(() => retro ? modelItems.filter((item) => item.type !== 'spacer') : modelItems, [modelItems, retro])
+  const listItems = useMemo(() => retro || !GROUP_GAP ? modelItems : modelItems.map((item, index) =>
+    index > 0 && item.type === 'group' ? { ...item, topPadding: GROUP_GAP } : item
+  ), [modelItems, retro])
   useEffect(() => {
     if (publishMainOrder) publishMainChatOrderFromItems(listItems)
   }, [listItems, publishMainOrder])
@@ -594,7 +595,8 @@ export const OverviewGrid = memo(function OverviewGrid({
     const activeId = readSelectedId()
     for (const id of visible) {
       if (id === activeId || current.has(id)) continue
-      if (startedPreload) return true
+      // native zero collects the visible queries in one pull when registered in the same turn.
+      if (startedPreload && !preloadPhoneChats) return true
       const entry = zeroRuntime?.getView(messagesBySession, {
         session_id: id,
         limit: preloadLimit,
@@ -613,7 +615,7 @@ export const OverviewGrid = memo(function OverviewGrid({
       return
     }
     if (!preloadVisibleChats()) return
-    // yield between iOS transcript preloads so newly visible rows can paint.
+    // yield between desktop transcript preloads so newly visible rows can paint.
     const frame = requestAnimationFrame(preloadWhenSettled)
     cancelPreload.current = () => cancelAnimationFrame(frame)
   }, [preloadVisibleChats])
@@ -838,7 +840,7 @@ export const OverviewGrid = memo(function OverviewGrid({
     }
   }, [onContentLayout])
   const measureContentRow = useSize(onContentRowLayout)
-  const firstContent = listItems.find((item) => item.type !== 'spacer')
+  const firstContent = listItems[0]
   const firstContentKey = firstContent && overviewListItemKey(firstContent)
   const searching = !!searchQuery?.trim()
   const emptyComponent = useMemo(

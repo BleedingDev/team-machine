@@ -8,7 +8,8 @@
 // the ONLY place a view→row conversion lives, and only for fixtures — never the
 // live data path.
 
-import fixtureWidgets from './fixtureWidgets.json'
+import fixtureWidgetsJson from './fixtureWidgets.json'
+import type { WidgetDefinition } from '~/features/widgets/widgetModel'
 import { envValue } from './env'
 import { FIXTURE_NOW_MS } from './mock'
 import { fixtureSampleFiles, FRAME_CHART_DIMENSIONS } from './fixtureShareAssets'
@@ -28,6 +29,9 @@ import type {
   TaskRow,
   WorktreeRow,
 } from './zeroSchema'
+
+// json widens the value kinds' literal tags, which the catalog boundary checks
+const FIXTURE_WIDGETS = fixtureWidgetsJson as unknown as WidgetDefinition[]
 
 export type FixtureRows = {
   sessions: SessionRow[]
@@ -327,7 +331,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
     project_id: null,
     agent_catalog: FIXTURE_AGENT_CATALOG,
     workflow_catalog: FIXTURE_WORKFLOW_CATALOG,
-    widget_catalog: fixtureWidgets,
+    widget_catalog: FIXTURE_WIDGETS,
     fleet_configuration: {
       local_status: {
         checks: [

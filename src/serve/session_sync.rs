@@ -274,6 +274,7 @@ async fn reconcile_fanouts(
             tracing::debug!("fanout dropped for {}", record.id);
         }
         drop(guard);
+        crate::access::member::SESSIONS.send_replace(());
         {
             let mut fingerprints = state.session_projection_fingerprints.lock().await;
             for (record, _) in &to_drop {
@@ -464,6 +465,7 @@ async fn install_local_fanout(state: &AppState, record: SessionRecord) {
     let kind = record.kind;
     let fanout = SessionFanout::spawn(record, state.global_tx.clone());
     fanouts.insert(id.clone(), Arc::new(fanout));
+    crate::access::member::SESSIONS.send_replace(());
     tracing::info!("fanout spawned for {} ({})", id, kind.as_str());
 }
 

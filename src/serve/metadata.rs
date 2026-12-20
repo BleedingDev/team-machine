@@ -1399,6 +1399,23 @@ pub(super) async fn widget_publish_handler(
     Ok(axum::Json(()))
 }
 
+pub(super) async fn widget_action_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    axum::Json(request): axum::Json<crate::commands::widget::ActionRequest>,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
+    require_actor(
+        &actor,
+        crate::authorization::Action::AutomationWrite,
+        &crate::authorization::Resource::machine(state.machine_id.as_ref()),
+    )?;
+    tokio::task::spawn_blocking(move || crate::commands::widget::start_action(request))
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(axum::Json(serde_json::json!({})))
+}
+
 pub(super) async fn alert_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,

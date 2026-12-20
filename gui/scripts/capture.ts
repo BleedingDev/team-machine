@@ -19,6 +19,10 @@ const BOARDS: Record<string, { route: string; ids: string[] }> = {
   handoff: { route: '/dev/chat', ids: ['rows-handoff'] },
   markdown: { route: '/dev/markdown', ids: ['markdown-code'] },
   empty: { route: '/dev/empty', ids: ['empty-chats', 'empty-feed', 'empty-search', 'empty-code'] },
+  widgets: {
+    route: '/dev/widgets',
+    ids: ['widget-tiny', 'widget-small', 'widget-medium', 'widget-large', 'state-fresh', 'state-partial', 'state-stale', 'state-down', 'state-failing', 'state-offline', 'state-waiting'],
+  },
 }
 
 const { values, positionals } = parseArgs({

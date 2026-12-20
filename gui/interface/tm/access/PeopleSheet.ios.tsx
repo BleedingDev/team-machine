@@ -17,8 +17,8 @@ import { NativeFormSheet } from '../NativeFormSheet'
 
 const Swift = iOS
 
-// the chat or bot whose People sheet is open. one sheet serves every row's menu.
-export type PeopleTarget = { id: string; title: string; kind: 'chat' | 'bot'; helpers: boolean }
+// the item whose People sheet is open. one sheet serves every row's menu.
+export type PeopleTarget = { id: string; title: string; kind: 'chat' | 'bot' | 'project'; helpers: boolean }
 let target: PeopleTarget | null = null
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => {
@@ -74,13 +74,18 @@ function AccessPage({ target, onOpenPerson }: { target: PeopleTarget; onOpenPers
   const state = useAccess()
   const { invitePerson, match, setAccess, setIncludeHelpers, removePerson } = useAccessActions()
   const grants = grantsFor(state, target.id)
+  const invites = state.invites.filter(invite =>
+    target.kind === 'project' ? invite.scope === target.id : !invite.scope?.startsWith('project:')
+  )
   const others = state.people.filter((person) => !grants.some((grant) => grant.person === person.id))
   const direct = grants.filter(grant => grant.root === target.id)
   const helpers = direct.some(grant => grant.helpers)
   const names = grants.map((grant) => state.people.find((person) => person.id === grant.person)?.name).filter(Boolean)
   const who = names.length === 1 ? names[0] : 'They'
   const writes = grants.some((grant) => grant.level === 'write')
-  const note = grants.length === 0
+  const note = target.kind === 'project'
+    ? 'Sharing includes all current and future chats in this project. Earlier messages stay private. Starting agents is off.'
+    : grants.length === 0
     ? 'Only you can see this.'
     : [
         target.helpers && !helpers ? `${who} sees everything ${target.title} says, including what it reports from its helpers. Helper chats stay hidden.` : undefined,
@@ -106,7 +111,7 @@ function AccessPage({ target, onOpenPerson }: { target: PeopleTarget; onOpenPers
   }
   return (
     <Swift.List testID="people-sheet" listStyle="insetGrouped" style={{ flex: 1 }}>
-      {state.invites.map(invite => (
+      {invites.map(invite => (
         <Swift.Section key={invite.id} title={invite.choices ? `Match the number on ${invite.name}’s device` : `Invited ${invite.name}`}>
           {invite.choices?.map(number => (
             <Swift.Button key={number} label={String(number)} onPress={() => match(invite.id, number)} />
@@ -188,12 +193,14 @@ function PersonPage({ person, onRemoved }: { person: AccessPerson; onRemoved: ()
   const state = useAccess()
   const { removePerson } = useAccessActions()
   const first = person.name.split(' ')[0]
-  const grants = state.grants.filter((grant) => grant.person === person.id)
+  const grants = state.grants.filter(grant =>
+    grant.person === person.id && (grant.root === grant.target || !grant.scope.startsWith('project:'))
+  )
   return (
     <Swift.List testID="people-sheet-person" listStyle="insetGrouped" style={{ flex: 1 }}>
       <Swift.Section title={`${first} can see`} footer={grants.length ? undefined : `${first} can't see anything yet.`}>
         {grants.map((grant) => (
-          <Swift.LabeledContent key={grant.target} label={grant.title} value={ACCESS_LEVELS[grant.level].label} />
+          <Swift.LabeledContent key={grant.scope + grant.target} label={grant.target.startsWith('project:') ? grant.title + ' · Project' : grant.title} value={ACCESS_LEVELS[grant.level].label} />
         ))}
       </Swift.Section>
       <Swift.Section title="Starting agents">

@@ -204,7 +204,10 @@ impl SyncEngine {
         person: &str,
         packet: crate::access::Packet,
     ) -> anyhow::Result<crate::access::Packet> {
-        let namespace = format!("access{}", crate::federation::sha256_hex(person.as_bytes()));
+        let namespace = format!(
+            "access{}",
+            crate::federation::sha256_hex(format!("{person}:{}", packet.id).as_bytes())
+        );
         self.sql(&namespace,
             "INSERT INTO machine_config_catalog (machine_config_catalog_id,machine_id,agent_catalog,workflow_catalog,fleet_configuration)
             VALUES ('shared','owner','{}','{}',?) ON CONFLICT (machine_config_catalog_id) DO UPDATE SET fleet_configuration=excluded.fleet_configuration",

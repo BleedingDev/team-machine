@@ -184,7 +184,7 @@ export function withPendingFleetPolicies(
 }
 
 export type FleetConfiguration = {
-  access?: import('./access/access').AccessState
+  access?: import('./access/levels').AccessState
   machine_pool?: string
   machine_pools?: string[]
   automations?: Record<string, Automation>

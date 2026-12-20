@@ -518,7 +518,7 @@ pub enum MemoryPressureLevel {
 /// Current load snapshot. Returns `None` only when the platform cannot provide
 /// all three `getloadavg` samples.
 pub fn current_load() -> Option<MachineLoad> {
-    let mut load = current_admission_load()?;
+    let mut load = current_admission_load(None)?;
     load.io_stalled_processes = current_io_stalled_processes();
     Some(load)
 }
@@ -584,10 +584,11 @@ pub fn current_os_version() -> Option<String> {
         .clone()
 }
 
-pub fn current_admission_load() -> Option<MachineLoad> {
+pub fn current_admission_load(confirmation: Option<&mut CpuIdleWindow>) -> Option<MachineLoad> {
     let [load_1m, load_5m, load_15m] = current_loadavg()?;
     let home_disk_free_bytes = current_disk_free_bytes();
-    let (cpu_idle_percent, cpu_idle_5m_percent) = sampled_cpu_idle().unwrap_or_default();
+    let (cpu_idle_percent, cpu_idle_5m_percent) =
+        sampled_cpu_idle(confirmation).unwrap_or_default();
     Some(MachineLoad {
         operating_system: Some(std::env::consts::OS.into()),
         os_version: current_os_version(),
@@ -909,10 +910,12 @@ fn await_advancing_ticks<T: Copy + PartialEq>(
 
 /// idle cpu percentage since the previous sample (or seeded over ~1-2s on cold start)
 pub fn sampled_cpu_idle_percent() -> Option<f64> {
-    sampled_cpu_idle()?.0
+    sampled_cpu_idle(None)?.0
 }
 
-fn sampled_cpu_idle() -> Option<(Option<f64>, Option<f64>)> {
+fn sampled_cpu_idle(
+    confirmation: Option<&mut CpuIdleWindow>,
+) -> Option<(Option<f64>, Option<f64>)> {
     static STATE: OnceLock<Mutex<CpuIdleState>> = OnceLock::new();
     let mut state = STATE.get_or_init(Mutex::default).lock().ok()?;
     if state
@@ -940,6 +943,9 @@ fn sampled_cpu_idle() -> Option<(Option<f64>, Option<f64>)> {
                 },
                 || started.elapsed(),
             )?;
+            if let Some(window) = confirmation {
+                window.0 = Some((started, current));
+            }
             (latest, current)
         }
     };
@@ -947,12 +953,22 @@ fn sampled_cpu_idle() -> Option<(Option<f64>, Option<f64>)> {
     Some(state.idle())
 }
 
-/// confirms cpu idle across `window` rather than a single burst sample
-pub fn cpu_idle_percent_over(window: Duration) -> Option<f64> {
-    let before = read_cpu_ticks()?;
-    std::thread::sleep(window);
-    let after = read_cpu_ticks()?;
-    after.idle_percent_since(before)
+#[derive(Default)]
+pub struct CpuIdleWindow(Option<(Instant, CpuTicks)>);
+
+impl CpuIdleWindow {
+    pub fn confirm(self, window: Duration) -> Option<f64> {
+        // extend only this request's cold sample. a slow gate or a shorter
+        // confirmation interval needs a fresh pair of readings.
+        let (before, remaining) = match self.0 {
+            Some((started, ticks)) if started.elapsed() < window => {
+                (ticks, window.saturating_sub(started.elapsed()))
+            }
+            _ => (read_cpu_ticks()?, window),
+        };
+        std::thread::sleep(remaining);
+        read_cpu_ticks()?.idle_percent_since(before)
+    }
 }
 
 #[cfg(target_os = "macos")]

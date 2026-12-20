@@ -27,6 +27,14 @@ type LoopbackWebSocketConstructor = new (
   options: { headers: Readonly<Record<string, string>> },
 ) => WebSocket
 
+const memberPath = '/api/access/member'
+type MemberSocket = {
+  member: true
+  upstream?: WebSocket
+  deadline?: ReturnType<typeof setTimeout>
+  heartbeat?: ReturnType<typeof setInterval>
+}
+
 type SocketData = {
   authorized: ReturnType<ReturnType<typeof createCapabilityDataPlane>['authorizeSocket']>
   upstream?: WebSocket
@@ -77,11 +85,22 @@ export function startCapabilitySidecar(options: {
     idleTimeoutMs: options.idleTimeoutMs,
   })
 
-  const server = Bun.serve<SocketData>({
+  // member packets are authenticated end to end. neither direction gets daemon credentials.
+  const memberURL = new URL(memberPath, options.daemonOrigin)
+  const streamURL = new URL(memberURL)
+  streamURL.protocol = memberURL.protocol === 'https:' ? 'wss:' : 'ws:'
+  const server = Bun.serve<SocketData | MemberSocket>({
     hostname: '127.0.0.1',
     port,
     fetch(request, bunServer) {
-      if ((request.headers.get('upgrade') ?? '').toLowerCase() !== 'websocket') {
+      const url = new URL(request.url)
+      const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+      if (url.pathname === memberPath && !url.search) {
+        if (upgrade && request.method === 'GET' && bunServer.upgrade(request, { data: { member: true } })) return
+        if (upgrade || request.method !== 'POST') return new Response(null, { status: 405 })
+        return forwardMember(request, memberURL)
+      }
+      if (!upgrade) {
         return dataPlane.handle(request)
       }
       try {
@@ -102,6 +121,10 @@ export function startCapabilitySidecar(options: {
       closeOnBackpressureLimit: true,
       open(socket) {
         const data = socket.data
+        if ('member' in data) {
+          data.deadline = setTimeout(() => socket.close(1008), SOCKET_FIRST_RECORD_DEADLINE_MS)
+          return
+        }
         try {
           data.peerTimer = setTimeout(
             () => socket.close(1008, 'descriptor deadline expired'),
@@ -199,6 +222,21 @@ export function startCapabilitySidecar(options: {
       },
       message(socket, message) {
         const data = socket.data
+        if ('member' in data) {
+          if (data.upstream || typeof message !== 'string' || message.length > 8192) return socket.close(1008)
+          const upstream = data.upstream = new WebSocket(streamURL.href)
+          upstream.onopen = () => {
+            clearTimeout(data.deadline)
+            data.heartbeat = startWebSocketHeartbeat(socket, 60_000)
+            upstream.send(message)
+          }
+          upstream.onmessage = event => {
+            if (typeof event.data !== 'string' || socket.send(event.data) <= 0) socket.close(1011)
+          }
+          upstream.onerror = () => socket.close(1011)
+          upstream.onclose = () => socket.close(1000)
+          return
+        }
         try {
           if (!data.inbound) {
             if (typeof message !== 'string') throw new Error('stream descriptor must be text')
@@ -261,9 +299,15 @@ export function startCapabilitySidecar(options: {
       // is never decoded, so it cannot extend a stream's authorized lifetime —
       // the grant's own expiry timer is untouched by it.
       pong(socket) {
-        if (socket.readyState === WEBSOCKET_OPEN) resetIdle(socket)
+        if (!('member' in socket.data) && socket.readyState === WEBSOCKET_OPEN) resetIdle(socket)
       },
       close(socket) {
+        if ('member' in socket.data) {
+          clearTimeout(socket.data.deadline)
+          clearInterval(socket.data.heartbeat)
+          socket.data.upstream?.close()
+          return
+        }
         clearSocketTimers(socket.data)
         socket.data.upstream?.close()
         socket.data.authorized.close()
@@ -280,16 +324,32 @@ export function startCapabilitySidecar(options: {
   }
 }
 
-function idleTimer(socket: ServerWebSocket<SocketData>, delay: number) {
+async function forwardMember(request: Request, url: URL) {
+  const length = Number(request.headers.get('content-length'))
+  if (!Number.isSafeInteger(length) || length < 1 || length > MAX_SESSION_MESSAGE_BYTES) {
+    return new Response(null, { status: 413 })
+  }
+  const result = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: await request.arrayBuffer(),
+    redirect: 'error', signal: AbortSignal.timeout(10_000),
+  })
+  return new Response(result.ok ? result.body : null, {
+    status: result.ok ? 200 : 404, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  })
+}
+
+function idleTimer(socket: ServerWebSocket<SocketData | MemberSocket>, delay: number) {
   return setTimeout(() => socket.close(1008, 'idle timeout expired'), delay)
 }
 
-function resetIdle(socket: ServerWebSocket<SocketData>) {
+function resetIdle(socket: ServerWebSocket<SocketData | MemberSocket>) {
+  if ('member' in socket.data) return
   if (socket.data.idleTimer) clearTimeout(socket.data.idleTimer)
   socket.data.idleTimer = idleTimer(socket, socket.data.authorized.idleTimeoutMs)
 }
 
-function scheduleRecordDeadline(socket: ServerWebSocket<SocketData>, now: () => number) {
+function scheduleRecordDeadline(socket: ServerWebSocket<SocketData | MemberSocket>, now: () => number) {
+  if ('member' in socket.data) return
   if (socket.data.recordTimer) clearTimeout(socket.data.recordTimer)
   socket.data.recordTimer = undefined
   const deadline = socket.data.inbound?.recordDeadlineAtMs()

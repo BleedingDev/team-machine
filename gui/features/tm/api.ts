@@ -420,6 +420,12 @@ export type ApiWorkflowStartBody = {
   composer_text?: string
   args: Record<string, string>
 }
+export type ApiWidgetActionBody = {
+  scope: string
+  widget: string
+  action: string
+  args: Record<string, string>
+}
 export type ApiSpeechConfig = {
   stt_engine: 'system-speech' | 'parakeet-ultra' | 'phonon-2'
   transcription_model?: string | null
@@ -1265,6 +1271,11 @@ export class TeamMachineClient {
 
   async removeMessengerAccount(id: string) {
     return this.delete<void>(`/api/messenger/accounts/${encodeURIComponent(id)}`)
+  }
+
+  // runs a widget's declared action script on this daemon
+  async runWidgetAction(body: ApiWidgetActionBody) {
+    return this.post<Record<string, never>>('/api/widgets/actions', body)
   }
 
   async scanLocalServers() {

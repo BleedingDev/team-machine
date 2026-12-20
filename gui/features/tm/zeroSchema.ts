@@ -887,6 +887,7 @@ export type MachineWithStorage = MachineRow & { readonly storage?: MachineStorag
 export type MachineAgentRow = Row<(typeof teamMachineZeroSchema)['tables']['machine_agent']>
 export type MachineAccountRow = Row<(typeof teamMachineZeroSchema)['tables']['machine_account']>
 export type MachineConfigCatalogRow = Row<(typeof teamMachineZeroSchema)['tables']['machine_config_catalog']>
+export type WidgetDataRow = Row<(typeof teamMachineZeroSchema)['tables']['widget_data']>
 export type SiteRow = Row<(typeof teamMachineZeroSchema)['tables']['site']>
 export type ShareItemRow = Row<(typeof teamMachineZeroSchema)['tables']['share_item']>
 export type InboxItemRow = Row<(typeof teamMachineZeroSchema)['tables']['inbox_item']>

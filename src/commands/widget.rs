@@ -103,6 +103,42 @@ pub(crate) fn validate(request: Publication) -> Result<Publication> {
     Ok(Publication { result, ..request })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionRequest {
+    scope: String,
+    widget: String,
+    action: String,
+    args: std::collections::BTreeMap<String, String>,
+}
+
+// a row's action runs its declared script from the widget's own tree, detached,
+// so the app returns at once and the next publish shows the outcome
+pub(crate) fn start_action(request: ActionRequest) -> Result<()> {
+    let entry = catalog()?
+        .into_iter()
+        .find(|entry| {
+            entry.scope == request.scope && entry.widget.definition["id"] == request.widget
+        })
+        .context("this machine has no checkout with that widget")?;
+    let script = entry.widget.definition["actions"][&request.action]["script"]
+        .as_str()
+        .context("unknown widget action")?
+        .to_owned();
+    std::thread::spawn(move || {
+        if let Err(error) = workflow::run_configured_workflow(
+            Some(entry.cwd),
+            &script,
+            None,
+            None,
+            request.args.into_iter().collect(),
+        ) {
+            tracing::warn!(widget = %request.widget, action = %request.action, "widget action failed: {error:#}");
+        }
+    });
+    Ok(())
+}
+
 fn collect(entry: &Entry, row: Option<&Value>, publish: bool) -> Result<Value> {
     let output = workflow::run_bun_module(
         &crate::scripts::package_dir()?.join("src/widgets.ts"),

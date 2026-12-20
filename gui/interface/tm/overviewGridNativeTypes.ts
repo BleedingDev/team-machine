@@ -117,6 +117,7 @@ export type OverviewAdminRowProps = {
 }
 
 export type OverviewListGroupItem = {
+  topPadding?: number
   collapsed?: boolean
   // the rows a collapsed group hides
   count?: number
@@ -148,12 +149,6 @@ export type OverviewListSlotItem = {
   effort?: string
   // open seats after this one
   more: number
-}
-
-export type OverviewListSpacerItem = {
-  type: 'spacer'
-  id: string
-  height: number
 }
 
 export type OverviewListCardItem = {
@@ -211,7 +206,6 @@ export type OverviewListWorkflowItem = {
 
 export type OverviewListItem =
   | OverviewListGroupItem
-  | OverviewListSpacerItem
   | OverviewListCardItem
   | OverviewListChildItem
   | OverviewListWorkflowItem

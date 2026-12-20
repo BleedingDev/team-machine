@@ -2,14 +2,14 @@ import { exec } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Ctx, ScriptRun, ScheduleSpec } from './index.js'
 
-type Target =
+export type WidgetTarget =
   | { session: string }
   | { task: string }
   | { url: string }
   | { route: string }
   | { action: string; args?: Record<string, string> }
 
-type Chart = {
+export type WidgetChart = {
   kind: 'chart'
   caption: string
   unit: string
@@ -17,7 +17,7 @@ type Chart = {
   ranges: Record<string, { start_ms: number; bin_ms: number; counts: number[][] }>
 }
 
-type Metric = {
+export type WidgetMetric = {
   label: string
   value: number | null
   unit: 'count' | 'duration' | 'percent' | 'age'
@@ -27,7 +27,7 @@ type Metric = {
   better?: 'lower' | 'higher'
 }
 
-type Row = {
+export type WidgetRow = {
   id: string
   title: string
   subtitle?: string
@@ -36,12 +36,12 @@ type Row = {
   tone?: 'accent' | 'positive' | 'warning' | 'danger'
   color?: number
   progress?: number | { started_ms: number; eta_ms: number; step?: string }
-  open?: Target
+  open?: WidgetTarget
   actions?: string[]
 }
 
 export type WidgetSource = { id: string; label: string; ok: boolean; checked_at_ms: number; error?: string }
-export type WidgetValue = Chart | Metric[] | Row[]
+export type WidgetValue = WidgetChart | WidgetMetric[] | WidgetRow[]
 export type WidgetPublish = { values: Record<string, WidgetValue>; sources?: WidgetSource[] }
 type Kinds = Record<string, 'chart' | 'metrics' | 'rows'>
 
@@ -100,15 +100,15 @@ export function validators(actions: Record<string, unknown>, kinds: Kinds = {}) 
 }
 
 export type WidgetSize = 'tiny' | 'small' | 'medium' | 'large'
-type Action = { title: string; script: string; symbol?: string; confirm?: string; destructive?: boolean }
-type Option = { label: string; choices: Record<string, string>; default: string }
+export type WidgetAction = { title: string; script: string; symbol?: string; confirm?: string; destructive?: boolean }
+export type WidgetOption = { label: string; choices: Record<string, string>; default: string }
 export type WidgetSpec = {
   title: string
   symbol: string
-  to?: Target
+  to?: WidgetTarget
   place?: Partial<Record<'dashboard' | 'tasks' | 'code', WidgetSize>> & { chat?: boolean }
-  options?: Record<string, Option>
-  actions?: Record<string, Action>
+  options?: Record<string, WidgetOption>
+  actions?: Record<string, WidgetAction>
   collect?: Pick<ScheduleSpec, 'machines' | 'timeout' | 'env' | 'notify'> & {
     every: string
     staleAfter?: string
@@ -202,7 +202,7 @@ export function widgetDefinition(id: string, input: WidgetSpec, files: Map<strin
 }
 
 export default async function evaluate(input: {
-  actions: Record<string, Action>
+  actions: Record<string, WidgetAction>
   kinds: Kinds
   data?: unknown
   file?: string

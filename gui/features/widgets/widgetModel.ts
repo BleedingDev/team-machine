@@ -1,6 +1,10 @@
 // widgets: markdown blocks that render from data, placed on a surface at a size.
 // built-in and extension widgets share this one model.
 
+import type { WidgetAction, WidgetOption, WidgetPublish, WidgetTarget } from '../../../packages/team-machine/src/widgets'
+
+export type { WidgetAction, WidgetOption, WidgetTarget }
+
 export type WidgetSize = 'tiny' | 'small' | 'medium' | 'large'
 export const WIDGET_SIZES: readonly WidgetSize[] = ['tiny', 'small', 'medium', 'large']
 
@@ -28,6 +32,13 @@ export type WidgetDefinition = {
   data: readonly string[]
   // one markdown source per size it supports
   sources: Partial<Record<WidgetSize, string>>
+  to?: WidgetTarget
+  options?: Readonly<Record<string, WidgetOption>>
+  actions?: Readonly<Record<string, WidgetAction>>
+  preview?: WidgetPublish['values']
+  // a collector's cadence and stale target as "5m" or "900s"; built-ins have none
+  every?: string
+  staleAfter?: string
 }
 
 // the values a widget's tags read
@@ -40,23 +51,38 @@ export type WidgetChartData = {
   bins: readonly { x: number; y: number }[]
   // one series per stack, colored by index
   stacks?: readonly { color: number; bins: readonly number[] }[]
+  legend?: readonly { label: string; color: number }[]
   axis?: readonly string[]
   // a window the caption offers as a menu, kept as the placement's option
   range?: { option: string; options: readonly { value: string; label: string; short?: string }[]; selection: string }
 }
 
-export type WidgetMetricData = { value: string; label: string; tone?: WidgetTone }
+export type WidgetMetricData = {
+  value: string
+  label: string
+  tone?: WidgetTone
+  // "2h target" under the label
+  detail?: string
+}
+
+export type WidgetRowAction = WidgetAction & { id: string; args: Record<string, string> }
 
 export type WidgetRowData = {
   id: string
   title: string
+  subtitle?: string
   trailing?: string
+  tone?: WidgetTone
   // a stack color index, drawn as a dot before the title
   color?: number
   // 0 to 1, drawn as a bar under the row
   progress?: number
+  // the in-flight step under the bar, "Validating 0.1.2323, about 9m left"
+  note?: string
   // a session id whose slug names the row once it loads
   session?: string
+  open?: WidgetTarget
+  actions?: readonly WidgetRowAction[]
 }
 
 export const DEFAULT_WIDGET_LAYOUTS: WidgetLayouts = {
@@ -101,3 +127,8 @@ export function isWidgetLayouts(value: unknown): value is WidgetLayouts {
     }),
   )
 }
+
+// a chart series' color by index, as system colors so every platform draws the same
+export const STACK_TINTS = [
+  'systemBlue', 'systemOrange', 'systemGreen', 'systemPurple', 'systemTeal', 'systemPink', 'systemIndigo', 'systemYellow',
+] as const

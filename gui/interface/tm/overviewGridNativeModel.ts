@@ -1,13 +1,11 @@
 import {
   SLOT_ROW_HEIGHT,
   WORKFLOW_ROW_HEIGHT,
-  GROUP_GAP,
   GROUP_SEPARATOR_HEIGHT,
 } from './overviewGridNativeConstants'
 import type { OverviewRowSizes } from './overviewRowMetrics'
 import type {
   OverviewListCardItem,
-  OverviewListGroupItem,
   OverviewListChildItem,
   OverviewListItem,
   OverviewListWorkflowItem,
@@ -196,7 +194,7 @@ export function groupedOverviewItems(
     const orphans = orphanBySection?.get(section.id)
     if (section.showListHeader) {
       const collapsed = collapsedGroupIds.has(section.id)
-      pushGroup(out, {
+      out.push({
         type: 'group',
         id: section.id,
         name: section.name,
@@ -214,11 +212,6 @@ export function groupedOverviewItems(
     }
   }
   return out
-}
-
-function pushGroup(out: OverviewListItem[], group: OverviewListGroupItem) {
-  if (GROUP_GAP > 0 && out.length > 0) out.push({ type: 'spacer', id: `group-gap:${group.id}`, height: GROUP_GAP })
-  out.push(group)
 }
 
 export function partitionOverviewCards(cards: readonly OverviewCardModel[]): {
@@ -246,7 +239,7 @@ export function sectionedOverviewItems(
   const collapsed = collapsedGroupIds.has(RECENTLY_CLOSED_ID)
   const closed = closedOverviewItems(recentlyClosedCards, !collapsed)
   if (closed.count === 0) return out
-  pushGroup(out, {
+  out.push({
     type: 'group',
     id: RECENTLY_CLOSED_ID,
     name: 'Recently closed',
@@ -269,7 +262,7 @@ export function withAttentionSection(
   if (entries.length === 0) return items
   const collapsed = collapsedGroupIds.has(NEEDS_ATTENTION_ID)
   const out: OverviewListItem[] = []
-  pushGroup(out, {
+  out.push({
     type: 'group',
     id: NEEDS_ATTENTION_ID,
     name: 'Needs attention',
@@ -279,7 +272,6 @@ export function withAttentionSection(
     count: collapsed ? entries.length : undefined,
   })
   if (!collapsed) for (const { card, kind } of entries) out.push({ type: 'card', card, attention: kind })
-  if (items.length > 0 && GROUP_GAP > 0) out.push({ type: 'spacer', id: `group-gap:${NEEDS_ATTENTION_ID}`, height: GROUP_GAP })
   return out.concat(items)
 }
 
@@ -694,15 +686,13 @@ function appendSectionEntryItems(
 
 export function overviewListItemKey(item: OverviewListItem): string {
   if (item.type === 'group') return `group:${item.id}`
-  if (item.type === 'spacer') return `spacer:${item.id}`
   if (item.type === 'workflow') return `workflow:${item.id}`
   if (item.type === 'slot') return `slot:${item.id}`
   return item.type === 'card' && item.attention ? `attention:${item.card.sessionId}` : item.card.sessionId
 }
 
 export function overviewListItemSize(item: OverviewListItem, sizes: OverviewRowSizes): number {
-  if (item.type === 'spacer') return item.height
-  if (item.type === 'group') return GROUP_SEPARATOR_HEIGHT
+  if (item.type === 'group') return GROUP_SEPARATOR_HEIGHT + (item.topPadding ?? 0)
   // a nested agent (not straight under a folder) is one line
   if (item.type === 'child') return item.depth > 0 ? sizes.nested : sizes.child
   if (item.type === 'slot') return SLOT_ROW_HEIGHT

@@ -352,7 +352,6 @@ fn run_request(request: WindowRequest) -> Result<i32> {
                 max_gpu_busy,
                 &terms,
                 &command,
-                windows::measure,
             )
         }
         WindowRequest::Status { all, json } => status(all, json),
@@ -575,7 +574,6 @@ fn run_in_window_terms(
     max_gpu_busy: Option<f64>,
     terms: &GrantTerms,
     command: &[String],
-    measure: impl Fn(&crate::config_engine::MachinePolicy) -> Result<windows::Measured>,
 ) -> Result<i32> {
     let (local, cores, narrow, service, no_cpu_pause, independent) = placement;
     // a window command belongs to the process that launched it; an independent
@@ -1125,6 +1123,8 @@ fn run_in_window_terms(
         }
         let time_left = || admission_timeout.map(|limit| limit.saturating_sub(started.elapsed()));
         let timed_out = || time_left().is_some_and(|left| left.is_zero());
+        let expired = || Decision::Wait("admission deadline reached; command never started".into());
+        let poll_wait = || time_left().map_or(POLL, |left| POLL.min(left));
         if kind == WindowKind::Quiet && reported_quiet_deadline != Some(admission_timeout) {
             let effective = admission_timeout.map_or_else(
                 || "unbounded".into(),
@@ -1147,7 +1147,7 @@ fn run_in_window_terms(
                 s.grants.is_empty() && s.pending.first().is_some_and(|p| &p.id == head)
             })
         {
-            std::thread::sleep(time_left().map_or(POLL, |left| POLL.min(left)));
+            std::thread::sleep(poll_wait());
             continue;
         }
         draining = None;
@@ -1175,7 +1175,9 @@ fn run_in_window_terms(
             target
         });
         let admission_policy = volume_policy.as_ref().unwrap_or(&policy);
-        let mut measured = measure(admission_policy)?;
+        let mut cpu_window = tm_machine::machine::CpuIdleWindow::default();
+        let one_shot = kind == WindowKind::Heavy && !wait && !me.service;
+        let mut measured = windows::measure(admission_policy, one_shot.then_some(&mut cpu_window))?;
         let quiet_queue = if kind == WindowKind::Quiet {
             let local_agents =
                 crate::session::count_live_local_agents(me.session.as_deref()).unwrap_or_default();
@@ -1243,9 +1245,6 @@ fn run_in_window_terms(
         if let Some(idle) = confirmed_idle.take() {
             measured.cpu_idle_percent = Some(idle);
         }
-        // a gate owner that holds the lock past a poll counts as waiting, so
-        // --timeout bounds the lock wait as well.
-        let gate_wait = time_left().map_or(POLL, |left| POLL.min(left));
         // sample held heavy jobs at most every sample interval, outside the gate; the sample is recorded under the gate below, so refused heavy attempts and polling quiet requests share one idle history (a refused-at-once heavy attempt takes one sample, which can never prove sustained idleness alone).
         let mut job_cpu = std::collections::HashMap::new();
         if configured.idle_heavy_sample_ms > 0
@@ -1280,7 +1279,7 @@ fn run_in_window_terms(
         let mut on_cpu_idle = false;
         let mut orphans: Vec<u32> = Vec::new();
         let mut admitted = None;
-        let answer = windows::try_gate(gate_wait, |state| {
+        let answer = windows::try_gate(poll_wait(), |state| {
             // the job census and gate wait can outlive the load sample while
             // memory fills; read it again at the decision that grants work.
             if !me.memory_exempt {
@@ -1490,7 +1489,7 @@ fn run_in_window_terms(
                     me.cores, measured.cores
                 ))
             } else if timed_out() {
-                Decision::Wait("admission deadline reached; command never started".into())
+                expired()
             } else if matches!(
                 queued_decision,
                 Decision::Refuse(_) | Decision::Unavailable(_)
@@ -1602,7 +1601,7 @@ fn run_in_window_terms(
                 // only a one-shot heavy check releases its queue place.
                 // explicit waiters and service provisioning keep their order
                 // and report the blocker through `tm machine windows`.
-                Decision::Wait(_) if kind == WindowKind::Heavy && !wait && !me.service => {
+                Decision::Wait(_) if one_shot => {
                     state.pending.retain(|entry| entry.id != me.id);
                 }
                 Decision::Wait(reason) | Decision::Drain(reason) => {
@@ -1663,7 +1662,7 @@ fn run_in_window_terms(
         // a merely busy gate says nothing about capacity: a one-shot heavy
         // keeps asking until the owner looks stuck instead of refusing.
         let gate_stuck = gate_busy_since.is_some_and(|since| since.elapsed() >= windows::GATE_WAIT);
-        let decision = answer.clone().unwrap_or_else(|| {
+        let mut decision = answer.clone().unwrap_or_else(|| {
             Decision::Wait(match windows::gate_holder() {
                 Some(holder) => format!("the admission gate is locked by {holder}"),
                 None => "the admission gate is locked by another process".into(),
@@ -1677,9 +1676,15 @@ fn run_in_window_terms(
         // over the configured window before it refuses or waits on.
         if on_cpu_idle && !confirming && configured.heavy_idle_confirm_ms > 0 {
             let window = Duration::from_millis(configured.heavy_idle_confirm_ms);
-            confirmed_idle = tm_machine::machine::cpu_idle_percent_over(window);
-            if confirmed_idle.is_some() {
-                continue;
+            if let Some(left) = time_left().filter(|left| *left <= window) {
+                // keep the queue place until expiry without deciding on a partial sample.
+                std::thread::sleep(left);
+                decision = expired();
+            } else {
+                confirmed_idle = cpu_window.confirm(window);
+                if confirmed_idle.is_some() {
+                    continue;
+                }
             }
         }
         match decision {
@@ -1711,17 +1716,10 @@ fn run_in_window_terms(
             }
             // service provisioning polls through waits like --wait instead of
             // refusing at once, still bounded by --timeout.
-            Decision::Wait(_)
-                if answer.is_none()
-                    && !gate_stuck
-                    && kind == WindowKind::Heavy
-                    && !wait
-                    && !me.service
-                    && !timed_out() =>
-            {
+            Decision::Wait(_) if answer.is_none() && !gate_stuck && one_shot && !timed_out() => {
                 continue;
             }
-            Decision::Wait(reason) if kind == WindowKind::Heavy && !wait && !me.service => {
+            Decision::Wait(reason) if one_shot => {
                 eprintln!("[tm window] heavy refused now: {reason}");
                 offer_shell();
                 let rerun = format!(
@@ -1760,6 +1758,9 @@ fn run_in_window_terms(
                     );
                     last_wait_line = Instant::now();
                 }
+                if answer.is_some() && !confirming {
+                    std::thread::sleep(poll_wait());
+                }
                 if timed_out() {
                     // a request left behind by a busy gate is pruned once
                     // this process exits, so leaving never waits on the gate.
@@ -1776,11 +1777,6 @@ fn run_in_window_terms(
                     );
                     report_window_timing(kind, queued_for, None);
                     return Ok(EXIT_TIMED_OUT);
-                }
-                // a busy gate already spent this poll waiting for the lock,
-                // and a confirmed cpu sample already spent its window.
-                if answer.is_some() && !confirming {
-                    std::thread::sleep(POLL);
                 }
             }
         }

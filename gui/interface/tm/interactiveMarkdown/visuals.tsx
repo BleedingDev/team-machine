@@ -20,7 +20,7 @@ import { column, row, scrollX, singleLine, textSize } from '~/interface/layout'
 import { useShadowScheme } from '~/interface/tm/style'
 import { resolveMetricGridColumns } from './formModel'
 import { useBlockStreaming, useStreamFade } from './streaming'
-import { WidgetChart, WidgetStats } from './widgetBlocks'
+import { WidgetChart, WidgetHero, WidgetStats } from './widgetBlocks'
 import { useWidgetValue } from '../widgets/widgetData'
 import type { WidgetChartData, WidgetMetricData } from '~/features/widgets/widgetModel'
 
@@ -495,6 +495,9 @@ export function Series(_props: SeriesProps) {
 export type ChartProps = {
   // a widget's data key: the chart takes its figure, bars and window from it
   data?: string
+  // the placement option the chart's range toggle sets, and whether series labels show
+  range?: string
+  legend?: boolean
   type?: 'bar' | 'line' | 'area'
   title?: string
   unit?: string
@@ -518,12 +521,14 @@ function smoothLinePath(pts: ReadonlyArray<{ x: number; y: number }>): string {
 const NO_CHART_DATA: { bars: ParsedBar[]; series: ParsedSeries[] } = { bars: [], series: [] }
 
 export const Chart = memo(function Chart(props: ChartProps) {
-  return props.data ? <DataChart data={props.data} /> : <MarkdownChart {...props} />
+  return props.data ? <DataChart data={props.data} range={props.range} legend={props.legend} /> : <MarkdownChart {...props} />
 })
 
-function DataChart({ data }: { data: string }) {
+function DataChart({ data, range, legend }: { data: string; range?: string; legend?: boolean }) {
   const value = useWidgetValue<WidgetChartData>(data)
-  return value ? <WidgetChart value={value} /> : null
+  if (!value) return null
+  // the toggle shows only where the markdown binds it to an option
+  return <WidgetChart value={range ? value : { ...value, range: undefined }} legend={legend} />
 }
 
 const MarkdownChart = memo(function MarkdownChart({
@@ -1248,16 +1253,24 @@ export type MetricGridProps = {
   // a widget's data key holding a row of figures
   data?: string
   columns?: 2 | 3 | 4
+  limit?: string
   children?: ReactNode
 }
 
 export const MetricGrid = memo(function MetricGrid(props: MetricGridProps) {
-  return props.data ? <DataMetrics data={props.data} /> : <MarkdownMetricGrid {...props} />
+  return props.data ? <DataMetrics data={props.data} limit={props.limit} /> : <MarkdownMetricGrid {...props} />
 })
 
-function DataMetrics({ data }: { data: string }) {
+function DataMetrics({ data, limit }: { data: string; limit?: string }) {
   const metrics = useWidgetValue<readonly WidgetMetricData[]>(data)
-  return metrics?.length ? <WidgetStats metrics={metrics} /> : null
+  return metrics?.length ? <WidgetStats metrics={limit ? metrics.slice(0, Number(limit)) : metrics} /> : null
+}
+
+// <Metric data="key#label-slug" size="hero">: one figure from a widget's data
+function DataMetric({ data }: { data: string }) {
+  const value = useWidgetValue<WidgetMetricData | readonly WidgetMetricData[]>(data)
+  const metric = Array.isArray(value) ? value[0] : value
+  return metric ? <WidgetHero metric={metric} /> : null
 }
 
 const MarkdownMetricGrid = memo(function MarkdownMetricGrid({ columns = 3, children }: MetricGridProps) {
@@ -1282,7 +1295,12 @@ export type MetricProps = {
   sparkline?: string | number[]
 }
 
-export const Metric = memo(function Metric({
+// a widget's figure by data key (`size="hero"` in tiny), or a literal one
+export const Metric = memo(function Metric(props: MetricProps | { data: string; size?: string }) {
+  return 'data' in props ? <DataMetric data={props.data} /> : <MarkdownMetric {...props} />
+})
+
+const MarkdownMetric = memo(function MarkdownMetric({
   label,
   value,
   delta,

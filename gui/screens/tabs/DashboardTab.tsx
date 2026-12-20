@@ -1,6 +1,7 @@
 import { style } from 'one'
 import * as UI from 'one/ui'
 import { useState } from 'react'
+import { useSize } from '~/interface/useSize'
 import { IS_MACOS } from '~/features/tm/platform'
 import { clearingTabBar, column, fill, quietScroll, row, scrollY, smallButton, textSize } from '~/interface/layout'
 import { WidgetEditor } from '~/interface/tm/widgets/WidgetEditor'
@@ -27,10 +28,13 @@ export function DashboardDetail() {
   const { top, active, wide } = useWorkspaceInsets()
   const [editing, setEditing] = useState(false)
   const empty = useSurfaceWidgets('dashboard').length === 0
+  // one lane holds a medium widget or two small ones side by side
+  const [lanes, setLanes] = useState(1)
+  const measure = useSize((width) => setLanes(Math.max(1, Math.floor((width + LANE_GAP) / (LANE_WIDTH + LANE_GAP)))))
   return (
     <div {...scrollY}>
       <div {...scrollContent} style={top > 0 ? { paddingTop: top } : undefined}>
-        <div {...page}>
+        <div {...page} ref={measure}>
           {IS_MACOS && wide ? null : (
             <div {...header}>
               <span {...title}>Dashboard</span>
@@ -38,7 +42,7 @@ export function DashboardDetail() {
             </div>
           )}
           {empty && !wide ? <span {...emptyText}>{NO_WIDGETS}</span> : null}
-          <WidgetSurfaceView surface="dashboard" frame="titled" active={active ?? true} />
+          <WidgetSurfaceView surface="dashboard" frame="titled" active={active ?? true} lanes={lanes} gap={LANE_GAP} />
         </div>
       </div>
       <WidgetEditor surface="dashboard" open={editing} onClose={() => setEditing(false)} />
@@ -49,9 +53,11 @@ export function DashboardDetail() {
 const sidebarScroll = style(scrollY, quietScroll, fill, { minHeight: 0 })
 const sidebarBody = style(column, { padding: '0 var(--c-space-3) 16px' })
 const scrollContent = style(column, { alignItems: 'center', paddingBottom: clearingTabBar(48) })
+const LANE_WIDTH = 420
+const LANE_GAP = 24
 const page = style(column, {
   width: '100%',
-  maxWidth: 720,
+  maxWidth: 1400,
   paddingLeft: 'var(--c-space-5)',
   paddingRight: 'var(--c-space-5)',
   paddingTop: 'var(--c-space-4)',

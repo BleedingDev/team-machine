@@ -2827,9 +2827,12 @@ pub fn disk_free_bytes(policy: &MachinePolicy) -> Result<u64> {
         .with_context(|| format!("read free disk space on {}", volume.display()))
 }
 
-pub fn measure(policy: &MachinePolicy) -> Result<Measured> {
+pub fn measure(
+    policy: &MachinePolicy,
+    confirmation: Option<&mut tm_machine::machine::CpuIdleWindow>,
+) -> Result<Measured> {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let load = tm_machine::machine::current_admission_load();
+    let load = tm_machine::machine::current_admission_load(confirmation);
     let volume = job_volume(policy)?;
     let (total_disk_bytes, free_disk_bytes) = tm_machine::storage::capacity_at(&volume)
         .with_context(|| format!("read free disk space on {}", volume.display()))?;

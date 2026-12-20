@@ -78,10 +78,6 @@ function sameOverviewListItem(a: OverviewListItem, b: OverviewListItem): boolean
         a.more === o.more
       )
     }
-    case 'spacer': {
-      const o = b as typeof a
-      return a.id === o.id && a.height === o.height
-    }
     case 'workflow': {
       const o = b as typeof a
       return (

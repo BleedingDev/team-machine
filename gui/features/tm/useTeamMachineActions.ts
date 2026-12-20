@@ -37,6 +37,7 @@ import {
   type PauseResult,
   type ApiSpawnRequest,
   type ApiRespawnRequest,
+  type ApiWidgetActionBody,
   type ApiWorkflowStartBody,
   type ApiWorktreeCreateBody,
   type ApiReviewAction,
@@ -1515,6 +1516,21 @@ export function useTeamMachineActions({
     [client],
   );
 
+  // a widget action runs where its values come from: the publisher's checkout
+  // has the script, and the cloud reaches it by machine
+  const runWidgetAction = useCallback(async (machineID: string, body: ApiWidgetActionBody) => {
+    if (activeConnectionMode() === "edge") {
+      await sendActiveCloudMachineCommand({
+        machineID,
+        kind: "widget-action",
+        payload: cloudCommandJSON(body),
+        commandID: nextCloudCommandID(machineID, "widget-action"),
+      });
+      return;
+    }
+    await client.runWidgetAction(body);
+  }, [client]);
+
   const scanLocalServers = useCallback(async () => {
     const cloudMode = activeConnectionMode();
     if (cloudMode === "edge") {
@@ -1551,6 +1567,7 @@ export function useTeamMachineActions({
     createLaunchWorktree,
     startWorkflow,
     getWorkflowRun,
+    runWidgetAction,
     spawnSiblingSession,
     spawnChildSession,
     fetchHandoffPrompt,

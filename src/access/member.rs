@@ -48,7 +48,7 @@ struct Link {
 
 #[derive(PartialEq, Serialize, Deserialize)]
 pub(crate) struct Packet {
-    id: String,
+    pub(crate) id: String,
     pub(crate) public: Option<[u8; 32]>,
     nonce: [u8; 24],
     body: String,
@@ -100,20 +100,7 @@ impl Registry {
         grant: Option<Grant>,
         ttl: u64,
     ) -> Result<Value> {
-        let addr = crate::serve::ServeInfo::load()?
-            .addr
-            .parse::<std::net::SocketAddr>()?;
-        let origin = if addr.ip().is_unspecified() {
-            crate::commands::connect::live_candidate_urls(addr.port())
-                .into_iter()
-                .find(|s| {
-                    s.strip_prefix("http://")
-                        .is_some_and(|a| a.parse::<std::net::SocketAddr>().is_ok())
-                })
-                .context("no reachable host")?
-        } else {
-            format!("http://{addr}")
-        };
+        let origin = crate::commands::cloud_writer::relay_origin()?;
         let invite = id("i");
         let private = rand::random();
         let link = Link {
@@ -224,6 +211,12 @@ pub(crate) fn join(link: &str) -> Result<Value> {
                 .context("invalid invitation")?,
         )?,
     )?;
+    ensure!(
+        link.invite.len() == 34
+            && link.invite.starts_with("i_")
+            && link.invite[2..].bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid invitation"
+    );
     let private = rand::random();
     let k = key(&private, &link.owner, &link.invite)?;
     let mut packet = Packet::seal(link.invite.clone(), &k, &link.invite, json!({"op":"join"}))?;
@@ -239,20 +232,27 @@ pub(crate) fn join(link: &str) -> Result<Value> {
 }
 
 impl Membership {
-    fn addr(&self) -> Result<std::net::SocketAddr> {
-        Ok(self
-            .origin
-            .strip_prefix("http://")
-            .context("invalid origin")?
-            .parse::<std::net::SocketAddr>()?)
+    fn endpoint(&self) -> Result<reqwest::Url> {
+        let mut url = reqwest::Url::parse(&self.origin)?;
+        ensure!(
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "invalid relay origin"
+        );
+        url.set_path("/api/access/member");
+        Ok(url)
     }
     fn call(&self, packet: Packet) -> Result<Value> {
-        let addr = self.addr()?;
         let result: Packet = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(10))
             .build()?
-            .post(format!("http://{addr}/api/access/member"))
+            .post(self.endpoint()?)
             .json(&packet)
             .send()?
             .error_for_status()?
@@ -289,18 +289,25 @@ pub(super) struct Prompt {
 impl Registry {
     fn authenticate(&mut self, packet: &Packet) -> Result<([u8; 32], String, Value)> {
         let device = self.devices.get_mut(&packet.id).context("unavailable")?;
-        let k = device.key;
-        let request = packet.open(&k, &packet.id)?;
-        let clock = request["clock"].as_u64().context("expired")?;
-        ensure!(
-            clock > device.clock && now_ms().abs_diff(clock) < 30_000,
-            "expired"
-        );
-        device.clock = clock;
-        let person = device.person.clone();
+        let (k, person, request) = device.open(packet)?;
         self.save()?;
         Ok((k, person, request))
     }
+}
+impl Device {
+    fn open(&mut self, packet: &Packet) -> Result<([u8; 32], String, Value)> {
+        let k = self.key;
+        let request = packet.open(&k, &packet.id)?;
+        let clock = request["clock"].as_u64().context("expired")?;
+        ensure!(
+            clock > self.clock && now_ms().abs_diff(clock) < 30_000,
+            "expired"
+        );
+        self.clock = clock;
+        Ok((k, self.person.clone(), request))
+    }
+}
+impl Registry {
     fn execute(&mut self, person: &str, device: &str, request: &Value) -> Result<Value> {
         let action = request["op"].as_str().context("unavailable")?;
         let live = live()?;
@@ -327,7 +334,9 @@ impl Registry {
                 .filter(|(_, i)| i.person == person && i.expires > now_ms())
                 .map(|(id, i)| i.row(id))
                 .collect();
-            return Ok(json!({"grants":rows, "invites":invites}));
+            return Ok(
+                json!({"grants":rows, "invites":invites, "owner":std::env::var("USER").unwrap_or_else(|_|"Owner".into())}),
+            );
         }
         if action == "match" {
             let invite = request["invite"].as_str().context("unavailable")?;
@@ -571,20 +580,100 @@ pub(crate) fn drain() -> Result<()> {
     Ok(())
 }
 
+pub(crate) static SESSIONS: LazyLock<tokio::sync::watch::Sender<()>> =
+    LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub(crate) struct Catalog {
+    packet: Packet,
+    pub person: String,
+    key: [u8; 32],
+    last: Value,
+    frame: u64,
+    pub expires: Option<u64>,
+}
+
+impl Catalog {
+    pub fn next(mut self) -> Result<(Self, Option<Packet>, bool)> {
+        let mut db = load()?;
+        let mut ended = false;
+        let row = if db.devices.contains_key(&self.packet.id) {
+            self.expires = None;
+            db.execute(&self.person, &self.packet.id, &json!({"op":"list"}))?
+        } else if let Some(invite) = db
+            .invitations
+            .get(self.packet.id.trim_start_matches("d_"))
+            .filter(|i| i.expires > now_ms())
+        {
+            self.expires = Some(invite.expires);
+            json!({"pending":true})
+        } else {
+            ended = true;
+            json!({"ended":true})
+        };
+        if row == self.last {
+            return Ok((self, None, false));
+        }
+        let frame = self.packet.frame(&self.key, self.frame, &row)?;
+        self.last = row;
+        self.frame += 1;
+        Ok((self, Some(frame), ended))
+    }
+}
+
+pub(crate) enum Subscription {
+    Chat(View),
+    List(Catalog),
+}
+
+impl Packet {
+    fn frame(&self, key: &[u8; 32], index: u64, value: &Value) -> Result<Packet> {
+        Packet::seal(
+            self.id.clone(),
+            key,
+            &format!("stream:{}:{index}", B64.encode(self.nonce)),
+            value.clone(),
+        )
+    }
+}
+
 pub(crate) struct View {
     pub target: String,
     packet: Packet,
     request: Value,
     frame: u64,
+    pub more: bool,
 }
 
-impl View {
+impl Subscription {
     pub fn open(packet: Packet) -> Result<Self> {
         let _writer = WRITER
             .lock()
             .map_err(|_| anyhow::anyhow!("writer unavailable"))?;
         let mut db = load()?;
-        let (_, _, request) = db.authenticate(&packet)?;
+        let (key, person, request) = if let Some(pending) = packet
+            .id
+            .strip_prefix("d_")
+            .and_then(|id| db.invitations.get_mut(id))
+            .filter(|i| i.expires > now_ms())
+            .and_then(|i| i.pending.as_mut())
+        {
+            let verified = pending.device.open(&packet)?;
+            ensure!(verified.2["op"] == "list", "unavailable");
+            db.save()?;
+            verified
+        } else {
+            db.authenticate(&packet)?
+        };
+        if request["op"] == "list" {
+            return Ok(Self::List(Catalog {
+                packet,
+                person,
+                key,
+                last: Value::Null,
+                frame: 0,
+                expires: None,
+            }));
+        }
         ensure!(request["op"] == "view", "unavailable");
         let target = request["target"]
             .as_str()
@@ -599,29 +688,29 @@ impl View {
                 && g.targets(&live).iter().any(|r| r.id == target)),
             "unavailable"
         );
-        Ok(Self {
+        Ok(Self::Chat(View {
             target,
             packet,
             request,
+            more: false,
             frame: 0,
-        })
+        }))
     }
-
+}
+impl View {
     pub fn next_frame(mut self) -> Result<(Self, Packet)> {
         let mut db = load()?;
         let device = db.devices.get(&self.packet.id).context("unavailable")?;
         let key = device.key;
         let person = device.person.clone();
         let messages = db.execute(&person, &self.packet.id, &self.request)?;
+        self.more = messages["messages"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 100);
         if let Some(last) = messages["messages"].as_array().and_then(|a| a.last()) {
             self.request["after"] = last["seq"].clone();
         }
-        let frame = Packet::seal(
-            self.packet.id.clone(),
-            &key,
-            &format!("stream:{}:{}", B64.encode(self.packet.nonce), self.frame),
-            messages,
-        )?;
+        let frame = self.packet.frame(&key, self.frame, &messages)?;
         self.frame += 1;
         Ok((self, frame))
     }
@@ -641,9 +730,10 @@ pub(crate) async fn subscribe(mut client: axum::extract::ws::WebSocket) -> Resul
     let member: Membership = paths::read_json_opt(&paths::state_dir()?.join("membership.json"))?
         .context("no membership")?;
     let packet = Packet::seal(member.device.clone(), &member.key, &member.device, value)?;
-    let (mut remote, _) =
-        tokio_tungstenite::connect_async(format!("ws://{}/api/access/member", member.addr()?))
-            .await?;
+    let mut url = member.endpoint()?;
+    url.set_scheme("wss")
+        .map_err(|_| anyhow::anyhow!("invalid relay origin"))?;
+    let (mut remote, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
     remote
         .send(Message::Text(serde_json::to_string(&packet)?.into()))
         .await?;

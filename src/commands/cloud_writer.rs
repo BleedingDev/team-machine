@@ -737,10 +737,21 @@ fn retained_credentials(paths: &WriterPaths) -> Result<Option<PathBuf>> {
 /// outbound transport accepts the route-only credentials, so replication
 /// stays off.
 pub(crate) fn command_transport_available() -> bool {
-    crate::cloud_outbox::is_configured()
-        || WriterPaths::load()
-            .and_then(|paths| route_credentials(&paths))
-            .is_ok_and(|credentials| credentials.is_some())
+    command_transport_path().is_ok_and(|path| path.is_some())
+}
+
+fn command_transport_path() -> Result<Option<PathBuf>> {
+    if crate::cloud_outbox::is_configured() {
+        return Ok(Some(crate::cloud_outbox::config_path()?));
+    }
+    route_credentials(&WriterPaths::load()?)
+}
+
+pub(crate) fn relay_origin() -> Result<String> {
+    let path = command_transport_path()?.context("enable the relay to invite someone")?;
+    Ok(crate::cloud_outbox::CloudWriterConfig::load_at(&path)?
+        .context("relay configuration unavailable")?
+        .tunnel_origin)
 }
 
 pub fn ensure_running() -> Result<bool> {

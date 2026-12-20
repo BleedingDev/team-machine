@@ -1077,6 +1077,7 @@ fn routed_app(state: &AppState) -> RoutedApp {
             "/api/widgets",
             get(widget_rows_handler).post(widget_publish_handler),
         )
+        .route("/api/widgets/actions", post(widget_action_handler))
         .route("/api/alerts", post(alert_handler))
         .route("/api/permissions", get(permissions_status_handler))
         .route("/api/permissions/grant", post(permissions_grant_handler))

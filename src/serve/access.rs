@@ -100,8 +100,40 @@ async fn stream_view(state: AppState, mut socket: WebSocket) -> anyhow::Result<(
         return Ok(());
     };
     let packet = serde_json::from_str(&text)?;
-    let mut view =
-        tokio::task::spawn_blocking(move || access::member::View::open(packet)).await??;
+    use access::member::Subscription;
+    let mut view = match tokio::task::spawn_blocking(move || Subscription::open(packet)).await?? {
+        Subscription::Chat(view) => view,
+        Subscription::List(mut catalog) => {
+            let mut sessions = access::member::SESSIONS.subscribe();
+            loop {
+                let (next, frame, ended) =
+                    tokio::task::spawn_blocking(move || catalog.next()).await??;
+                catalog = next;
+                if let Some(frame) = frame {
+                    let row = state
+                        .sync_engine
+                        .member_catalog(&catalog.person, frame)
+                        .await?;
+                    tokio::select! {
+                        biased;
+                        _=changed.changed()=>break,
+                        sent=socket.send(Message::Text(serde_json::to_string(&row)?.into()))=>sent?,
+                    }
+                }
+                if ended {
+                    break;
+                }
+                let expires = catalog.expires.unwrap_or_default();
+                tokio::select! {
+                    _=changed.changed()=>{},
+                    _=sessions.changed()=>{},
+                    _=time::sleep(Duration::from_millis(expires.saturating_sub(crate::session::now_ms()))), if catalog.expires.is_some()=>{},
+                    _=socket.recv()=>break,
+                }
+            }
+            return Ok(());
+        }
+    };
     let mut events = state
         .fanouts
         .read()
@@ -116,6 +148,9 @@ async fn stream_view(state: AppState, mut socket: WebSocket) -> anyhow::Result<(
             biased;
             _=changed.changed()=>break,
             sent=socket.send(Message::Text(serde_json::to_string(&frame)?.into()))=>sent?,
+        }
+        if view.more {
+            continue;
         }
         loop {
             tokio::select! {

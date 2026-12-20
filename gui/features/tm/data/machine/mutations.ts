@@ -4,7 +4,7 @@ import { zql } from '../queryBuilder'
 const writePermission = serverWhere('machine', () => true)
 
 export const mutate = mutations('machine', writePermission, {
-  access: async (_ctx, _input: { revision: number; edit: import('../../access/access').AccessEdit }) => {},
+  access: async (_ctx, _input: { revision: number; edit: import('../../access/levels').AccessEdit }) => {},
   setAccountStatus: async (ctx, input: {
     operationId: string
     machineId: string

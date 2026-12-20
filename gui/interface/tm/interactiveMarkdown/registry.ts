@@ -17,7 +17,7 @@ const stringProps = [
   'yes', 'no', 'reason', 'filedBy', 'lane', 'note', 'caption',
   'title', 'unit', 'type', 'color', 'direction', 'status',
   'from', 'to', 'delta', 'tone', 'file', 'language', 'before', 'after', 'patch', 'name',
-  'data', 'symbol',
+  'data', 'symbol', 'range', 'empty', 'limit',
 ]
 const requiredProps: Readonly<Record<string, string>> = {
   SingleChoice: 'id',
@@ -73,7 +73,8 @@ function validateNode(node: JSXEnvelope['__oneJSX']): void {
 
 function validateProps(name: string, props: Record<string, unknown>): void {
   const key = requiredProps[name]
-  if (key && (typeof props[key] !== 'string' || !props[key].trim())) {
+  // a block bound to a widget's data takes its values from there
+  if (key && typeof props.data !== 'string' && (typeof props[key] !== 'string' || !props[key].trim())) {
     throw new Error(`<${name}> requires ${key}`)
   }
   for (const key of stringProps) {

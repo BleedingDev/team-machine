@@ -49,6 +49,7 @@ export type CloudCommandKind =
   | "accounts"
   | "account-status"
   | "local-servers-scan"
+  | "widget-action"
   | "capability-request"
   | "machine-capability-request"
   | "fleet-membership"
@@ -549,6 +550,7 @@ function cloudCommandKind(value: unknown): value is CloudCommandKind {
     "accounts",
     "account-status",
     "local-servers-scan",
+    "widget-action",
     "capability-request",
     "machine-capability-request",
     "fleet-membership",

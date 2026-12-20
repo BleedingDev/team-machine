@@ -1,3 +1,5 @@
+import { Guest, savedMember } from '../access/Guest.native'
+import { joinLink, type Member } from '~/features/tm/access/member'
 import { useEffect, useState, type ReactNode } from "react";
 import { Linking } from '~/interface/platform/linking'
 import { Alert } from '~/interface/platform/alert'
@@ -53,6 +55,7 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
       : "scan";
   const connectionState = useTeamMachineConnection();
   const connection = connectionState.connection;
+  const [guest, setGuest] = useState<string | Member>()
   const [connectOpen, setConnectOpen] = useState(false);
   const [connectMode, setConnectMode] = useState<ConnectSheetMode>("manual");
   const [connectPrefill, setConnectPrefill] = useState<NativeConnectionPrefill>({});
@@ -76,14 +79,21 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
       setConnectOpen(true);
     }
 
-    const handleUrl = (url: string | null) =>
-      openConnectionLink(url, {
+    const handleUrl = async (url: string | null) => {
+      if (url && joinLink.test(url)) {
+        setConnectOpen(false)
+        dismissMobileKeyboard()
+        setGuest(url)
+        return 'guest'
+      }
+      return openConnectionLink(url, {
         configureConnection,
         closeConnect: () => setConnectOpen(false),
         dismissKeyboard: dismissMobileKeyboard,
         openManualConnect,
         isCancelled: () => cancelled,
       });
+    }
 
     void (async () => {
       try {
@@ -92,6 +102,14 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
           hydrateTeamMachineConfig(),
         ]);
         if (cancelled) return;
+        if (!url && !conformanceState) {
+          const member = await savedMember()
+          if (cancelled) return
+          if (member) {
+            setGuest(member)
+            return
+          }
+        }
         const result = await handleUrl(url);
         if (cancelled || result !== "ignored") return;
         const profile = loadConnectionProfile();
@@ -142,6 +160,7 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
     };
   }, [configureConnection, releaseInitialLoad]);
 
+  if (guest) return <Guest key={typeof guest === 'string' ? guest : guest.device} invitation={guest} exit={() => setGuest(undefined)} />
   return (
     <>
       {children}

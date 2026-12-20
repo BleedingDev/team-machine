@@ -449,6 +449,12 @@ export function createDaemonMachineClient(options: {
               requestingDeviceID,
               result: true,
             })
+          case 'widget-action':
+            return call({
+              path: '/api/widgets/actions',
+              requestingDeviceID,
+              payload,
+            })
           case 'fleet-membership':
             return call({
               method: 'GET',
@@ -1124,6 +1130,13 @@ function parseLocalCommandPayload(kind: CloudCommandKind, value: CloudCommandJSO
     case 'local-servers-scan':
     case 'fleet-membership':
       exactKeys(body, [])
+      return body
+    case 'widget-action':
+      exactKeys(body, ['scope', 'widget', 'action', 'args'])
+      if (
+        ['scope', 'widget', 'action'].some((key) => typeof body[key] !== 'string' || !body[key]) ||
+        !isRecord(body.args) || Object.values(body.args).some((value) => typeof value !== 'string')
+      ) throw new Error('invalid widget action')
       return body
     case 'fleet-membership-install':
       exactKeys(body, ['version', 'admin_identity_public_key', 'snapshot', 'signature'])

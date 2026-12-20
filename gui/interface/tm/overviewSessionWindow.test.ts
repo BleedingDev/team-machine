@@ -7,7 +7,7 @@ import { overviewRowSizes } from './overviewRowMetrics'
 
 const [a, b, c] = buildOverview(['a', 'b', 'c'].map((id) => fakeSession(id)), [], [], [])
 const items: OverviewListItem[] = [
-  { type: 'spacer', id: 'top', height: 20 },
+  { type: 'group', id: 'top', name: 'Top', themeName: a.themeName, workspaceGroupKey: 'top' },
   { type: 'card', card: a },
   { type: 'child', card: b, depth: 1 },
   { type: 'card', card: c },

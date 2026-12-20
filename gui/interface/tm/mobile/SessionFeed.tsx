@@ -1,3 +1,4 @@
+import { SharingDivider } from '../access/SharingDivider'
 import { grantsFor, useAccess } from '~/features/tm/access/access'
 import { nowMs } from '~/features/tm/now'
 import { IS_MACOS, IS_MOBILE, IS_WEB } from '~/features/tm/platform'
@@ -943,14 +944,20 @@ const SessionFeedBody = memo(function SessionFeedBody({
       }
     }
   })
+  const access = useAccess()
   const chat = useMemo(
     // a phone keeps every call in line; desktop folds each finished turn
     () => buildSessionChatSegments(
       displayedActivity, awaiting, sessionLive,
       DESKTOP ? { lastTurnRunning: sessionLive && sessionWorking && !awaiting } : undefined,
-      hasMore ? { omitLeadingDaySeparator: true } : undefined,
+      {
+        omitLeadingDaySeparator: hasMore,
+        sharing: grantsFor(access, sessionId).map(grant => ({
+          ...grant, name: access.people.find(row => row.id === grant.person)?.name,
+        })),
+      },
     ),
-    [awaiting, displayedActivity, hasMore, sessionLive, sessionWorking]
+    [access, awaiting, displayedActivity, hasMore, sessionId, sessionLive, sessionWorking]
   )
   const [toggledRowIds, setToggledRowIds] = useState(() => new Set<string>())
   // how many extra calls each open burst has revealed past its tail, and which
@@ -961,24 +968,10 @@ const SessionFeedBody = memo(function SessionFeedBody({
   const revealingEarlierRef = useRef<Set<string>>(new Set())
   const liveKey = liveSlot?.id
   const predecessorRows = usePredecessorChatRows(sessionId, !hasMore)
-  const access = useAccess()
   const listRows = useMemo(() => {
     const own = chat.timelineRows.filter((row) => !row.workId || toggledRowIds.has(row.workId))
-    const rows = rowsWithLiveReply(withPredecessorRows(predecessorRows, own), chat.pendingRows, liveSlot)
-    const grants = grantsFor(access, sessionId)
-    if (!grants.length) return rows
-    const timeline = rows.slice()
-    for (const grant of grants) {
-      const person = access.people.find(row => row.id === grant.person)
-      if (!person || (hasMore && timeline[0]?.tsMs > grant.since)) continue
-      const index = timeline.findIndex(row => row.tsMs > grant.since)
-      timeline.splice(index < 0 ? timeline.length : index, 0, {
-        type: 'notice', id: 'sharing-' + person.id, tsMs: grant.since,
-        text: 'Shared with ' + person.name + ' from here',
-      })
-    }
-    return timeline
-  }, [access, chat, hasMore, liveSlot, predecessorRows, sessionId, toggledRowIds])
+    return rowsWithLiveReply(withPredecessorRows(predecessorRows, own), chat.pendingRows, liveSlot)
+  }, [chat, liveSlot, predecessorRows, toggledRowIds])
   const rows = useStableChatRows(listRows)
   const trailingGroup = useMemo(() => trailingToolGroup(chat.timelineRows), [chat.timelineRows])
   // history stays collapsed. a tool group opens by default only when it is the
@@ -1942,7 +1935,7 @@ export function renderChatRow(
         ) : item.type === 'handoff' ? (
           <HandoffDividerRow from={item.from} to={item.to} tsMs={item.tsMs} />
         ) : item.type === 'notice' ? (
-          startLine ? null : isSpawnNotice(item.text) ? (
+          item.sharing ? <SharingDivider text={item.text} /> : startLine ? null : isSpawnNotice(item.text) ? (
             <SpawnNoticeRow
               sessionId={messageActions.sessionId}
               text={item.text}

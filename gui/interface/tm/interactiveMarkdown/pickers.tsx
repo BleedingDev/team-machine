@@ -662,6 +662,8 @@ export function List({
   data,
   title,
   collapsed,
+  limit,
+  empty,
   children,
 }: {
   size?: ShareItemSize
@@ -669,9 +671,12 @@ export function List({
   data?: string
   title?: string
   collapsed?: boolean
+  // a widget list's row cap, and what large says in place of an empty list
+  limit?: string
+  empty?: string
   children?: ReactNode
 }) {
-  if (data) return <DataRows data={data} title={title} collapsed={collapsed} />
+  if (data) return <DataRows data={data} title={title} collapsed={collapsed} limit={limit} empty={empty} />
   return (
     <ContainerLayoutProvider size={size}>
       <div {...pickerBlock} data-testid="share-list">
@@ -700,7 +705,8 @@ export function Grid({
   )
 }
 
-function DataRows({ data, title, collapsed }: { data: string; title?: string; collapsed?: boolean }) {
+function DataRows({ data, title, collapsed, limit, empty }: { data: string; title?: string; collapsed?: boolean; limit?: string; empty?: string }) {
   const rows = useWidgetValue<readonly WidgetRowData[]>(data)
-  return rows ? <WidgetRows rows={rows} title={title} collapsed={collapsed} /> : null
+  if (!rows) return null
+  return <WidgetRows rows={limit ? rows.slice(0, Number(limit)) : rows} title={title} collapsed={collapsed} empty={empty} />
 }

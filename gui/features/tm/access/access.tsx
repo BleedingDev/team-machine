@@ -4,32 +4,8 @@ import { useMachineConfigCatalogRow } from '~/features/workspace/useWorkspace'
 import { TeamMachineClient } from '../api'
 import { observeMutation, zero } from '../zeroClient'
 import type { MachineRow } from '../zeroSchema'
-import { ACCESS_LEVELS, type AccessLevel } from './levels'
+import { ACCESS_LEVELS, type AccessEdit, type AccessGrant, type AccessLevel, type AccessState } from './levels'
 export * from './levels'
-
-export type AccessGrant = {
-  person: string
-  target: string
-  title: string
-  level: AccessLevel
-  helpers: boolean
-  root: string
-  scope: string
-  since: number
-}
-export type AccessPerson = { id: string; name: string }
-type Invite = { id: string; name: string; choices: number[] | null }
-export type AccessState = {
-  people: AccessPerson[]
-  grants: AccessGrant[]
-  invites: Invite[]
-  revision: number
-}
-export type AccessEdit =
-  | { op: 'grant'; person: string; scope: string; level: AccessLevel }
-  | { op: 'helpers'; target: string; helpers: boolean }
-  | { op: 'revoke'; person: string; scope?: string }
-  | { op: 'match'; invite: string; number: number }
 
 const empty: AccessState = { people: [], grants: [], invites: [], revision: 0 }
 const Access = createContext(empty)
@@ -61,6 +37,7 @@ export function useAccessActions() {
   const change = (edit: AccessEdit) =>
     observeMutation(zero.mutate.machine.access({ revision: state.revision, edit }))
   function scopeFor(id: string) {
+    if (id.startsWith('project:')) return id
     return grantsFor(state, id).find((row) => row.root === id)?.scope ?? `item:${id}`
   }
   return {

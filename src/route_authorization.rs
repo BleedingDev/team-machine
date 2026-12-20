@@ -464,6 +464,13 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
     ),
     rule!(
         "POST",
+        "/api/widgets/actions",
+        Principal,
+        LocalMachine,
+        [AutomationWrite]
+    ),
+    rule!(
+        "POST",
         "/api/alerts",
         Principal,
         HandlerResolved,

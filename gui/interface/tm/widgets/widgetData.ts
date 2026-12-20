@@ -1,9 +1,10 @@
 import { createContext, useContext, useMemo } from 'react'
 import { useQuery } from '~/features/tm/zeroClient'
 import { widgetData } from '~/features/tm/data/machine/queries'
-import type { WidgetDefinition, WidgetChartData, WidgetMetricData, WidgetOptions, WidgetRowData } from '~/features/widgets/widgetModel'
+import type { WidgetDefinition, WidgetChartData, WidgetMetricData, WidgetOptions, WidgetRowData, WidgetSize } from '~/features/widgets/widgetModel'
+import { publishedValues, widgetFreshness, type WidgetFreshness } from '~/features/widgets/widgetDisplay'
 import { useConformanceScenario } from '~/features/tm/conformanceScenarioContext'
-import { useTeamMachineBoardMetaRows, useTeamMachineConnectionValue, useTeamMachineMachineRows } from '~/features/tm/store'
+import { useTeamMachineBoardMetaRows, useTeamMachineConnected, useTeamMachineConnectionValue, useTeamMachineMachineRows } from '~/features/tm/store'
 import { accountLabel, STATUS, usage, useAccounts } from '~/features/dashboard/dashboardModel'
 import { finishedOverview } from '~/features/tasks/taskView'
 import { useTasksByStatus } from '~/features/tasks/useTasks'
@@ -20,9 +21,20 @@ import { overviewMachines } from '../overviewModel'
 // inset card, or titled with its own heading (Dashboard and shares)
 export type WidgetFrame = 'ground' | 'card' | 'titled'
 
-// one placed widget: the values its tags read, and its options to change
-export type WidgetInstance = {
+export type WidgetValues = {
   values: Readonly<Record<string, unknown>>
+  // how current published values are; client-provided widgets have none
+  freshness?: WidgetFreshness
+  // the preview stands in until the first publish
+  redacted: boolean
+  // the machine whose collector published, where its actions run
+  publisher?: string
+}
+
+// one placed widget: the values its tags read, and its options to change
+export type WidgetInstance = WidgetValues & {
+  definition: WidgetDefinition
+  size: WidgetSize
   active: boolean
   frame: WidgetFrame
   // the page's own way to open a session a row names
@@ -189,27 +201,25 @@ const PROVIDERS: Readonly<Record<string, Provider>> = {
 }
 
 // a widget's namespaces are fixed by its definition, so the hook calls stay in one order
-export function useWidgetValues(definition: WidgetDefinition, options: WidgetOptions, active: boolean) {
+export function useWidgetValues(definition: WidgetDefinition, options: WidgetOptions, active: boolean): WidgetValues {
   const providers = definition.data.flatMap(namespace => Object.hasOwn(PROVIDERS, namespace) ? [PROVIDERS[namespace]!] : [])
   const parts = providers.map(useProvider => useProvider(options, active))
+  const published = providers.length < definition.data.length
   const id = definition.scope === 'global' ? 'global:' + definition.id : definition.id
-  const [published] = useQuery(widgetData, { id }, { enabled: active && providers.length < definition.data.length })
+  const [row, result] = useQuery(widgetData, { id }, { enabled: active && published })
+  const connected = useTeamMachineConnected()
+  const machine = useTeamMachineMachineRows(active && published)?.find((entry) => entry.machine_id === row?.machine_id)
+  const now = useNowTick(60_000, active && published)
   return useMemo(() => {
-    const values: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(published?.values ?? {})) {
-      if (Array.isArray(value)) {
-        values[key] = value.map(item => 'label' in item
-          ? { label: item.label, value: item.value === null ? '–' : String(item.value) + (item.unit === 'percent' ? '%' : '') }
-          : { ...item, progress: typeof item.progress === 'number' ? item.progress : undefined })
-      } else {
-        const range = value.ranges[options.window ?? ''] ?? Object.values(value.ranges)[0]
-        if (!range) continue
-        const bins = (range.counts[0] ?? []).map((_, x) => ({ x, y: range.counts.reduce((sum, series) => sum + (series[x] ?? 0), 0) }))
-        values[key] = { caption: value.caption, unit: value.unit, bins, count: bins.reduce((sum, bin) => sum + bin.y, 0) }
-      }
-    }
-    return Object.assign(values, ...parts) as Record<string, unknown>
-  }, [published, options, ...parts])
+    const own = row?.values ?? (published ? definition.preview : undefined)
+    const values = Object.assign(own ? publishedValues(own, definition, options, now, { hour: hourLabel }) : {}, ...parts) as Record<string, unknown>
+    if (!published) return { values, redacted: false }
+    // until the first run, the preview holds the widget's box with its figures redacted
+    const freshness = row || result.type === 'complete'
+      ? widgetFreshness({ row, definition, connected, now, machine: { label: machine?.label || row?.machine_id || 'its machine', online: machine?.online ?? false }, clock: clockTime })
+      : undefined
+    return { values, freshness, redacted: !row, publisher: row?.machine_id }
+  }, [row, result.type, published, definition, options, now, connected, machine?.label, machine?.online, ...parts])
 }
 
 export function chartAxis(start: number, now: number, hourly: boolean): string[] {
