@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { iosFramework } from './ios-v3-build'
+import { oneFramework } from './ios-v3-build'
 
 // serves the app's JS to a Dev build made with `ios:build:v3 --dev --dev-server
 // <url>`: edits reach the simulator on reload, with no native build
 const { values } = parseArgs({ options: { port: { type: 'string' } } })
 if (!values.port) throw new Error('--port <claimed port> is required')
-const framework = await iosFramework(true)
+const framework = await oneFramework(true)
 const gui = resolve(import.meta.dirname, '..')
 execFileSync(process.execPath, [
   '--no-env-file',

@@ -4,10 +4,9 @@ import type { ShareItem } from '~/features/tm/types'
 import { useTeamMachineConnectionValue } from '~/features/tm/store'
 import { downloadOrShareItem } from '~/features/share/shareDownload'
 import { displayPath } from '~/interface/tm/displayPath'
-import { FloatingPipCard } from './FloatingPipCard.native'
+import { FloatingPipCard, PipInsetContent } from './FloatingPipCard.native'
 import { shareLead, useShareDecision } from './ShareDecision'
 import type { FloatingPipStackProps } from './floatingPipStack'
-import { usePipContentBottomInset } from './PipControlBand'
 import { ShareFileViewer, ShareLoadingPlaceholder, type ShareFileChrome, type ShareReplySubmitHandle } from './ShareFileViewer'
 import { useShareQuickLook } from './useShareQuickLook.native'
 import { style } from 'one'
@@ -31,7 +30,6 @@ export const FloatingShareFileCard = memo(function FloatingShareFileCard({
 } & FloatingPipStackProps) {
   const connection = useTeamMachineConnectionValue()
   const decision = useShareDecision(item.inboxQuestionId)
-  const bottomInset = usePipContentBottomInset()
   const replyHandleRef = useRef<ShareReplySubmitHandle | null>(null)
   const [replyReady, setReplyReady] = useState(false)
   const setReplyHandle = useCallback((handle: ShareReplySubmitHandle | null) => {
@@ -80,34 +78,32 @@ export const FloatingShareFileCard = memo(function FloatingShareFileCard({
   const renderBody = useCallback(
     ({ archive }: { archive: () => void }) => (
       <div {...floatingShareFileCardColumn} data-testid={`share-file-pip:${item.id}`}>
-        {/* Keep one viewer and one static layout box through the visual PiP
-            scale so expanding/minimizing never triggers a React re-render or
-            mid-spring onLayout/image-fit relayout. */}
-        {resolving ? (
-          showConnectingPlaceholder ? (
-            <ShareLoadingPlaceholder item={item} contentBottomInset={bottomInset} />
-          ) : null
-        ) : (
-          <ShareFileViewer
-            lead={lead}
-            question={decision.question}
-            onSubmitDecisions={decision.submitStructured}
-            onReplyHandle={setReplyHandle}
-            bg="transparent"
-            onChromeChange={setChrome}
-            videoPlaybackRef={videoPlaybackRef}
-            item={item}
-            viewUrl={viewUrl}
-            onBack={archive}
-            showHeader={false}
-            contentBottomInset={bottomInset}
-          />
-        )}
+        <PipInsetContent>{(bottomInset) => (
+          resolving ? (
+            showConnectingPlaceholder ? (
+              <ShareLoadingPlaceholder item={item} contentBottomInset={bottomInset} />
+            ) : null
+          ) : (
+            <ShareFileViewer
+              lead={lead}
+              question={decision.question}
+              onSubmitDecisions={decision.submitStructured}
+              onReplyHandle={setReplyHandle}
+              bg="transparent"
+              onChromeChange={setChrome}
+              videoPlaybackRef={videoPlaybackRef}
+              item={item}
+              viewUrl={viewUrl}
+              onBack={archive}
+              showHeader={false}
+              contentBottomInset={bottomInset}
+            />
+          )
+        )}</PipInsetContent>
         {element}
       </div>
     ),
     [
-      bottomInset,
       decision.question,
       decision.submitStructured,
       element,

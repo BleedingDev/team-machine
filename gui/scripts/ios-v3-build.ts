@@ -46,7 +46,7 @@ async function run(args: string[], cwd: string, env = process.env) {
   if (status !== 0) throw new Error(`${args.slice(0, 3).join(' ')} exited with ${status}`)
 }
 
-export async function iosFramework(dev: boolean) {
+export async function oneFramework(dev: boolean) {
   const root = process.env.ONE_V3_ROOT
   if (!root) throw new Error('Set ONE_V3_ROOT to the One v3 checkout')
   const framework = realpathSync(root)

@@ -1,9 +1,8 @@
 import { memo } from 'react'
 import type { ChangedFile } from '~/features/tm/types'
-import { FloatingPipCard } from './FloatingPipCard'
+import { FloatingPipCard, PipInsetContent } from './FloatingPipCard'
 import type { FloatingPipStackProps } from './floatingPipStack'
 import { WorkspaceFileDetail } from './WorkspaceFileDetail'
-import { usePipContentBottomInset } from './PipControlBand'
 
 export const FloatingFileCard = memo(function FloatingFileCard({
   file,
@@ -11,7 +10,6 @@ export const FloatingFileCard = memo(function FloatingFileCard({
   ...stack
 }: { file: ChangedFile; projectName?: string } & FloatingPipStackProps) {
   const slash = file.path.lastIndexOf('/')
-  const bottomInset = usePipContentBottomInset()
   return (
     <FloatingPipCard
       closeLabel="Close file"
@@ -21,7 +19,9 @@ export const FloatingFileCard = memo(function FloatingFileCard({
       {...stack}
     >
       {() => (
-        <WorkspaceFileDetail path={file.path} file={file} projectName={projectName} bottomInset={bottomInset} />
+        <PipInsetContent>{(bottomInset) => (
+          <WorkspaceFileDetail path={file.path} file={file} projectName={projectName} bottomInset={bottomInset} />
+        )}</PipInsetContent>
       )}
     </FloatingPipCard>
   )

@@ -1,10 +1,9 @@
 import { memo, useCallback, useMemo } from 'react'
 import type { ShareItem } from '~/features/tm/types'
 import { displayPath } from '~/interface/tm/displayPath'
-import { FloatingPipCard } from './FloatingPipCard.native'
+import { FloatingPipCard, PipInsetContent } from './FloatingPipCard.native'
 import { shareLead, useShareDecision } from './ShareDecision'
 import type { FloatingShareFolderCardProps } from './FloatingShareFolderCard'
-import { usePipContentBottomInset } from './PipControlBand'
 import { ShareFolderBrowser } from './ShareFolderBrowser'
 import { style } from 'one'
 import { column, fill } from '~/interface/layout'
@@ -20,7 +19,6 @@ export const FloatingShareFolderCard = memo(function FloatingShareFolderCard({
 }: FloatingShareFolderCardProps) {
   const decision = useShareDecision(item.inboxQuestionId)
   const openChild = useCallback((child: ShareItem) => onOpenChild(child, cardId), [cardId, onOpenChild])
-  const bottomInset = usePipContentBottomInset()
   const subtitle = folderSubtitle(item)
   const bandTitle = useMemo(() => ({ title: item.title, subtitle }), [item.title, subtitle])
   const lead = useMemo(
@@ -30,17 +28,19 @@ export const FloatingShareFolderCard = memo(function FloatingShareFolderCard({
   const renderBody = useCallback(
     ({ archive }: { archive: () => void }) => (
       <div {...floatingShareFolderCardColumn} data-testid={`share-folder-pip:${item.id}`}>
-        <ShareFolderBrowser
-          lead={lead}
-          bg="transparent"
-          root={item}
-          onBack={archive}
-          onOpenChild={openChild}
-          contentBottomInset={bottomInset}
-        />
+        <PipInsetContent>{(bottomInset) => (
+          <ShareFolderBrowser
+            lead={lead}
+            bg="transparent"
+            root={item}
+            onBack={archive}
+            onOpenChild={openChild}
+            contentBottomInset={bottomInset}
+          />
+        )}</PipInsetContent>
       </div>
     ),
-    [bottomInset, item, lead, openChild]
+    [item, lead, openChild]
   )
 
   return (

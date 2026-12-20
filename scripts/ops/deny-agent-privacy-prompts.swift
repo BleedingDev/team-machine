@@ -353,8 +353,19 @@ func antigravityRequester(_ line: String) -> Bool {
   return command.contains("antigravity") || command.hasSuffix("/agy") || command.hasSuffix(" agy")
 }
 
+// a playwright browser runs with --use-mock-keychain and never asks, so only a main browser without it counts.
 func chromeForTestingRequester(_ line: String) -> Bool {
-  line.localizedCaseInsensitiveContains("Google Chrome for Testing")
+  guard line.hasSuffix("/Contents/MacOS/Google Chrome for Testing"),
+        let pid = line.split(separator: " ").first else { return false }
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/bin/ps")
+  process.arguments = ["-o", "args=", "-p", String(pid)]
+  let output = Pipe()
+  process.standardOutput = output
+  guard (try? process.run()) != nil else { return true }
+  let args = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+  process.waitUntilExit()
+  return !args.contains("--use-mock-keychain")
 }
 
 // macos still launches assistantd to checkpoint analytics when mdm disables siri.

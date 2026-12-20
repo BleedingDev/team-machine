@@ -2,10 +2,9 @@ import { memo, useMemo } from 'react'
 import type { FeedEntry } from '~/features/tm/feed/model'
 import { useHoldFeedSession } from '~/features/tm/feed/focus'
 import { feedReplyMode, useFeedReply } from './feedReply'
-import { FloatingPipCard } from './FloatingPipCard'
+import { FloatingPipCard, PipInsetContent } from './FloatingPipCard'
 import type { FloatingPipStackProps } from './floatingPipStack'
 import { AssistantMarkdown } from './mobile/ChatMarkdown'
-import { usePipContentBottomInset } from './PipControlBand'
 import { relativeTime } from './textUtils'
 import { useSharesByIds } from '~/features/share/useShare'
 import { AttachmentGallery, AttachmentGroupView } from './AttachmentGroupView'
@@ -24,7 +23,6 @@ const shareBody = style(column, { paddingInline: MESSAGE_INSET, gap: 8 })
 export const FloatingFeedCard = memo(function FloatingFeedCard({ entry, ...stack }: { entry: FeedEntry } & FloatingPipStackProps) {
   useHoldFeedSession(entry.sessionId)
   const { reply, approvalMessage, question } = useFeedReply(entry)
-  const bottomInset = usePipContentBottomInset()
   const title = entry.title || 'Share'
   const age = relativeTime(entry.timestamp)
   const subtitle = entry.needsReply ? `Needs you, ${age}` : age
@@ -43,7 +41,11 @@ export const FloatingFeedCard = memo(function FloatingFeedCard({ entry, ...stack
       {...stack}
       copyText={entry.body?.trim() || entry.question?.title}
     >
-      {() => <ShareMessage entry={entry} bottomInset={bottomInset} />}
+      {() => (
+        <PipInsetContent>{(bottomInset) => (
+          <ShareMessage entry={entry} bottomInset={bottomInset} />
+        )}</PipInsetContent>
+      )}
     </FloatingPipCard>
   )
 })

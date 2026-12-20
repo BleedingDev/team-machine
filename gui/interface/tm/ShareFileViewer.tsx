@@ -408,7 +408,7 @@ export const ShareFileViewer = memo(function ShareFileViewer({
   contentBottomInset?: number
   onScrollOffsetChange?: (offset: number) => void
   bg?: string
-  onChromeChange?: (chrome: ShareFileChrome) => void
+  onChromeChange?: (chrome: ShareFileChrome | undefined) => void
   videoPlaybackRef?: Ref<VideoPlaybackHandle>
   videoCover?: boolean
   isOffline?: boolean
@@ -468,7 +468,10 @@ export const ShareFileViewer = memo(function ShareFileViewer({
     [text, isMarkdown, item.title, onChromeChange],
   )
   const title = heading?.title
-  const chrome = useMemo(() => ({ title, copyText: content }), [content, title])
+  const chrome = useMemo(
+    () => title === undefined && content === undefined ? undefined : { title, copyText: content },
+    [content, title],
+  )
   useLayoutEffect(() => {
     onChromeChange?.(chrome)
   }, [chrome, onChromeChange])

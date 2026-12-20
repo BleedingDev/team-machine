@@ -11,7 +11,7 @@ import { dismissKeyboard, onMobileKeyboardEvent } from '~/interface/tm/mobile/ke
 import { themes } from '~/theme/themes'
 import { ChevronLeft, ChevronUp } from '~/interface/icons/lucide'
 import { HIDDEN_LEFT, HIDDEN_NONE, type Point } from './floatingCardGeometry'
-import type { PipBandTitle } from './PipControlBand'
+import { usePipContentBottomInset, type PipBandTitle } from './PipControlBand'
 import {
   ARCHIVE_SLIDE_X,
   DOCK_SPRING,
@@ -67,9 +67,7 @@ const RUBBER_BAND = 110
 const DOCK_MORPH_SPRING = { damping: 22, stiffness: 240, mass: 0.85 }
 const EXPAND_SPRING = { damping: 27, stiffness: 240, mass: 0.85 }
 const ZOOM_SPRING = { damping: 30, stiffness: 240, mass: 1.05 }
-// the share of a return zoom over which the card hands back to its row.
-const RETURN_CROSSFADE = 0.3
-// the return is within 1% of its row and fully faded here; the spring's own rest test runs 230ms longer.
+// the return is within 1% of its row here; the spring's own rest test runs 230ms longer.
 const ZOOM_RETURN_MS = 380
 const ENTRY_SHADOWS = {
   position: 'absolute',
@@ -94,6 +92,11 @@ const THROW_TILT = (10 * Math.PI) / 180
 const THROW_TILT_Y = (11 * Math.PI) / 180
 const THROW_TILT_X = (4.5 * Math.PI) / 180
 const TRASH_FADE_MS = 220
+
+// only the scrolling body follows the reply composer's measured height.
+export function PipInsetContent({ children }: { children: (bottomInset: number) => ReactNode }) {
+  return children(usePipContentBottomInset())
+}
 
 export type FloatingPipRenderArgs = {
   minimize: () => void
@@ -440,8 +443,10 @@ export const FloatingPipCard = memo(function FloatingPipCard({
     }
     else if (zoomSource.opacity.get() < 1) void zoomSource.opacity.setSource(ease(1, 160))
   }, [enter, minimized, stackActive, zoomSource])
+  // only the last card zooms back into its tile; a card in a stack takes the stack's own close.
   const zoomBack = useStableCallback((finish: () => void) => {
     if (returning) return true
+    if (stackCount > 1) return false
     const to = !minimized && stackActive ? zoomSource?.measure() : undefined
     if (!to?.width || !to.height || to.y + to.height / 2 <= 0 || to.y - to.height / 2 >= screen.h) return false
     if (archiveKey.get() !== NO_ARCHIVE_KEY) return false
@@ -450,28 +455,23 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   })
   useEffect(() => {
     if (!returning || !zoomSource) return
-    const { clamp, multiply, subtract } = Values
-    // the row comes back under the card through the last stretch of the move.
-    Values.batch(() => {
-      if (stackCount > 1) {
-        archiveKey.set(stackKey)
-        void archiveProgress.setSource(subtract(1, clamp(enter, 0, 1)))
-      }
-      void zoomSource.opacity.setSource(clamp(subtract(1, multiply(enter, 1 / RETURN_CROSSFADE)), 0, 1))
-      void enter.setSource(Values.spring(0, { ...ZOOM_SPRING, restMs: ZOOM_RETURN_MS })).then((finished) => {
-        if (!finished) return
+    // the reverse of the open: the card shrinks whole into the row's rect, and the
+    // row takes over only once the card lands on it.
+    void enter.setSource(Values.spring(0, { ...ZOOM_SPRING, restMs: ZOOM_RETURN_MS })).then((finished) => {
+      if (!finished) return
+      Values.batch(() => {
+        enter.set(0)
         zoomSource.opacity.set(1)
-        returning.finish()
       })
+      returning.finish()
     })
-  }, [archiveKey, archiveProgress, enter, returning, stackCount, stackKey, zoomSource])
+  }, [enter, returning, zoomSource])
   const [enterMotion, entryClipMotion, entryShadowMotion] = useMemo(() => {
     if (!genie) return [{ opacity: enterFade }, undefined, undefined] as const
     const { add, clamp, multiply, subtract } = Values
     const remaining = subtract(1, enter)
     const x = multiply(remaining, genie.dx)
     const y = multiply(remaining, genie.dy)
-    const opacity = returning ? clamp(multiply(enter, 1 / RETURN_CROSSFADE), 0, 1) : enterFade
     if (genie.kind === 'rect') {
       // the tile is this card drawn small and cut at the tile's height: one
       // scale grows it whole while the cut opens to the full card.
@@ -482,13 +482,13 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       const shown = clamp(enter, 0, 1)
       // the tile's shadow hands over to the card's as it grows
       return [
-        { opacity: returning ? opacity : undefined, x, y, scale },
+        { x, y, scale },
         { height },
         { fromScale, tile: { opacity: subtract(1, shown) }, card: { opacity: shown } },
       ] as const
     }
-    return [{ opacity, x, y, scale: add(0.35, multiply(enter, 0.65)) }, undefined, undefined] as const
-  }, [ef.w, enter, enterFade, frameH, genie, returning])
+    return [{ opacity: enterFade, x, y, scale: add(0.35, multiply(enter, 0.65)) }, undefined, undefined] as const
+  }, [ef.w, enter, enterFade, frameH, genie])
 
   // cards behind blend their fan and row layouts with the presented card's morph.
   const morphTo = useCallback(

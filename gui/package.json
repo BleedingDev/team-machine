@@ -24,6 +24,7 @@
     "web:publish": "bun install --cwd tools --frozen-lockfile && bun scripts/web-release.ts --upload",
     "generate": "bun run --bun limesync prepare features/tm/data --tsconfig tsconfig.data.json",
     "generate:sync-schema": "bun scripts/generate-team-machine-zero-schema.ts",
+    "android:build:v3": "bun --no-env-file scripts/android-v3.ts",
     "ios:build:v3": "bun --no-env-file scripts/ios-v3.ts ios-simulator",
     "ios:release:v3": "bun --no-env-file scripts/ios-v3.ts ios",
     "ios:serve:v3": "bun --no-env-file scripts/ios-v3-serve.ts",
