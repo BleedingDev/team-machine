@@ -64,8 +64,11 @@ export async function bootPhoneSimulator(candidate?: Candidate, simulatorOut?: s
     }
     bundle = run('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist])
     const claimEnvironment = { ...process.env, SIM_CLAIM_RESULT_ONLY: '1', SIM_CLAIM_NO_ROUTE: '1' }
-    const claimed = run(claim, ['wait-claim', '--type', 'iPhone 17 Pro', '--every', '5', ...owner], 300_000, claimEnvironment)
-      .match(/^SIM_CLAIM_RESULT ([\da-f-]{36})$/im)?.[1]
+    const waited = spawnSync(claim, ['wait-claim', '--type', 'iPhone 17 Pro', '--every', '5', ...owner], {
+      cwd: gui, encoding: 'utf8', timeout: 300_000, env: claimEnvironment, stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    if (waited.error && 'code' in waited.error && waited.error.code === 'ETIMEDOUT') throw new SimulatorBusy()
+    const claimed = waited.stdout.match(/^SIM_CLAIM_RESULT ([\da-f-]{36})$/im)?.[1]
     if (!claimed) throw new Error('Could not claim a local iPhone simulator')
     sim = claimed
     const simctl = (command: string, ...args: string[]) => run('xcrun', ['simctl', command, claimed, ...args])
@@ -203,4 +206,15 @@ export async function bootPhoneSimulator(candidate?: Candidate, simulatorOut?: s
   }
 }
 
-if (import.meta.main) await bootPhoneSimulator(undefined, process.argv[2])
+/** every simulator on this Mac stayed claimed; the phone build retries on another host. */
+export class SimulatorBusy extends Error {
+  constructor() { super('Every local iPhone simulator stayed claimed for 5 minutes') }
+}
+
+if (import.meta.main) {
+  await bootPhoneSimulator(undefined, process.argv[2]).catch((error) => {
+    if (!(error instanceof SimulatorBusy)) throw error
+    console.error(error.message)
+    process.exit(75)
+  })
+}

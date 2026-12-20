@@ -8,11 +8,7 @@ import { clearSessionCache } from './sessionCache'
 const STARTED_LAUNCHES = 2
 const SETTLED_MS = 10_000
 
-function attemptsFile() {
-  return new One.FileSystem.File(One.FileSystem.Paths.document, 'launch-attempts')
-}
-
-const file = attemptsFile()
+const file = new One.FileSystem.File(One.FileSystem.Paths.document, 'launch-attempts')
 const attempts = file.exists ? Number(file.textSync()) || 0 : 0
 if (attempts >= STARTED_LAUNCHES) {
   console.warn(`[team-machine] ${attempts} launches ended early; clearing local sync state`)
@@ -21,4 +17,6 @@ if (attempts >= STARTED_LAUNCHES) {
   void clearSessionCache()
 }
 file.writeSync(String(attempts >= STARTED_LAUNCHES ? 1 : attempts + 1))
-setTimeout(() => attemptsFile().writeSync('0'), SETTLED_MS)
+setTimeout(() => {
+  void file.write('0').catch((error) => console.warn('[team-machine] launch count reset failed', error))
+}, SETTLED_MS)

@@ -174,16 +174,12 @@ async function runJob(job: Job) {
       throw new Error('Prepared iPhone app has an unexpected build number or OTA runtime')
     }
     const smokeStarted = performance.now()
-    await run(
-      [process.execPath, '--no-env-file', 'scripts/ios-v3-boot-smoke.ts', join(root, 'simulator')],
-      gui,
-      {
-        ...process.env,
-        ...environment,
-        TM_BOOT_SMOKE_NO_WINDOW: '1',
-        PATH: `/opt/homebrew/bin:${process.env.PATH ?? ''}`,
-      },
-    )
+    const smoke = await Bun.spawn([process.execPath, '--no-env-file', 'scripts/ios-v3-boot-smoke.ts', join(root, 'simulator')], {
+      cwd: gui, stdout: 'inherit', stderr: 'inherit',
+      env: { ...process.env, ...environment, TM_BOOT_SMOKE_NO_WINDOW: '1', PATH: `/opt/homebrew/bin:${process.env.PATH ?? ''}` },
+    }).exited
+    if (smoke === 75) process.exit(75)
+    if (smoke !== 0) throw new Error(`Phone boot smoke exited with ${smoke}`)
     console.log(`Phone boot smoke on ${policy.label}: ${seconds(smokeStarted)}s`)
     const delivery = join(root, `delivery-${job.delivery}`)
     mkdirSync(join(delivery, 'ios'), { recursive: true })
