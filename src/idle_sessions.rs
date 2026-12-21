@@ -160,7 +160,7 @@ fn already_attempted(rows: &[Event], action: IdleAction, epoch: u64, cfg: &Sessi
 pub(crate) fn waiting_on_owner(record: &SessionRecord, items: &[InboxItem]) -> bool {
     items.iter().any(|item| {
         item.session_id.as_deref() == Some(&record.id)
-            && (item.is_blocking_question() || (item.kind == InboxKind::Share && item.is_unread()))
+            && (item.has_pending_decision() || (item.kind == InboxKind::Share && item.is_unread()))
     })
 }
 

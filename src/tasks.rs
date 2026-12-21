@@ -1,4 +1,4 @@
-//! tasks: the durable work unit (`plans/tasks-feature.md`). a task outlives its session.
+//! tasks: the durable work unit. a task outlives its session.
 //! open tasks in a git-backed lane live at `refs/team-machine/tasks/<id>`; closed ones move to `refs/team-machine/task-archive` on compaction. a cache under the repo's common git dir keeps records fast to read; the daemon projects it into Zero.
 //! the cli and daemon rest both write through the functions here, one writer: load, mutate and atomic cache write happen under the task's `.lock`.
 //! a claim is liveness-based, not a ttl: `claimed_by` holds only while that session's control socket is reachable. a dead holder's claim releases at the next reconcile and `in_progress` reverts to `open`.

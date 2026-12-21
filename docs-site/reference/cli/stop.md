@@ -1,7 +1,7 @@
 ---
 title: "tm stop"
 description: "End one session, a scope, or all live agents, along with the sub-agents they spawned [aliases: kill]"
-order: 19
+order: 20
 ---
 
 ```text

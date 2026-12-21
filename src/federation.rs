@@ -1,4 +1,4 @@
-//! federation: N Team Machine daemons as one unified view (`plans/remote.md` §7). one daemon is the
+//! federation: N Team Machine daemons as one unified view. one daemon is the
 //! coordinator; participants dial out to it and stay fully usable locally.
 //! owns the `/federation` wire envelope, on-disk state (`network.json`, `peers/`,
 //! `federation/queue/`), pairing, the participant client (`run_participant_client`) and the

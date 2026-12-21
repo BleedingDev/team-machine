@@ -183,7 +183,7 @@ pub fn preview_matches_filter(
 /// Where a summary segment was drawn from — lets a client tap a
 /// summary sentence and expand it back to its source. Best-effort: a
 /// segment may carry no source (it still renders, just isn't
-/// tappable). See `remote.md` §6.
+/// tappable).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SegmentSource {
@@ -254,7 +254,7 @@ pub struct SummaryChunk {
     #[serde(default)]
     pub body: String,
     /// Ordered segments of this summary, each optionally linked back to
-    /// the source range it was drawn from (`remote.md` §6). `body` is
+    /// the source range it was drawn from. `body` is
     /// the flat join of these. Empty for chunks produced before this
     /// field existed — clients fall back to `body`.
     #[serde(default)]

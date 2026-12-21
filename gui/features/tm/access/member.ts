@@ -7,7 +7,14 @@ import { encryptionRandomBytes } from '../encryption/random'
 import type { AccessLevel } from './levels'
 
 export type Member = { origin: string; device: string; key: string; number: number }
-export type SharedChat = { target: string; title: string; generation: string; level: AccessLevel; bot: boolean }
+export type SharedChat = {
+  target: string
+  title: string
+  generation: string
+  level: AccessLevel
+  bot: boolean
+  project?: { id: string; name: string }
+}
 export type Catalog = { pending: true } | { ended: true } | { owner: string; grants: SharedChat[] }
 export type Transcript = {
   messages: { seq: number; author: string; text: string }[]
@@ -17,6 +24,12 @@ type Packet = { id: string; nonce: number[]; body: string; public?: number[] }
 type Address = Pick<Member, 'origin' | 'key'>
 const bytes = (value: string) => new TextEncoder().encode(value)
 const path = '/api/access/member'
+
+export class RequestRefused extends Error {
+  constructor(readonly final: boolean) {
+    super('This request is unavailable.')
+  }
+}
 export const joinLink = /^team-machine(?:-dev)?:\/\/join\/?#([A-Za-z0-9_-]+)$/
 
 function seal(id: string, key: Uint8Array, request: object): Packet {
@@ -35,22 +48,24 @@ async function exchange(address: Address, packet: Packet) {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(packet),
     credentials: 'omit', redirect: 'error',
   })
-  if (!result.ok) throw new Error('This request is unavailable.')
+  // the owner's machine refuses with a 4xx; the relay answers 5xx while that machine is away
+  if (!result.ok) throw new RequestRefused(result.status < 500)
   return open(address.key, await result.json(), encodeBase64URL(new Uint8Array(packet.nonce)))
 }
 
-export async function join(link: string, saved: Member | null): Promise<Member> {
+export async function join(link: string, saved: readonly Member[]): Promise<Member> {
   const encoded = joinLink.exec(link)?.[1]
-  if (!encoded || encoded.length > 4096) throw new Error('Invalid invitation')
+  if (!encoded || encoded.length > 4096) throw new RequestRefused(true)
   const { origin, invite, owner } = JSON.parse(new TextDecoder().decode(decodeBase64URL(encoded)))
   if (typeof origin !== 'string' || !/^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(origin) ||
     typeof invite !== 'string' || !/^i_[a-f0-9]{32}$/.test(invite) ||
     !Array.isArray(owner) || owner.length !== 32 || !owner.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-    throw new Error('Invalid invitation')
+    throw new RequestRefused(true)
   }
   const relay = origin.replace(/\/$/, '')
   const device = 'd_' + invite
-  if (saved?.device === device && saved.origin === relay) return saved
+  const held = saved.find((member) => member.device === device && member.origin === relay)
+  if (held) return held
   const privateKey = encryptionRandomBytes(32)
   const secret = x25519.getSharedSecret(privateKey, new Uint8Array(owner))
   const key = hmac(sha256, secret, bytes('tm-access-v1:' + invite))

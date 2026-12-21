@@ -64,5 +64,4 @@ TESTED: runtime64 TestFlight build119 is available to Internal testers. Run
 37112722702 archived, exported, uploaded and attached successfully. Independent
 ASC reads confirm VALID, IN_BETA_TESTING and Internal membership. The exported
 IPA reports build119/runtime64 and the validated named WAV hash. See
-[release notes](../../plans/testflight-builds.md#build-119) and
 [ASC/artifact evidence](evidence/2026-10-03-native-alerts/build119-asc.json).

@@ -1154,7 +1154,7 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending_question: Option<crate::session::PendingQuestion>,
     },
-    /// semantic activity decoded above the raw PTY stream (`remote.md` §5), `type`-tagged (`tool_call` / `assistant_message` / `question`). legacy rows missing `turn_id` / `source` / `confidence` default to `None` / `"unknown"` / `BestEffort` (`plans/learning-checkpoints.md`).
+    /// semantic activity decoded above the raw PTY stream, `type`-tagged (`tool_call` / `assistant_message` / `question`). legacy rows missing `turn_id` / `source` / `confidence` default to `None` / `"unknown"` / `BestEffort` (`plans/learning-checkpoints.md`).
     Activity {
         ts_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]

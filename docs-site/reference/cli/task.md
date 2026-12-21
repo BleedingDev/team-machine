@@ -1,7 +1,7 @@
 ---
 title: "tm task"
 description: "Create, list, update, and staff tasks"
-order: 20
+order: 21
 ---
 
 ```text
@@ -116,6 +116,7 @@ Options:
       --assignee <SLUG|SESSION>  Filter by assignee slug or session id
       --all                      Include done/canceled tasks (hidden by default)
       --label <LABEL>            Require every given label
+      --search <TEXT>            Only tasks whose id, title or body contains every word of TEXT (case-insensitive)
       --all-projects             Include configured projects and the global lane
       --global                   List only the global lane
   -n, --limit <N>                Show the N most recently updated tasks (0 for every task; default 30 in text, every task in --json)

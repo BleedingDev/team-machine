@@ -10,6 +10,7 @@ The phone and desktop apps: connect, relay, alert, secret, messenger, open
 Usage: tm app <COMMAND>
 
 Commands:
+  access     Invite people and manage shared chats
   alert      Alert the user in connected apps; --strong also uses system notifications
   connect    Pair the Team Machine phone app to this machine and print a QR and link
   messenger  Manage connected Slack and Telegram bots
@@ -17,6 +18,26 @@ Commands:
   relay      Manage relay access and phone pairing
   secret     Ask the owner for a secret, or show them one with --show
   help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+## tm app access
+
+```text
+Invite people and manage shared chats
+
+Usage: tm app access <COMMAND>
+
+Commands:
+  grant
+  invite
+  join
+  list
+  revoke
+  show
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help

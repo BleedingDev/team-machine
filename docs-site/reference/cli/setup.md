@@ -1,7 +1,7 @@
 ---
 title: "tm setup"
 description: "Set up Team Machine on this computer"
-order: 16
+order: 17
 ---
 
 ```text
@@ -18,6 +18,7 @@ Commands:
   retention    Inspect, plan, or apply ended PTY history retention
   shell        Install shell wrappers so agent CLIs run through Team Machine by default
   update       Install the latest Team Machine release
+  workspace    Add a project folder as a workspace, so agents can start there from any app
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -307,4 +308,19 @@ Usage: tm setup update [OPTIONS]
 Options:
       --channel <CHANNEL>  Release channel (defaults to the installed channel) [possible values: stable, nightly]
   -h, --help               Print help
+```
+
+## tm setup workspace
+
+```text
+Add a project folder as a workspace, so agents can start there from any app
+
+Usage: tm setup workspace [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Project folder (default: this folder)
+
+Options:
+      --remove  Remove the workspace instead of adding it
+  -h, --help    Print help
 ```

@@ -1,7 +1,7 @@
 ---
 title: "tm run"
 description: "Launch an agent session or run a job [aliases: r]"
-order: 12
+order: 13
 ---
 
 ```text
@@ -92,7 +92,7 @@ Jobs & Windows:
           Wait for the command or session to complete and print its output
 
       --wait-timeout <DURATION>
-          Maximum duration to wait when --wait is enabled (e.g. 30s, 5m)
+          Maximum duration to wait when --wait is enabled (e.g. 30s, 5m). For a heavy or narrow window with --max, this bounds admission and --max bounds the admitted command
 
       --quiet
           Print only the session id (or launch token for a detached --worktree launch)

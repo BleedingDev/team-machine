@@ -132,6 +132,19 @@ export type OverviewListGroupItem = {
   // to open the new-chat sheet. kept apart from the display id: an agent
   // section's id names the section, which no spawn target is keyed on.
   workspaceGroupKey: string
+  // the person who shares this project, on a group from another Team Machine
+  owner?: string
+}
+
+// a chat another person shares, or the state of the link to them
+export type OverviewListSharedItem = {
+  type: 'shared'
+  id: string
+  device: string
+  title: string
+  detail?: string
+  target?: string
+  retry?: boolean
 }
 
 export type OverviewListSlotItem = {
@@ -210,3 +223,4 @@ export type OverviewListItem =
   | OverviewListChildItem
   | OverviewListWorkflowItem
   | OverviewListSlotItem
+  | OverviewListSharedItem

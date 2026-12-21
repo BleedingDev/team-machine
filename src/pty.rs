@@ -762,7 +762,7 @@ pub fn run(
 
     install_resize_forwarder(Arc::clone(&negotiator))?;
 
-    // the activity decoder runs alongside the PTY, consuming the same decoded stream as the state machine and emitting typed `activity.*` rows into events.jsonl (`remote.md` §5). for native-API harnesses (codex, claude) the PTY-side decoder is a no-op.
+    // the activity decoder runs alongside the PTY, consuming the same decoded stream as the state machine and emitting typed `activity.*` rows into events.jsonl. for native-API harnesses (codex, claude) the PTY-side decoder is a no-op.
     let activity_decoder = ActivityDecoder::new(
         harness,
         ActivitySink::with_state_machine(events.clone(), Arc::clone(&state_machine)),

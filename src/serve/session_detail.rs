@@ -124,7 +124,7 @@ fn condensed_next_seq(
     Ok(covered)
 }
 
-/// Query for the summary-segment expansion endpoint (`remote.md` §6).
+/// Query for the summary-segment expansion endpoint.
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(super) struct SourceQuery {
     /// `transcript` or `activity`.
@@ -163,7 +163,7 @@ pub(super) enum SourceResponse {
 /// Resolve a tapped summary segment back to its source — the rendered
 /// transcript lines it was drawn from, or the `activity.*` events in a
 /// seq range. Degrades gracefully: an out-of-range request clamps rather
-/// than errors (`remote.md` §6).
+/// than errors.
 #[utoipa::path(get, path = "/api/sessions/{id}/source", tag = "sessions",
     params(("id" = String, Path, description = "session id"), SourceQuery),
     responses((status = 200, body = SourceResponse)))]
@@ -905,7 +905,7 @@ pub(super) struct TranscriptResponse {
     pub(super) tail: Option<crate::transcript::TailProvenance>,
 }
 
-/// Rendered (denoised, harness-aware) transcript lens (`remote.md` §1, §3).
+/// Rendered (denoised, harness-aware) transcript lens.
 /// `since` is a line cursor so a polling client resumes where it left off,
 /// mirroring the cursor-as-resume model the WS surface uses.
 #[utoipa::path(get, path = "/api/sessions/{id}/transcript", tag = "sessions",

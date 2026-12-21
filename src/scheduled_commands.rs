@@ -230,6 +230,15 @@ fn failure_signature(result: &runner::Run, reason: &str) -> Result<String> {
     if first_lines.is_empty() {
         first_lines.extend(lines().take(FAILURE_SIGNATURE_LINES));
     }
+    // ids, times and counts change on every run of the same failure
+    for line in &mut first_lines {
+        *line = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.bytes().any(|byte| byte.is_ascii_digit()))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into();
+    }
     Ok(crate::federation::sha256_hex(&serde_json::to_vec(&(
         reason,
         first_lines,

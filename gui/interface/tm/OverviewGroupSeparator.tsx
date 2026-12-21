@@ -121,6 +121,7 @@ function useRowsEdge() {
 // as a disclosure row carries its value
 export const OverviewGroupSeparator = memo(function OverviewGroupSeparator({
   name,
+  owner,
   id,
   workspaceGroupKey,
   projectId,
@@ -130,7 +131,7 @@ export const OverviewGroupSeparator = memo(function OverviewGroupSeparator({
   collapsed = false,
   count,
   onToggleCollapsed,
-}: Pick<OverviewListGroupItem, 'id' | 'name' | 'projectId' | 'topPadding' | 'themeName' | 'workspaceGroupKey' | 'collapsed' | 'count'> & {
+}: Pick<OverviewListGroupItem, 'id' | 'name' | 'owner' | 'projectId' | 'topPadding' | 'themeName' | 'workspaceGroupKey' | 'collapsed' | 'count'> & {
   onNewChat?: (workspaceGroupKey: string) => void
   canCreateChat: boolean
   onToggleCollapsed: (id: string) => void
@@ -149,8 +150,8 @@ export const OverviewGroupSeparator = memo(function OverviewGroupSeparator({
   const expandLabel = count ? `Expand ${name}, ${count} hidden` : `Expand ${name}`
   const project = projectId && 'project:' + projectId
   const access = useAccess()
-  const badge = project && grantsFor(access, project).length
-    ? <Users size={14} color="color9" aria-label="Shared project" /> : null
+  const badge = owner || (project && grantsFor(access, project).length)
+    ? <Users size={14} color="color9" aria-label={owner ? `Shared by ${owner}` : 'Shared project'} /> : null
   if (!OVERVIEW_TOUCH_ROWS) {
     return (
       <Skinned skin={groupSkin} {...desktopGroupHeader} style={skinId === 'retro' ? RETRO_EDGE : undefined} data-testid={`overview-group:${id}`}>
@@ -210,7 +211,7 @@ export const OverviewGroupSeparator = memo(function OverviewGroupSeparator({
           <iOS.Text text={name} swiftStyle={{
             fontSize: 13, fontWeight: 'semibold', foregroundStyle: systemColor.secondaryLabel, lineLimitWithOptionalInt: 1,
           }} />
-        ) : <Skinned as="span" skin={groupTitleSkin} {...groupLabel}>{name}</Skinned>}
+        ) : <Skinned as="span" skin={groupTitleSkin} {...groupLabel}>{owner && name !== `From ${owner}` ? `${name} from ${owner}` : name}</Skinned>}
       </div>
       {collapsed ? (
         <div {...groupExpandButton} data-testid={`overview-group-expand:${id}`}>

@@ -1,7 +1,7 @@
 ---
 title: "tm session"
 description: "Manage a session (resume, respawn, pause, handoff, rename, inbox)"
-order: 15
+order: 16
 ---
 
 ```text
@@ -128,7 +128,7 @@ Commands:
   read      Mark an item read
   show      Show one item in full; a person running it marks it read
   throttle  Coalesce automated messages into one delivery per window
-  wait      Wait for an answer to a question shared with --no-wait
+  wait      Wait for the answer to an open question
   withdraw  Withdraw your own open question, settling it with a reason and no answer
   help      Print this message or the help of the given subcommand(s)
 
@@ -262,7 +262,7 @@ Options:
 ## tm session inbox wait
 
 ```text
-Wait for an answer to a question shared with --no-wait
+Wait for the answer to an open question
 
 Usage: tm session inbox wait [OPTIONS] <ITEM_ID>
 
@@ -459,6 +459,7 @@ Options:
       --json                          Print the resume or move result as JSON
       --who <SELECTOR>                Try these groups or models with effort in order (repeat or comma-separate)
       --settle-request <REQUEST_ID>   Finish this confirmed respawn request on its owning machine: complete custody, commit the successor link and slug, and retire the predecessor. Launches nothing
+      --retry-request <REQUEST_ID>    Retry an unconfirmed move from the source machine with the original arguments and handoff
       --confirm-model-change          Confirm a lower-tier or unranked replacement model
       --resume                        Keep the provider's conversation. Changing accounts for agy requires a fresh --handoff
       --idle                          Start idle. The brief and handoff stay pending, and the replacement starts no turn until its first send, which delivers them

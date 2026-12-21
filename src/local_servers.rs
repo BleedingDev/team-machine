@@ -1,4 +1,4 @@
-//! local dev-server discovery (`plans/remote.md` §4b, `plans/apps.md` §5): scan listening local processes, probe each with a few cheap HTTP requests and classify the framework so the phone/app can open a project's dev server. ported from SootSim's scanner, widened to every process on development ports below 20000. explicit sharing can classify any port; automatic discovery leaves high-port test listeners alone.
+//! local dev-server discovery: scan listening local processes, probe each with a few cheap HTTP requests and classify the framework so the phone/app can open a project's dev server. ported from SootSim's scanner, widened to every process on development ports below 20000. explicit sharing can classify any port; automatic discovery leaves high-port test listeners alone.
 //! detection priority comes from captures of live servers (`tests/fixtures/local-servers/CAPTURE_NOTES.md`):
 //! 1. Expo: the manifest probe returns `expo-protocol-version`. Expo runs Metro underneath, so only the manifest header tells them apart; check it first.
 //! 2. Metro: `/status` body `packager-status:running` or the `X-React-Native-Project-Root` header.
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::projects::ProjectRecord;
 
-/// A discovered local dev server (`remote.md` §4b — canonical shape).
+/// A discovered local dev server.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct LocalServerRecord {
     pub server_id: String,

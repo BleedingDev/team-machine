@@ -1,5 +1,5 @@
 // product types for the control room. these mirror the Team Machine engine's nouns
-// (projects, sessions, machines, change sets — see plans/apps.md) while keeping
+// (projects, sessions, machines, change sets) while keeping
 // presentation-only UI state local to the app.
 
 import type { ApiResolvedRunnerSchema, ApiSessionCapabilityReceipt, ApiSessionGitActivity } from './api'

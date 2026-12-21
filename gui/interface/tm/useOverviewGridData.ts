@@ -19,6 +19,8 @@ import { useHeldOverviewCards } from './useHeldOverviewCards'
 import { searchOverview } from './overviewSearchModel'
 import { useHeldValue } from './mobile/useStableMenuActions'
 import { useAttentionPlacement } from './attentionPref'
+import { useSharedLinks } from '~/features/tm/access/links'
+import { sharedOverviewItems } from './sharedOverviewItems'
 
 const EMPTY_WORKSPACES: ReturnType<typeof overviewWorkspaces> = []
 
@@ -57,6 +59,7 @@ function sameOverviewListItem(a: OverviewListItem, b: OverviewListItem): boolean
         a.name === o.name &&
         a.themeName === o.themeName &&
         a.projectId === o.projectId &&
+        a.owner === o.owner &&
         a.workspaceGroupKey === o.workspaceGroupKey &&
         a.collapsed === o.collapsed &&
         a.count === o.count
@@ -77,6 +80,10 @@ function sameOverviewListItem(a: OverviewListItem, b: OverviewListItem): boolean
         a.effort === o.effort &&
         a.more === o.more
       )
+    }
+    case 'shared': {
+      const o = b as typeof a
+      return a.id === o.id && a.title === o.title && a.detail === o.detail && a.retry === o.retry
     }
     case 'workflow': {
       const o = b as typeof a
@@ -227,6 +234,7 @@ export function useOverviewGridData({
   // a search shows every group open
   const effectiveCollapsed = searchQuery.trim() ? undefined : collapsedGroupIds
   const attentionPlacement = useAttentionPlacement()
+  const sharedLinks = useSharedLinks()
   const visibleAttention = useMemo(() => {
     if (!attention?.length || searchQuery.trim()) return undefined
     const allowed = new Set(filterAuxiliary(attention.map((entry) => entry.card)).map((card) => card.sessionId))
@@ -285,13 +293,16 @@ export function useOverviewGridData({
         ? withAttentionMarks(nextItems, visibleAttention)
         : withAttentionSection(nextItems, visibleAttention, effectiveCollapsed)
     }
+    if (sharedLinks.length && activeFilter === OVERVIEW_ALL_ID && !selectedMachineIds?.length) {
+      nextItems = [...nextItems, ...sharedOverviewItems(sharedLinks, effectiveCollapsed, searchQuery)]
+    }
     return {
       items: previous ? stabilizeOverviewListItems(previous.items, nextItems) : nextItems,
       collapsed: effectiveCollapsed,
       // this change opened or closed a group, so the list animates it
       toggled: !!previous && previous.collapsed !== effectiveCollapsed,
     }
-  }, [activeFilter, attentionPlacement, effectiveCollapsed, visibleAttention, visibleRecentlyClosed, visible, visibleStuckCards, searchQuery, selectedMachineIds, slotLanes, visibleEmptyProjects])
+  }, [activeFilter, attentionPlacement, effectiveCollapsed, sharedLinks, visibleAttention, visibleRecentlyClosed, visible, visibleStuckCards, searchQuery, selectedMachineIds, slotLanes, visibleEmptyProjects])
   const listItems = held.items
 
   return {

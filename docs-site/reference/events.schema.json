@@ -698,7 +698,7 @@
             },
             {
               "type": "object",
-              "description": "Semantic activity decoded above the raw PTY stream (`remote.md` §5).\nRides in the same `events.jsonl` as the state machine; the\n`activity` body is `type`-tagged (`tool_call` / `assistant_message`\n/ `question`) so a consumer distinguishes them by prefix.\n\n`turn_id` / `source` / `confidence` are W1a row-level provenance\nfields (`plans/learning-checkpoints.md` §\"schema additions\").\nLegacy rows missing them default to `None` / `\"unknown\"` /\n`BestEffort` so consumers always see populated fields.",
+              "description": "Semantic activity decoded above the raw PTY stream.\nRides in the same `events.jsonl` as the state machine; the\n`activity` body is `type`-tagged (`tool_call` / `assistant_message`\n/ `question`) so a consumer distinguishes them by prefix.\n\n`turn_id` / `source` / `confidence` are W1a row-level provenance\nfields (`plans/learning-checkpoints.md` §\"schema additions\").\nLegacy rows missing them default to `None` / `\"unknown\"` /\n`BestEffort` so consumers always see populated fields.",
               "required": [
                 "kind"
               ],
@@ -712,7 +712,7 @@
               }
             }
           ],
-          "description": "Semantic activity decoded above the raw PTY stream (`remote.md` §5).\nRides in the same `events.jsonl` as the state machine; the\n`activity` body is `type`-tagged (`tool_call` / `assistant_message`\n/ `question`) so a consumer distinguishes them by prefix.\n\n`turn_id` / `source` / `confidence` are W1a row-level provenance\nfields (`plans/learning-checkpoints.md` §\"schema additions\").\nLegacy rows missing them default to `None` / `\"unknown\"` /\n`BestEffort` so consumers always see populated fields."
+          "description": "Semantic activity decoded above the raw PTY stream.\nRides in the same `events.jsonl` as the state machine; the\n`activity` body is `type`-tagged (`tool_call` / `assistant_message`\n/ `question`) so a consumer distinguishes them by prefix.\n\n`turn_id` / `source` / `confidence` are W1a row-level provenance\nfields (`plans/learning-checkpoints.md` §\"schema additions\").\nLegacy rows missing them default to `None` / `\"unknown\"` /\n`BestEffort` so consumers always see populated fields."
         },
         {
           "type": "object",
@@ -1374,7 +1374,7 @@
           }
         }
       ],
-      "description": "A semantic activity event decoded above the raw PTY stream.\n\n`type`-tagged so the wire form is `activity.tool_call`, etc. — the\nprefix `remote.md` §3/§14 calls for. Carried inside [`Event::Activity`]\nin `events.jsonl`."
+      "description": "A semantic activity event decoded above the raw PTY stream.\n\n`type`-tagged so the wire form is `activity.tool_call`, etc. \ncarried inside [`Event::Activity`]\nin `events.jsonl`."
     },
     "TurnTrigger": {
       "type": "string",

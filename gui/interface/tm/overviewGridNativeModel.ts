@@ -1,4 +1,5 @@
 import {
+  SHARED_ROW_HEIGHT,
   SLOT_ROW_HEIGHT,
   WORKFLOW_ROW_HEIGHT,
   GROUP_SEPARATOR_HEIGHT,
@@ -688,6 +689,7 @@ export function overviewListItemKey(item: OverviewListItem): string {
   if (item.type === 'group') return `group:${item.id}`
   if (item.type === 'workflow') return `workflow:${item.id}`
   if (item.type === 'slot') return `slot:${item.id}`
+  if (item.type === 'shared') return `shared:${item.id}`
   return item.type === 'card' && item.attention ? `attention:${item.card.sessionId}` : item.card.sessionId
 }
 
@@ -696,6 +698,7 @@ export function overviewListItemSize(item: OverviewListItem, sizes: OverviewRowS
   // a nested agent (not straight under a folder) is one line
   if (item.type === 'child') return item.depth > 0 ? sizes.nested : sizes.child
   if (item.type === 'slot') return SLOT_ROW_HEIGHT
+  if (item.type === 'shared') return SHARED_ROW_HEIGHT
   if (item.type === 'workflow') return WORKFLOW_ROW_HEIGHT
   return sizes.card
 }

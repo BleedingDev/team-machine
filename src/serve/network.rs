@@ -3,7 +3,7 @@ use super::*;
 /// `POST /pair/<token>` — coordinator-side one-shot pairing. The joining
 /// machine sends its Ed25519 identity plus an X25519 public key bound to the
 /// signed invite transcript; on success it gets bearer and public pending
-/// enrollment metadata (remote.md §7).
+/// enrollment metadata.
 #[utoipa::path(post, path = "/pair/{token}", tag = "federation",
     params(("token" = String, Path, description = "one-shot pairing token")), request_body = crate::federation::PairRequestBody,
     responses((status = 200, body = crate::federation::PairResponseBody)))]
@@ -43,7 +43,7 @@ pub(super) async fn pair_handler(
     };
     let peer_record_guard = lock_peer_record(&state, &body.machine_id).await;
     // mint this peer's bearer. the coordinator stores only its sha256 hash and the peer's pubkey, never
-    // the plaintext (remote.md §7 step 4).
+    // the plaintext.
     let machine_token = federation::random_hex(32);
     let token_hash = federation::sha256_hex(machine_token.as_bytes());
     let network_id = coordinator_network_id(&state).await?;
@@ -147,7 +147,7 @@ pub(super) async fn pair_handler(
 #[derive(Deserialize, utoipa::ToSchema)]
 pub(super) struct NetworkInviteBody {
     pub(super) label: String,
-    /// TTL in seconds; defaults to 600 (10 min, remote.md §7).
+    /// TTL in seconds; defaults to 600 (10 min).
     #[serde(default = "default_invite_ttl_secs")]
     ttl_secs: u64,
 }

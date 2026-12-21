@@ -557,7 +557,7 @@ const local_server = table('local_server')
   })
   .primaryKey('server_id')
 
-// Durable tasks (`plans/tasks-feature.md`), projected each reconcile tick from
+// Durable tasks, projected each reconcile tick from
 // the File backend (`.team-machine/tasks/<id>.md`) by the daemon
 // (`SyncWriter::write_task_upsert`) with a prune so a deleted task file
 // disappears. Array/object fields are jsonb. Lane 1: small reactive structured

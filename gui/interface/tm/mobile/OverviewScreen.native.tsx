@@ -97,6 +97,7 @@ import { OverviewSidebarRowsContext } from '../OverviewAdminRow'
 import { ConnectSheet, type ConnectSheetMode } from './ConnectSheet'
 import { OnboardingFlow, type OnboardingStage } from '~/screens/onboarding/OnboardingFlow.native'
 import { completeOnboarding, isOnboardingReady, useOnboarding } from '~/features/onboarding/onboardingModel'
+import { useSharedLinks } from '~/features/tm/access/links'
 import { slotRule } from '~/features/tasks/taskSlots'
 import { isFinishedTask } from '~/features/tasks/taskView'
 import { dismissMobileKeyboard } from '~/interface/tm/mobile/keyboardControl'
@@ -281,6 +282,8 @@ type OverviewScreenProps = {
   // the shell's split view shows a detail column.
   detailShown: boolean
   windowTopInset: number
+  // the dock sheet and its bar cover this much above the safe area
+  dockInset: number
   // the shell's tab bar holds new chat on a phone; the list hands it the action.
   newChatAction: RefObject<(() => void) | null>
   // the shell's bar over the tabs draws the list's more menu on a phone.
@@ -434,6 +437,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   wide,
   detailShown,
   windowTopInset,
+  dockInset,
   newChatAction,
   onShellMenu,
   onSelectionActions,
@@ -968,7 +972,9 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   // connect holds through pairing until the machine reports in
   const [onboardingStage, setOnboardingStage] = useState<OnboardingStage>()
   const pairingSettled = status === 'error' || (status === 'live' && sessionsRead !== 'loading')
-  const nextOnboardingStage = unpaired ? 'connect'
+  // someone who only opened an invitation has chats to see without a Mac of their own
+  const sharedOnly = useSharedLinks().length > 0
+  const nextOnboardingStage = unpaired && !sharedOnly ? 'connect'
     : settingUp ? 'setup'
     : onboardingStage === 'connect' && !pairingSettled ? 'connect'
     : undefined
@@ -2323,7 +2329,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
                           ? bars.safeTop + (demoMode ? DEMO_BANNER_INSET : 0)
                           : (wide ? Math.max(0, bars.top - 54) : windowTopInset) + (demoMode ? DEMO_BANNER_INSET : 0))
                       : bars.top + (demoMode ? DEMO_BANNER_INSET : 0),
-                    bars.bottom + (isChrome ? 74 : 0),
+                    bars.bottom + dockInset + (isChrome ? 74 : 0),
                     hardwareSkin ? 'transparent' : (dark ? '#000000' : '#ffffff'),
                     compactHeader && !retroHeader ? (wide ? inlineLogoHeader : homeHeader) : undefined,
                     compactHeader && !retroHeader ? (wide ? 58 : 58 + FEED_CARD_ROW_HEIGHT) : 0,
@@ -2337,7 +2343,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         </BarInsets>
       </UI.SafeArea.Provider>
     ),
-    [barFocused, chromeTopHeader, cloudPill, compactHeader, dark, demoBanner, hardwareSkin, inlineLogoHeader, isChrome, openOwnerStatus, openSaved, openSettings, renderBoard, retroHeader, statusLabel, statusSymbol, wide, windowTopInset, workspaceFilter]
+    [barFocused, chromeTopHeader, cloudPill, compactHeader, dark, demoBanner, hardwareSkin, inlineLogoHeader, isChrome, openOwnerStatus, openSaved, openSettings, renderBoard, retroHeader, statusLabel, statusSymbol, wide, windowTopInset, dockInset, workspaceFilter]
   )
   const detailActive = isFocused && wideChatController !== undefined
   // held: the split view wrapper re-renders its native view on each new element,

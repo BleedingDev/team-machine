@@ -173,7 +173,7 @@ const scheduled: HookScript = async ({ args, ctx, event }) => {
   await writeFile(join(directory, `${name}.json`), JSON.stringify({ generated, tasks: review.snapshot }), { mode: 0o600, flag: 'wx' })
 
   const title = `Floating tasks ${generated.slice(0, 10)} ${generated.slice(11, 16)} UTC`
-  await tm('share', report, '--session', 'coordinator', '--no-wait', '--title', title,
+  await tm('share', report, '--session', 'coordinator', '--title', title,
     '--question', `${title}. Tap exceptions and send decisions.`,
     '-m', 'High priority and recent tasks start checked to keep. Tap exceptions, then press Send decisions.')
   return { output: `Shared ${review.snapshot.length} floating tasks.` }

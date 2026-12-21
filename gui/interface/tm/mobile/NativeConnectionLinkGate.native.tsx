@@ -1,5 +1,6 @@
-import { Guest, savedMember } from '../access/Guest.native'
-import { joinLink, type Member } from '~/features/tm/access/member'
+import { InviteSheet } from '../access/InviteSheet.native'
+import { joinLink } from '~/features/tm/access/member'
+import { loadSharedLinks, openInvite } from '~/features/tm/access/links.native'
 import { useEffect, useState, type ReactNode } from "react";
 import { Linking } from '~/interface/platform/linking'
 import { Alert } from '~/interface/platform/alert'
@@ -55,7 +56,6 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
       : "scan";
   const connectionState = useTeamMachineConnection();
   const connection = connectionState.connection;
-  const [guest, setGuest] = useState<string | Member>()
   const [connectOpen, setConnectOpen] = useState(false);
   const [connectMode, setConnectMode] = useState<ConnectSheetMode>("manual");
   const [connectPrefill, setConnectPrefill] = useState<NativeConnectionPrefill>({});
@@ -83,8 +83,8 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
       if (url && joinLink.test(url)) {
         setConnectOpen(false)
         dismissMobileKeyboard()
-        setGuest(url)
-        return 'guest'
+        void openInvite(url)
+        return 'ignored'
       }
       return openConnectionLink(url, {
         configureConnection,
@@ -102,14 +102,8 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
           hydrateTeamMachineConfig(),
         ]);
         if (cancelled) return;
-        if (!url && !conformanceState) {
-          const member = await savedMember()
-          if (cancelled) return
-          if (member) {
-            setGuest(member)
-            return
-          }
-        }
+        if (!conformanceState) await loadSharedLinks()
+        if (cancelled) return
         const result = await handleUrl(url);
         if (cancelled || result !== "ignored") return;
         const profile = loadConnectionProfile();
@@ -160,10 +154,10 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
     };
   }, [configureConnection, releaseInitialLoad]);
 
-  if (guest) return <Guest key={typeof guest === 'string' ? guest : guest.device} invitation={guest} exit={() => setGuest(undefined)} />
   return (
     <>
       {children}
+      <InviteSheet />
       {/*
         The fleet view really is reduced here, so this has to stay visible while
         it is true. It is a small centered chip rather than a bar: it never takes

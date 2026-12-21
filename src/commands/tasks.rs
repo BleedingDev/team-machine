@@ -1,4 +1,4 @@
-//! `tm task …` (`plans/tasks-feature.md`). tasks live behind `refs/team-machine/tasks/<id>` (or `task-archive` when compacted) with a cache under the git common dir, so they never dirty the worktree. writes go through `crate::tasks`, shared with the daemon REST routes; list and show read through the local daemon.
+//! `tm task …`. tasks live behind `refs/team-machine/tasks/<id>` (or `task-archive` when compacted) with a cache under the git common dir, so they never dirty the worktree. writes go through `crate::tasks`, shared with the daemon REST routes; list and show read through the local daemon.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};

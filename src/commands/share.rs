@@ -26,7 +26,7 @@ pub fn run(request: ShareRequest) -> Result<i32> {
             options,
             thread,
             timeout,
-            no_wait,
+            wait,
             json,
         } => create(ShareCreate {
             session,
@@ -37,7 +37,7 @@ pub fn run(request: ShareRequest) -> Result<i32> {
             options,
             thread,
             timeout,
-            no_wait,
+            wait,
             json,
         }),
         ShareRequest::List { limit, json } => list(limit, json),
@@ -101,7 +101,7 @@ struct ShareCreate {
     options: Vec<String>,
     thread: Option<String>,
     timeout: u64,
-    no_wait: bool,
+    wait: bool,
     json: bool,
 }
 
@@ -115,7 +115,7 @@ fn create(request: ShareCreate) -> Result<i32> {
         options,
         thread,
         timeout,
-        no_wait,
+        wait,
         json,
     } = request;
     if message.as_deref().is_some_and(|m| m.trim().is_empty()) {
@@ -169,7 +169,7 @@ fn create(request: ShareCreate) -> Result<i32> {
                 options,
                 thread,
                 timeout_seconds: timeout,
-                no_wait,
+                wait,
                 json,
             },
             body,
@@ -1077,7 +1077,6 @@ mod tests {
             "Ship the build?",
             "--option",
             "Ship",
-            "--no-wait",
         ];
         for args in [text.as_slice(), text.as_slice(), question.as_slice()] {
             let crate::cli::Invocation::Share(request) =

@@ -25,7 +25,7 @@ pub struct AskRequest {
     pub options: Vec<String>,
     pub thread: Option<String>,
     pub timeout_seconds: u64,
-    pub no_wait: bool,
+    pub wait: bool,
     pub json: bool,
 }
 
@@ -140,7 +140,7 @@ pub(crate) fn run_question(
         .into_iter()
         .map(|label| InboxQuestionOption { label })
         .collect();
-    payload.awaiting_answer = Some(!request.no_wait);
+    payload.awaiting_answer = Some(request.wait);
     let item = inbox::post(NewInboxItem {
         kind: Some(InboxKind::Question),
         title: question,
@@ -150,11 +150,10 @@ pub(crate) fn run_question(
         payload,
         ..NewInboxItem::default()
     })?;
-    let waiter = if request.no_wait {
-        None
-    } else {
-        Some(inbox::acquire_waiter_lock(&item.item_id)?)
-    };
+    let waiter = request
+        .wait
+        .then(|| inbox::acquire_waiter_lock(&item.item_id))
+        .transpose()?;
 
     match publish_to_reader(&item)? {
         ReaderDelivery::Confirmed => {}
@@ -167,7 +166,7 @@ pub(crate) fn run_question(
     }
     deliver(&item)?;
 
-    if request.no_wait {
+    if !request.wait {
         return report(&item, request.json, "asked");
     }
     let answered = wait_for_answer(&item.item_id, request.timeout_seconds)?;

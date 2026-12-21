@@ -94,6 +94,7 @@ type FocusedShellShared = {
   wide: boolean
   detailShown: boolean
   windowTopInset: number
+  dockInset: number
   mountChats: boolean
   newChat: MutableRefObject<(() => void) | null>
   setShellMenu: (menu: ShellMenu | undefined) => void
@@ -252,6 +253,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
       wide,
       detailShown,
       windowTopInset,
+      dockInset: sheetDock ? bottomOffset - DOCK_SAFE_AREA_OVERLAP : 0,
       mountChats: chatsStartup !== 'deferred',
       newChat,
       setShellMenu,
@@ -259,7 +261,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
       setOnboardingVisible,
       openFeed,
     }),
-    [wide, detailShown, windowTopInset, chatsStartup, openFeed],
+    [wide, detailShown, windowTopInset, sheetDock, bottomOffset, chatsStartup, openFeed],
   )
 
   const tabLabel = (title: string) => ({
@@ -605,6 +607,7 @@ export const FocusedChatsTab = memo(function FocusedChatsTab() {
                   wide={shared.wide}
                   detailShown={shared.detailShown}
                   windowTopInset={shared.windowTopInset}
+                  dockInset={shared.dockInset}
                   newChatAction={shared.newChat}
                   onShellMenu={shared.setShellMenu}
                   onSelectionActions={shared.setSelectionActions}

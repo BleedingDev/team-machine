@@ -61,6 +61,7 @@ import type { OverviewAdminRowProps, OverviewGridProps, OverviewListItem } from 
 export type { OverviewGridProps } from './overviewGridNativeTypes'
 import { MainChatReturnSelectionContext, publishMainChatOrderFromItems } from './mobile/mainChatOrder'
 import { useOverviewGridData } from './useOverviewGridData'
+import { SharedChatRow } from './access/SharedChatRow'
 import { refreshOverviewCard } from './overviewModel'
 import { useSessionHasUnseen, useSessionViewCursor } from './mobile/sessionViewCursor'
 import { useBoardSessionWindow } from './useBoardSessionWindow'
@@ -258,6 +259,7 @@ const BoardRow = memo(
           projectId={item.projectId}
           id={item.id}
           name={item.name}
+          owner={item.owner}
           themeName={item.themeName}
           workspaceGroupKey={item.workspaceGroupKey}
           onNewChat={onNewChatInWorkspace}
@@ -270,6 +272,8 @@ const BoardRow = memo(
     } else if (item.type === 'workflow') {
       opacity = item.opacity ?? (item.dimmed ? 0.75 : undefined)
       content = <OverviewWorkflowRow item={item} />
+    } else if (item.type === 'shared') {
+      content = <SharedChatRow item={item} testID={rowKey} />
     } else if (item.type === 'slot') {
       const open = onConfigureSlots && (() => onConfigureSlots(item.laneId, item.number))
       const edge = sidebar ? { paddingRight: sidebar.inset + 8 } : undefined

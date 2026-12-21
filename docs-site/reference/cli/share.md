@@ -1,7 +1,7 @@
 ---
 title: "tm share"
 description: "Share a reply, text, a file, a folder, or a link"
-order: 17
+order: 18
 ---
 
 ```text
@@ -44,12 +44,12 @@ Options:
           Group the question under this thread
 
       --timeout <SECONDS>
-          Stop waiting after this long (0 waits indefinitely)
+          With --wait, stop waiting after this long (0 waits indefinitely)
 
           [default: 0]
 
-      --no-wait
-          Post the question without waiting for an answer
+      --wait
+          Hold this command open until the answer comes; it reaches the session's chat either way
 
       --json
           Emit the created share as JSON

@@ -1,7 +1,7 @@
 ---
 title: "tm search"
 description: "Full-text search sessions, summaries, and external Codex logs"
-order: 13
+order: 14
 ---
 
 ```text

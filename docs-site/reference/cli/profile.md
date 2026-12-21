@@ -1,7 +1,7 @@
 ---
 title: "tm profile"
 description: "List, inspect, edit, and control profiles"
-order: 11
+order: 12
 ---
 
 ```text

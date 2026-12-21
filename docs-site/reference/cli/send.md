@@ -1,7 +1,7 @@
 ---
 title: "tm send"
 description: "Send text into a live session (labelled as a send event) [aliases: msg]"
-order: 14
+order: 15
 ---
 
 ```text

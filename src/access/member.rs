@@ -312,17 +312,35 @@ impl Registry {
         let action = request["op"].as_str().context("unavailable")?;
         let live = live()?;
         if action == "list" {
+            let mut projects = BTreeMap::new();
             let rows: Vec<_> = self
                 .grants
                 .iter()
                 .filter(|g| g.person == person)
                 .flat_map(|g| g.rows(&live))
                 .map(|mut row| {
+                    let project = row["target"]
+                        .as_str()
+                        .and_then(|id| live.get(id))
+                        .and_then(|r| Some((r.project_id.as_deref()?, &r.cwd)));
+                    if let Some((id, cwd)) = project {
+                        let name = projects.entry(id.to_owned()).or_insert_with(|| {
+                            crate::scope::project_name(std::path::Path::new(cwd))
+                        });
+                        row["project"] = json!({"id":id,"name":name});
+                    }
                     let obj = row.as_object_mut().unwrap();
                     obj.retain(|key, _| {
                         matches!(
                             key.as_str(),
-                            "target" | "title" | "bot" | "state" | "generation" | "level" | "since"
+                            "target"
+                                | "title"
+                                | "bot"
+                                | "state"
+                                | "generation"
+                                | "level"
+                                | "since"
+                                | "project"
                         )
                     });
                     row
@@ -335,7 +353,7 @@ impl Registry {
                 .map(|(id, i)| i.row(id))
                 .collect();
             return Ok(
-                json!({"grants":rows, "invites":invites, "owner":std::env::var("USER").unwrap_or_else(|_|"Owner".into())}),
+                json!({"grants":rows, "invites":invites, "owner":paths::login_first_name().unwrap_or_else(||"Owner".into())}),
             );
         }
         if action == "match" {

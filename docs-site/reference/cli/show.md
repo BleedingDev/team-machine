@@ -1,7 +1,7 @@
 ---
 title: "tm show"
 description: "Show a projection of one session, projection first: `tm show turns <session>` (record | context | turns | mail | changes | prompts | output)"
-order: 18
+order: 19
 ---
 
 ```text

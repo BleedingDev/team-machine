@@ -615,7 +615,10 @@ fn check_checkout_and_runner(
         };
         let on_project = candidate.project_paths.iter().any(matches_checkout);
         let on_worktree = candidate.worktree_paths.iter().any(matches_checkout);
-        if !on_project && !on_worktree {
+        // a named machine checks the directory itself at launch; only a new worktree needs a checkout.
+        let target_decides =
+            request.explicit_machine.is_some() && (request.worktree.is_none() || request.in_place);
+        if !on_project && !on_worktree && !target_decides {
             return Err(format!("no checkout at {}", request.cwd));
         }
         if request.worktree.is_some()

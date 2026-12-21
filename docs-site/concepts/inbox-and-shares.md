@@ -12,11 +12,11 @@ When an agent needs a decision from you, it posts a question to your inbox:
 
 ```sh
 tm session inbox ask "Which account should this use?" --option "work" --option "personal"
-tm share ./before-after --question "Ready to merge to main?" --option "Approve" --option "Tweak" --no-wait
+tm share ./before-after --question "Ready to merge to main?" --option "Approve" --option "Tweak"
 ```
 
 - `--option` adds a one-tap choice in the apps.
-- `tm session inbox ask` and `tm share --question` wait for your answer. With `--no-wait` the agent keeps working, and your answer arrives in its mailbox when you tap or reply.
+- `tm session inbox ask` and `tm share --question` post the question and return, so the agent keeps working. Your answer arrives in its chat as a message. A script that needs the answer can add `--wait`.
 - Answers are stored. If a command's output was cut off or an old inbox row has aged out, fetch the full question and answer from any machine by question ID (`i-...`) or share ID (`share-...`):
 
 ```sh
@@ -43,7 +43,7 @@ To share something right away, pass a file, screenshot folder, video, URL or loc
 ```sh
 tm share 3000
 tm share ./report.html --title "Perf report"
-tm share ./captures --question "Does this layout look right?" --option "Approve" --option "Adjust" --no-wait
+tm share ./captures --question "Does this layout look right?" --option "Approve" --option "Adjust"
 tm share list
 tm share open <share-id>
 ```

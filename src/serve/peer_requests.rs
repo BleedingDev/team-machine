@@ -161,7 +161,7 @@ where
     FedWriterClose::Drained
 }
 
-/// send a peer request frame with a deadline covering both enqueue and ack (remote.md §7).
+/// send a peer request frame with a deadline covering both enqueue and ack.
 pub(super) async fn peer_request(
     peer: &Arc<federation::PeerFanout>,
     timeout: Duration,

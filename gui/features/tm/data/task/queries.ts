@@ -1,6 +1,6 @@
 import { markSingularQuery, zql } from '../queryBuilder'
 
-// Durable tasks (`plans/tasks-feature.md`), projected each reconcile tick by the
+// Durable tasks, projected each reconcile tick by the
 // daemon from the File backend. Zero is the read lane. Lists read the compact
 // `task_assignment` row; only an opened task reads its full `task` row, so a
 // launch never hydrates every active task's body, commits and claim history.

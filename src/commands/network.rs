@@ -1,4 +1,4 @@
-//! `tm machine network <subcommand>`: multi-machine federation control (`plans/remote.md` §7, phase R5).
+//! `tm machine network <subcommand>`: multi-machine federation control.
 //! invite and join pair a participant with a coordinator; status, peers, kick, update, restart-daemon and leave inspect and manage the network. a coordinator pushes this binary to peers (`update`) and restarts their daemons without SSH.
 
 use std::time::Duration;

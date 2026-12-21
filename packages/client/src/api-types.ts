@@ -1136,7 +1136,7 @@ export interface paths {
          * Resolve a tapped summary segment back to its source — the rendered
          *     transcript lines it was drawn from, or the `activity.*` events in a
          *     seq range. Degrades gracefully: an out-of-range request clamps rather
-         *     than errors (`remote.md` §6).
+         *     than errors.
          */
         get: operations["source_handler"];
         put?: never;
@@ -1229,7 +1229,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Rendered (denoised, harness-aware) transcript lens (`remote.md` §1, §3).
+         * Rendered (denoised, harness-aware) transcript lens.
          *     `since` is a line cursor so a polling client resumes where it left off,
          *     mirroring the cursor-as-resume model the WS surface uses.
          */
@@ -1696,7 +1696,7 @@ export interface paths {
          * `POST /pair/<token>` — coordinator-side one-shot pairing. The joining
          *     machine sends its Ed25519 identity plus an X25519 public key bound to the
          *     signed invite transcript; on success it gets bearer and public pending
-         *     enrollment metadata (remote.md §7).
+         *     enrollment metadata.
          */
         post: operations["pair_handler"];
         delete?: never;
@@ -1853,8 +1853,8 @@ export interface components {
         /**
          * @description A semantic activity event decoded above the raw PTY stream.
          *
-         *     `type`-tagged so the wire form is `activity.tool_call`, etc. — the
-         *     prefix `remote.md` §3/§14 calls for. Carried inside [`Event::Activity`]
+         *     `type`-tagged so the wire form is `activity.tool_call`, etc.,
+         *     carried inside [`Event::Activity`]
          *     in `events.jsonl`.
          */
         Activity: {
@@ -2896,9 +2896,8 @@ export interface components {
             images?: components["schemas"]["InboxImageRef"][];
             replace_key?: string | null;
             /**
-             * @description whether a caller is still parked on this question. `tm session inbox ask --no-wait`
-             *     posts `false`, and a timed-out wait sets it to `false` on its way out.
-             *     absent means yes, which is what every ordinary `tm session inbox ask` writes.
+             * @description whether a caller is still parked on this question: only `--wait` posts
+             *     `true`, a timed-out wait sets it `false`, absent means yes.
              *
              *     this controls answer routing and waiter tracking. unanswered questions
              *     keep their priority and retention regardless of an active waiter;
@@ -3086,7 +3085,7 @@ export interface components {
         LivenessSource: "local_socket" | "cloud_lease";
         /** @enum {string} */
         LivenessState: "live" | "dead" | "fresh" | "stale" | "expired";
-        /** @description A discovered local dev server (`remote.md` §4b — canonical shape). */
+        /** @description A discovered local dev server. */
         LocalServerRecord: {
             server_id: string;
             machine_id?: string | null;
@@ -3470,7 +3469,7 @@ export interface components {
             label: string;
             /**
              * Format: int64
-             * @description TTL in seconds; defaults to 600 (10 min, remote.md §7).
+             * @description TTL in seconds; defaults to 600 (10 min).
              */
             ttl_secs?: number;
         };
@@ -3623,7 +3622,7 @@ export interface components {
         };
         /**
          * @description A derived project. Sessions, local servers, summaries, and diffs all
-         *     group under one of these (`remote.md` §4b — canonical shape).
+         *     group under one of these.
          */
         ProjectRecord: {
             project_id: string;
@@ -4050,7 +4049,7 @@ export interface components {
          * @description Where a summary segment was drawn from — lets a client tap a
          *     summary sentence and expand it back to its source. Best-effort: a
          *     segment may carry no source (it still renders, just isn't
-         *     tappable). See `remote.md` §6.
+         *     tappable).
          */
         SegmentSource: {
             /** Format: int64 */
@@ -4980,7 +4979,7 @@ export interface components {
             body?: string;
             /**
              * @description Ordered segments of this summary, each optionally linked back to
-             *     the source range it was drawn from (`remote.md` §6). `body` is
+             *     the source range it was drawn from. `body` is
              *     the flat join of these. Empty for chunks produced before this
              *     field existed — clients fall back to `body`.
              */

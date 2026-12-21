@@ -663,7 +663,7 @@ pub enum TaskListOutput {
     JsonWithBodies,
 }
 
-/// `tm task …` is the durable work unit (`plans/tasks-feature.md`).
+/// `tm task …` is the durable work unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskRequest {
     WatchRecord {
@@ -785,7 +785,7 @@ pub enum ShareRequest {
         options: Vec<String>,
         thread: Option<String>,
         timeout: u64,
-        no_wait: bool,
+        wait: bool,
         json: bool,
     },
     List {
@@ -1076,7 +1076,7 @@ pub enum ScheduledCommandsRequest {
     Run { id: String },
 }
 
-/// `tm machine network <subcommand>` provides federation control (remote.md §7).
+/// `tm machine network <subcommand>` provides federation control.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum NetworkRequest {
     #[command(about = "Coordinator: mint a one-shot pairing token + print the join URL")]
@@ -5226,11 +5226,15 @@ struct AskArgs {
         long,
         value_name = "SECONDS",
         default_value_t = 0,
-        help = "Give up waiting after this long (0 waits indefinitely)"
+        requires = "wait",
+        help = "With --wait, give up after this long (0 waits indefinitely)"
     )]
     timeout: u64,
-    #[arg(long, help = "Post the question and exit instead of waiting")]
-    no_wait: bool,
+    #[arg(
+        long,
+        help = "Hold this command open until the answer comes; it reaches the session's chat either way"
+    )]
+    wait: bool,
     #[arg(long, help = "Emit the answered item as JSON")]
     json: bool,
 }
@@ -5288,7 +5292,7 @@ enum InboxCommand {
         #[arg(long, help = "Emit the item as JSON")]
         json: bool,
     },
-    #[command(about = "Wait for an answer to a question shared with --no-wait")]
+    #[command(about = "Wait for the answer to an open question")]
     Wait {
         #[arg(value_name = "ITEM_ID")]
         item_id: String,
@@ -5398,16 +5402,16 @@ struct ShareArgs {
         long,
         value_name = "SECONDS",
         default_value_t = 0,
-        requires = "question",
-        help = "Stop waiting after this long (0 waits indefinitely)"
+        requires = "wait",
+        help = "With --wait, stop waiting after this long (0 waits indefinitely)"
     )]
     timeout: u64,
     #[arg(
         long,
         requires = "question",
-        help = "Post the question without waiting for an answer"
+        help = "Hold this command open until the answer comes; it reaches the session's chat either way"
     )]
-    no_wait: bool,
+    wait: bool,
     #[arg(long, help = "Emit the created share as JSON")]
     json: bool,
     #[arg(
@@ -7113,7 +7117,7 @@ fn session_invocation(command: SessionCommand) -> Result<Invocation> {
                         options: ask.options,
                         thread: ask.thread,
                         timeout: ask.timeout,
-                        no_wait: ask.no_wait,
+                        wait: ask.wait,
                         json: ask.json,
                         session: None,
                         target: None,
@@ -8080,7 +8084,7 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                     || !args.options.is_empty()
                     || args.thread.is_some()
                     || args.timeout != 0
-                    || args.no_wait)
+                    || args.wait)
             {
                 anyhow::bail!(
                     "question options create a share and cannot be used with a share subcommand"
@@ -8096,7 +8100,7 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                     || !args.options.is_empty()
                     || args.thread.is_some()
                     || args.timeout != 0
-                    || args.no_wait
+                    || args.wait
                     || args.json
                 {
                     anyhow::bail!("--watch is standalone; run `tm share --watch`");
@@ -8119,7 +8123,7 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                         options: args.options,
                         thread: args.thread,
                         timeout: args.timeout,
-                        no_wait: args.no_wait,
+                        wait: args.wait,
                         json: args.json,
                     },
                 }))

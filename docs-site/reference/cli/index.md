@@ -15,6 +15,7 @@ This reference is generated from `tm help`. Run `tm <command> --help` for the sa
 - [`tm git`](/reference/cli/git): Worktree, drift, recovery and why: Git work owned by sessions
 - [`tm list`](/reference/cli/list): Show live and recently closed Team Machine sessions (--latest prints just the id) [aliases: ls, ps]
 - [`tm machine`](/reference/cli/machine): Inspect or rename this machine's stable identity
+- [`tm plugin`](/reference/cli/plugin): Set, inspect or run plugins, whose widgets the apps show
 - [`tm profile`](/reference/cli/profile): List, inspect, edit, and control profiles
 - [`tm run`](/reference/cli/run): Launch an agent session or run a job [aliases: r]
 - [`tm search`](/reference/cli/search): Full-text search sessions, summaries, and external Codex logs

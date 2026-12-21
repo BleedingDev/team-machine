@@ -67,7 +67,7 @@ pub struct InboxPayload {
     pub images: Vec<InboxImageRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace_key: Option<String>,
-    /// whether a caller is still parked on this question: `tm session inbox ask --no-wait` posts `false`, a timed-out wait sets it `false`, absent means yes. it controls answer routing only; unanswered questions keep their priority and retention until an explicit answer settles them.
+    /// whether a caller is still parked on this question: only `--wait` posts `true`, a timed-out wait sets it `false`, absent means yes. it controls answer routing only; unanswered questions keep their priority and retention until an explicit answer settles them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_answer: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

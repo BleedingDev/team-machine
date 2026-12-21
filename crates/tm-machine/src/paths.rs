@@ -104,8 +104,35 @@ pub const MACOS_PRIVATE_HOME_DIRS: [&str; 7] = [
 /// of `HOME` or `TM_HOME`, which a child process can replace before invoking `tm`.
 #[cfg(unix)]
 pub fn login_home_dir() -> Result<PathBuf> {
-    use std::ffi::CStr;
     use std::os::unix::ffi::OsStringExt;
+
+    let bytes = login_account_field(|account| account.pw_dir)?;
+    if bytes.is_empty() {
+        bail!("the login account has no home directory");
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+/// the first name on the login account, as people sharing with this machine's owner see it.
+#[cfg(unix)]
+pub fn login_first_name() -> Option<String> {
+    let bytes = login_account_field(|account| account.pw_gecos).ok()?;
+    // linux keeps office and phone numbers after the name, separated by commas
+    let name = String::from_utf8(bytes).ok()?;
+    let first = name.split(',').next()?.split_whitespace().next()?;
+    Some(first.to_owned())
+}
+
+#[cfg(not(unix))]
+pub fn login_first_name() -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
+fn login_account_field(
+    field: impl Fn(&libc::passwd) -> *const std::ffi::c_char,
+) -> Result<Vec<u8>> {
+    use std::ffi::CStr;
 
     let uid = unsafe { libc::geteuid() };
     let suggested = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
@@ -128,16 +155,16 @@ pub fn login_home_dir() -> Result<PathBuf> {
         }
         if status != 0 {
             return Err(std::io::Error::from_raw_os_error(status))
-                .context("resolve login home directory");
+                .context("read the login account");
         }
         if result.is_null() {
             bail!("no login account found for uid {uid}");
         }
-        let bytes = unsafe { CStr::from_ptr((*result).pw_dir) }.to_bytes();
-        if bytes.is_empty() {
-            bail!("login account for uid {uid} has no home directory");
+        let value = field(unsafe { &*result });
+        if value.is_null() {
+            return Ok(Vec::new());
         }
-        return Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())));
+        return Ok(unsafe { CStr::from_ptr(value) }.to_bytes().to_vec());
     }
 }
 

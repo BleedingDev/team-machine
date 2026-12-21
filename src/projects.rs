@@ -1,4 +1,4 @@
-//! projects: the top-level product object (`plans/remote.md` §4b, `plans/apps.md` §3). a project is derived from a working directory, never hand-created. identity is rename-stable: the id keys on the repo's root commit plus machine, not its path; outside git it falls back to the canonical cwd + machine. `git_root` / `branch` / `head` are current state, not identity. `scope` (nearest-`.git` basename, `src/scope.rs`) stays as the compatibility field.
+//! projects: the top-level product object. a project is derived from a working directory, never hand-created. identity is rename-stable: the id keys on the repo's root commit plus machine, not its path; outside git it falls back to the canonical cwd + machine. `git_root` / `branch` / `head` are current state, not identity. `scope` (nearest-`.git` basename, `src/scope.rs`) stays as the compatibility field.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

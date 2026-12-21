@@ -69,7 +69,7 @@ pub(super) struct ContextProposeResponse {
 #[openapi(
     info(
         title = "Team Machine",
-        description = "Headless engine wire surface — sessions, projects, local servers, diffs, federation (plans/remote.md).",
+        description = "Headless engine wire surface — sessions, projects, local servers, diffs, federation.",
     ),
     paths(
         health, version, config_status_handler, speech_config_save_handler,
