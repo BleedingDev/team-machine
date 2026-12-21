@@ -18,13 +18,14 @@ export type { DialogAction, DialogProps } from '~/interface/tm/dialogTypes'
 export function Dialog(props: DialogProps) {
   const { nativeSheet, primary } = props
   if (!nativeSheet || !primary) return <SheetDialog {...props} />
-  const { open, onOpenChange, children, closeLabel, title } = props
+  const { open, onOpenChange, onClosed, children, closeLabel, title } = props
   const { titleMenu } = nativeSheet
   const confirm = { label: primary.label, disabled: !!primary.disabled, onPress: primary.onPress }
   return (
     <NativeFormSheet
       open={open}
       onOpenChange={onOpenChange}
+      onDismiss={onClosed}
       title={title}
       closeLabel={closeLabel}
       confirm={confirm}

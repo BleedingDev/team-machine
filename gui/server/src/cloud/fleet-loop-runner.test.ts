@@ -437,7 +437,7 @@ test('disabled fleet recovery alerts and records a task without spawning an agen
       (line) =>
         line.includes('fleet loop production-alert-only run 1 failed on machine-1') &&
         line.includes('failing stage: zero pull refused') &&
-        !line.includes('Bun v1.4.4'),
+        !/Bun v\d/.test(line),
     ),
   ).toBe(true)
 

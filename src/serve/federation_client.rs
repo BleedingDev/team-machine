@@ -393,6 +393,20 @@ async fn run_participant_session(
     }
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<FedClientMsg>(256);
+    let plugin_feed = tokio::spawn({
+        let writer = Arc::clone(&state.sync_writer);
+        let machine = Arc::clone(machine);
+        let link = event_tx.clone();
+        async move {
+            writer
+                .feed_plugins(
+                    link,
+                    |row| row.machine_id == machine.id(),
+                    |row| FedClientMsg::PluginValue { row: Box::new(row) },
+                )
+                .await;
+        }
+    });
     let tailer_machine = Arc::clone(machine);
     let tailer = tokio::spawn(participant_event_tailer(
         tailer_machine,
@@ -601,6 +615,7 @@ async fn run_participant_session(
         }
     };
     tailer.abort();
+    plugin_feed.abort();
     event_writer.abort();
     command_worker.abort();
     writer.abort();
@@ -625,6 +640,7 @@ pub(super) fn serialize_fed_client_msg(frame: &FedClientMsg) -> serde_json::Resu
             | FedClientMsg::Event { .. }
             | FedClientMsg::Alert { .. }
             | FedClientMsg::ShareSync { .. }
+            | FedClientMsg::PluginValue { .. }
             | FedClientMsg::InboxItem { .. }
     ) {
         crate::redaction::redact_json_value(&mut value);

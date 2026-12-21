@@ -1,12 +1,11 @@
 import { One } from 'one'
-import { Android } from 'one/android'
+import { WebView, type WebViewHandle } from 'one/ui'
 import {
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
-  type ComponentRef,
 } from 'react'
 import { terminalDocument, startTerminal } from './terminal-document.android'
 import type {
@@ -50,13 +49,13 @@ export const GhosttyTerminalView = forwardRef<
   },
   ref,
 ) {
-  const webView = useRef<ComponentRef<typeof Android.WebView>>(null)
+  const webView = useRef<WebViewHandle>(null)
   const ready = useRef(false)
   const pending = useRef<TerminalCommand[]>([])
 
   const post = useCallback((command: TerminalCommand) => {
     const message = JSON.stringify(JSON.stringify(command))
-    webView.current?.evaluateJavaScript(
+    webView.current?.evaluate(
       `document.dispatchEvent(new MessageEvent('message', { data: ${message} }))`,
     )
   }, [])
@@ -143,11 +142,11 @@ export const GhosttyTerminalView = forwardRef<
       style={{ display: 'flex', flexDirection: 'column', ...style }}
       onTouchStart={onTouchStart}
     >
-      <Android.WebView
+      <WebView
         ref={webView}
         source={terminalDocument}
         style={{ flex: 1, backgroundColor: theme?.bg ?? '#000' }}
-        injectedJavaScript={startTerminal}
+        script={startTerminal}
         onMessage={onMessage}
       />
     </div>

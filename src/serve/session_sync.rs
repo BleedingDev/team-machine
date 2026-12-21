@@ -1102,7 +1102,7 @@ async fn mirror_projects_and_machines_to_sync(
                 project_id: target.project_id.as_deref(),
                 agent_catalog: &target.agent_catalog,
                 workflow_catalog: &target.workflow_catalog,
-                widget_catalog: &target.widget_catalog,
+                plugin_catalog: &target.plugin_catalog,
                 fleet_configuration: if target.machine_id == state.machine.id()
                     && target.project_id.is_none()
                 {

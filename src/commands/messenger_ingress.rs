@@ -172,6 +172,8 @@ pub struct SessionBindingResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessengerPostRequest {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_parent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +194,8 @@ pub struct MessengerReactRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessengerPostResponse {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
@@ -519,7 +523,9 @@ fn validate_route_scope(
     let binding = account
         .bindings(route.channel_id.as_deref())
         .into_iter()
-        .find(|b| Some(b.session.as_str()) == route.session_reference.as_deref())
+        .find(|b| {
+            b.post_from.is_none() && Some(b.session.as_str()) == route.session_reference.as_deref()
+        })
         .context("stored route binding differs from configured target")?;
     if account.platform() != "slack" {
         return Ok(binding);
@@ -599,11 +605,16 @@ fn format_inbound_prompt(route: &MessengerRoute, platform: &str, can_reply: bool
 }
 
 pub(crate) struct PreparedPost {
-    pub session_id: String,
-    binding: SlackBinding,
+    binding: Option<(SlackBinding, String)>,
     token: String,
     channel: String,
     thread: Option<String>,
+}
+
+impl PreparedPost {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        self.binding.as_ref().map(|(_, session)| session.as_str())
+    }
 }
 
 pub(crate) fn prepare_post(
@@ -612,21 +623,21 @@ pub(crate) fn prepare_post(
     actor: &Actor,
     body: &MessengerPostRequest,
 ) -> Result<PreparedPost> {
-    if body.text.trim().is_empty() || body.text.chars().count() > 30_000 {
-        bail!("post text must contain 1 to 30000 characters");
-    }
+    validate_post(body)?;
     prepare_target(account_id, machine_id, actor, body)
 }
 
-fn prepare_target(
-    account_id: &str,
-    machine_id: &str,
-    actor: &Actor,
-    body: &MessengerPostRequest,
-) -> Result<PreparedPost> {
-    if actor.kind == ActorKind::Service {
-        bail!("service principal cannot post to messenger accounts");
+fn validate_post(body: &MessengerPostRequest) -> Result<()> {
+    if body.reuse_parent && (body.route.is_some() || body.thread.is_some()) {
+        bail!("only a top-level post can reuse a parent");
     }
+    if body.text.trim().is_empty() || body.text.chars().count() > 30_000 {
+        bail!("post text must contain 1 to 30000 characters");
+    }
+    Ok(())
+}
+
+fn slack_account(account_id: &str) -> Result<crate::commands::messenger::MessengerAccount> {
     let config = crate::commands::messenger::load_config()?
         .context("no messenger configuration; add an account first")?;
     let account = config
@@ -638,10 +649,59 @@ fn prepare_target(
     if account.platform() != "slack" {
         bail!("messenger post is only supported for Slack accounts");
     }
+    Ok(account)
+}
+
+fn post_channel(body: &MessengerPostRequest) -> Result<&str> {
+    let channel = body
+        .channel
+        .as_deref()
+        .context("a top-level post needs a channel")?
+        .trim();
+    crate::commands::messenger::validate_slack_channel(channel, "post channel")?;
+    if body
+        .thread
+        .as_deref()
+        .is_some_and(|ts| !valid_timestamp(ts))
+    {
+        bail!("thread must be a Slack message ts (e.g. 1700000000.000100)");
+    }
+    Ok(channel)
+}
+
+pub(crate) fn prepare_scheduled_post(
+    account_id: &str,
+    machine_id: &str,
+    grant: &crate::scheduled_commands::MessengerGrant,
+    body: &MessengerPostRequest,
+) -> Result<PreparedPost> {
+    validate_post(body)?;
+    let channel = post_channel(body)?;
+    if body.route.is_some() || !grant.permits(machine_id, account_id, channel) {
+        bail!("schedule messenger grant does not cover this post");
+    }
+    Ok(PreparedPost {
+        binding: None,
+        token: slack_account(account_id)?.bot_token().to_owned(),
+        channel: channel.to_owned(),
+        thread: body.thread.clone(),
+    })
+}
+
+fn prepare_target(
+    account_id: &str,
+    machine_id: &str,
+    actor: &Actor,
+    body: &MessengerPostRequest,
+) -> Result<PreparedPost> {
+    if actor.kind == ActorKind::Service {
+        bail!("service principal cannot post to messenger accounts");
+    }
     if !actor.kind.is_human() && actor.kind != ActorKind::AgentSession {
         bail!("actor is not authorized to post to messenger");
     }
 
+    let account = slack_account(account_id)?;
     let (channel, thread, candidates) = if let Some(route_id) = &body.route {
         if body.channel.is_some() || body.thread.is_some() {
             bail!("a route already specifies the channel and thread");
@@ -659,19 +719,7 @@ fn prepare_target(
             vec![binding],
         )
     } else {
-        let channel = body
-            .channel
-            .as_deref()
-            .context("a top-level post needs a channel")?
-            .trim();
-        crate::commands::messenger::validate_slack_channel(channel, "post channel")?;
-        if body
-            .thread
-            .as_deref()
-            .is_some_and(|ts| !valid_timestamp(ts))
-        {
-            bail!("thread must be a Slack message ts (e.g. 1700000000.000100)");
-        }
+        let channel = post_channel(body)?;
         (
             channel.to_owned(),
             body.thread.clone(),
@@ -681,18 +729,30 @@ fn prepare_target(
     let (binding, session_id) = candidates
         .into_iter()
         .filter(|b| account.may_post(b, body.route.is_some()))
-        .filter_map(|b| {
+        .find_map(|b| {
+            if let Some(machine) = &b.post_from {
+                return (actor.kind == ActorKind::AgentSession
+                    && actor.machine_id.as_ref() == Some(machine)
+                    && actor.id == b.session)
+                    .then(|| (b, actor.id.clone()));
+            }
+            if actor.kind == ActorKind::AgentSession
+                && actor
+                    .machine_id
+                    .as_deref()
+                    .is_some_and(|id| id != machine_id)
+            {
+                return None;
+            }
             let session = resolve_binding_reference(&b.session, machine_id).ok()?;
             (actor.kind.is_human() || actor.id == session).then_some((b, session))
         })
-        .next()
         .with_context(|| {
             format!("no live binding permits this actor to post to {account_id} channel {channel}")
         })?;
 
     Ok(PreparedPost {
-        session_id,
-        binding,
+        binding: Some((binding, session_id)),
         token: account.bot_token().to_owned(),
         channel,
         thread,
@@ -717,17 +777,19 @@ pub fn prepare_react(
         bail!("a reaction needs an accepted inbound route");
     }
     let target = MessengerPostRequest {
+        reuse_parent: false,
         route: Some(body.route.clone()),
         channel: None,
         thread: None,
         text: String::new(),
     };
     let PreparedPost {
-        session_id: session,
+        binding,
         token,
         channel,
         ..
     } = prepare_target(account_id, machine_id, actor, &target)?;
+    let (_, session) = binding.context("reaction needs a messenger binding")?;
     let state = load_messenger_state()?.context("no messenger state found")?;
     let route = state
         .routes
@@ -777,6 +839,7 @@ pub async fn execute_slack_react(
     };
     tracing::info!(actor = %actor.id, account = %account_id, route = %route, outcome, "slack outbound reaction");
     Ok(MessengerPostResponse {
+        reused: false,
         ok: true,
         message_id: Some(message_ts.to_string()),
     })
@@ -785,7 +848,10 @@ pub async fn execute_slack_react(
 // the bridge owns messenger-state.json. keep outbound thread receipts separate
 // so a simultaneous inbound event cannot overwrite the post or vice versa.
 fn record_thread(account: &str, post: &PreparedPost, ts: &str) -> Result<()> {
-    let Some(handle) = &post.binding.mention else {
+    let Some((binding, _)) = &post.binding else {
+        return Ok(());
+    };
+    let Some(handle) = &binding.mention else {
         return Ok(());
     };
     let _guard = crate::commands::messenger::messenger_state_lock()?;
@@ -797,7 +863,7 @@ fn record_thread(account: &str, post: &PreparedPost, ts: &str) -> Result<()> {
     let thread = post.thread.as_deref().unwrap_or(ts);
     let key = format!(
         "{account}:{}:{thread}:{handle}:{}",
-        post.channel, post.binding.session
+        post.channel, binding.session
     );
     threads.insert(key, now + 7 * 24 * 60 * 60 * 1000);
     crate::paths::atomic_write_json_private(&path, &threads)
@@ -806,9 +872,8 @@ fn record_thread(account: &str, post: &PreparedPost, ts: &str) -> Result<()> {
 pub(crate) async fn execute_slack_post(
     actor: &Actor,
     account_id: &str,
-    route: &Option<String>,
+    request: &MessengerPostRequest,
     post: &PreparedPost,
-    text: &str,
 ) -> Result<MessengerPostResponse> {
     let PreparedPost {
         channel,
@@ -817,6 +882,61 @@ pub(crate) async fn execute_slack_post(
         ..
     } = post;
     let client = crate::http::asynchronous(Duration::from_secs(15))?;
+
+    let MessengerPostRequest { text, route, .. } = request;
+    // serialize find-or-create on the account host across callers on different machines.
+    static PARENTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = if request.reuse_parent {
+        let guard = PARENTS.lock().await;
+        #[derive(Deserialize)]
+        struct Message {
+            text: Option<String>,
+            ts: String,
+            thread_ts: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct History {
+            ok: bool,
+            error: Option<String>,
+            messages: Option<Vec<Message>>,
+        }
+        let history = client
+            .get("https://slack.com/api/conversations.history")
+            .bearer_auth(bot_token)
+            .query(&[("channel", channel.as_str()), ("limit", "50")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<History>()
+            .await?;
+        if !history.ok {
+            bail!(
+                "Slack history lookup failed: {}",
+                history.error.as_deref().unwrap_or("unknown error")
+            );
+        }
+        if let Some(parent) = history
+            .messages
+            .context("missing Slack history")?
+            .into_iter()
+            .find(|message| {
+                message.text.as_deref().map(str::trim) == Some(text.as_str())
+                    && message
+                        .thread_ts
+                        .as_ref()
+                        .is_none_or(|ts| ts == &message.ts)
+            })
+        {
+            return Ok(MessengerPostResponse {
+                ok: true,
+                reused: true,
+                message_id: Some(parent.ts),
+            });
+        }
+        Some(guard)
+    } else {
+        None
+    };
 
     let mut body = serde_json::json!({
         "channel": channel,
@@ -876,6 +996,7 @@ pub(crate) async fn execute_slack_post(
                             "slack outbound post"
                         );
                         Ok(MessengerPostResponse {
+                            reused: false,
                             ok: true,
                             message_id: slack_data.ts,
                         })
@@ -924,20 +1045,34 @@ pub fn post(
     route: Option<&str>,
     channel: Option<&str>,
     thread: Option<&str>,
+    reuse_parent: bool,
     text: &str,
 ) -> Result<i32> {
     let client =
         crate::commands::federated::DaemonClient::load().context("connect to local daemon RPC")?;
     let path = format!("/api/messenger/accounts/{id}/post");
     let body = MessengerPostRequest {
+        reuse_parent,
         route: route.map(str::to_string),
         channel: channel.map(str::to_string),
         thread: thread.map(str::to_string),
         text: text.to_string(),
     };
-    let response: MessengerPostResponse = client.post_json(&path, &body)?;
+    let response: MessengerPostResponse =
+        if let Ok(grant) = std::env::var(crate::scheduled_commands::MESSENGER_GRANT_ENV) {
+            let mut value = reqwest::header::HeaderValue::from_str(&grant)?;
+            value.set_sensitive(true);
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(crate::scheduled_commands::MESSENGER_GRANT_HEADER, value);
+            client.post_json_with_headers(&path, &body, headers)?
+        } else {
+            client.post_json(&path, &body)?
+        };
     if response.ok {
         match response.message_id {
+            Some(ts) if response.reused => {
+                crate::tm_println!("reused parent on messenger account {id} (ts {ts})")
+            }
             Some(ts) => crate::tm_println!("posted message to messenger account {id} (ts {ts})"),
             None => crate::tm_println!("posted message to messenger account {id}"),
         }
@@ -1074,6 +1209,7 @@ mod tests {
                         "test-machine",
                         &service,
                         &MessengerPostRequest {
+                            reuse_parent: false,
                             route: Some(route.client_message_id),
                             channel: None,
                             thread: None,
@@ -1291,18 +1427,23 @@ mod tests {
             };
             persist(&route);
             let body = MessengerPostRequest {
+                reuse_parent: false,
                 route: Some(route.client_message_id.clone()),
                 channel: None,
                 thread: None,
                 text: "Alex-approved reply".into(),
             };
-            let old_actor =
-                Actor::unprivileged(ActorKind::AgentSession, "ab-old", crate::session::now_ms());
+            let local_actor = |id: &str| {
+                let mut actor =
+                    Actor::unprivileged(ActorKind::AgentSession, id, crate::session::now_ms());
+                actor.machine_id = Some("test-machine".into());
+                actor
+            };
+            let old_actor = local_actor("ab-old");
             assert!(prepare_post("demo-app_partner", "test-machine", &old_actor, &body).is_err());
-            let actor =
-                Actor::unprivileged(ActorKind::AgentSession, "ab-new", crate::session::now_ms());
+            let actor = local_actor("ab-new");
             let prepared = prepare_post("demo-app_partner", "test-machine", &actor, &body).unwrap();
-            assert_eq!(prepared.session_id, "ab-new");
+            assert_eq!(prepared.session_id(), Some("ab-new"));
             assert_eq!(prepared.channel, "CSHARED");
             assert_eq!(prepared.thread.as_deref(), Some("123.456"));
             assert!(
@@ -1311,6 +1452,7 @@ mod tests {
                     "test-machine",
                     &actor,
                     &MessengerPostRequest {
+                        reuse_parent: false,
                         route: None,
                         channel: None,
                         thread: None,
@@ -1335,8 +1477,7 @@ mod tests {
                 resolve_binding_reference("coordinator", "test-machine").unwrap(),
                 coord.id
             );
-            let bot =
-                Actor::unprivileged(ActorKind::AgentSession, "p123", crate::session::now_ms());
+            let bot = local_actor("p123");
             let mut config = serde_json::to_value(config).unwrap();
             config["accounts"][0]["channelAgents"] = serde_json::json!({
                 "CSHARED": [{"session":"project:triumph"}, {"session":"p123", "mention":"lead", "allowChannelPosts":true}]
@@ -1351,6 +1492,9 @@ mod tests {
                 prepare_post("demo-app_partner", "test-machine", actor, post)
             };
             assert!(prepare(&bot, &post).is_ok());
+            let mut remote = bot.clone();
+            remote.machine_id = Some("mc-other".into());
+            assert!(prepare(&remote, &post).is_err());
             assert!(prepare(&actor, &post).is_err());
             post.channel = Some("COTHER".into());
             assert!(prepare(&bot, &post).is_err());

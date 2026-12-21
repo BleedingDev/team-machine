@@ -2036,6 +2036,7 @@ function isCloudCommandKind(value: unknown): value is CloudCommandKind {
     'worktree-remove',
     'worktree-authority',
     'account-credential-save',
+    'messenger-post',
     'agent-stop',
     'agent-start',
     'landing-check',

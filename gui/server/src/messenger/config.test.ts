@@ -38,10 +38,13 @@ describe('messenger config', () => {
     const slack = {
       id: 'partners', platform: 'slack', session: 'global:triage',
       botToken: 'xoxb-test', appToken: 'xapp-test', teamId: 'TWORKSPACE',
-      allowChannelPosts: false, channelAgents: { CSUNSAMA: 'global:triage-sunsama' },
+      allowChannelPosts: false, channelAgents: {
+        CSUNSAMA: [{ session: 'global:triage-sunsama' }, { session: 'r100', postFrom: 'mc-test', allowChannelPosts: true }],
+        COTHER: [{ session: 'r101', postFrom: 'mc-test', allowChannelPosts: true }],
+      },
     }
     const [account] = parseMessengerConfig({ version: 1, accounts: [slack] }).accounts as SlackAccountConfig[]
-    expect(slackBindings(account!, 'CSUNSAMA')[0]?.session).toBe('global:triage-sunsama')
+    expect(slackBindings(account!, 'CSUNSAMA').map(b => b.session)).toEqual(['global:triage-sunsama'])
     expect(slackBindings(account!, 'COTHER')[0]?.session).toBe('global:triage')
     expect(slackBindings(account!, undefined)[0]?.session).toBe('global:triage')
     for (const channelAgents of [{ DDIRECT: 'global:triage-sunsama' }, { CSUNSAMA: 'unpinned-slug' }, ['global:x']]) {

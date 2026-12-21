@@ -358,6 +358,8 @@ pub struct CreateWorktree {
     /// check out `branch` while another registration still holds it: recovery moving off a tree whose
     /// directory is unreachable keeps that registration for the volume's return.
     pub force: bool,
+    /// a person asked for this tree, so their launch floors apply instead of the machine's.
+    pub person: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1801,7 +1803,7 @@ impl GitOperations {
         }
         // estimate without the repository lock: if the base moves, only a disk estimate for the new base may
         // authorize that checkout.
-        let guard = crate::windows::WorktreeDiskGuard::resolve(&jail)?;
+        let guard = crate::windows::WorktreeDiskGuard::resolve_for(&jail, request.person)?;
         #[cfg(target_os = "macos")]
         let volume_checkout = if let Some(mount) = jail
             .ancestors()

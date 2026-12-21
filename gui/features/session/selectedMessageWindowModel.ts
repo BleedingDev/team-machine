@@ -47,7 +47,7 @@ const MESSAGE_WINDOW_HEADROOM = 12
 const MESSAGE_WINDOW_QUERY_STEP = 40
 
 export function messageWindowQueryLimit(limit: number) {
-  return Math.ceil((limit + MESSAGE_WINDOW_HEADROOM) / MESSAGE_WINDOW_QUERY_STEP) * MESSAGE_WINDOW_QUERY_STEP
+  return Math.ceil(limit / MESSAGE_WINDOW_QUERY_STEP) * MESSAGE_WINDOW_QUERY_STEP + MESSAGE_WINDOW_HEADROOM
 }
 
 export function retainedMessageWindow(

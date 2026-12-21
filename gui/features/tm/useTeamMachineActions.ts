@@ -1522,9 +1522,9 @@ export function useTeamMachineActions({
     if (activeConnectionMode() === "edge") {
       await sendActiveCloudMachineCommand({
         machineID,
-        kind: "widget-action",
+        kind: "plugin-action",
         payload: cloudCommandJSON(body),
-        commandID: nextCloudCommandID(machineID, "widget-action"),
+        commandID: nextCloudCommandID(machineID, "plugin-action"),
       });
       return;
     }

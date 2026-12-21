@@ -1674,7 +1674,7 @@ pub(super) async fn update_cached_placement_ranking(state: &AppState) {
             now_ms,
             &local_machine_id,
             None,
-            false,
+            crate::placement::LaunchNeeds::default(),
         )
         .and_then(|capacity| {
             match decisions

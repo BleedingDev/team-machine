@@ -1807,6 +1807,20 @@ pub(super) async fn auth_middleware(
         .extensions()
         .get::<MatchedPath>()
         .map(MatchedPath::as_str);
+    if req
+        .headers()
+        .contains_key(crate::scheduled_commands::MESSENGER_GRANT_HEADER)
+        && (!trusted_local
+            || method != Method::POST
+            || matched_path != Some("/api/messenger/accounts/{id}/post"))
+    {
+        return Err(ApiError::forbidden(
+            "schedule messenger grants permit only local posts",
+        ));
+    }
+    if path == "/api/schedules/run" && !trusted_local {
+        return Err(ApiError::forbidden("schedule runs require local transport"));
+    }
     let route_rule = matched_path
         .and_then(|path| crate::route_authorization::resolve(&method, path))
         .or_else(|| crate::route_authorization::resolve(&method, &path));
@@ -2109,7 +2123,8 @@ async fn cloud_launch_authority_actor(
             body
         }
         crate::cloud_launch_authority::LaunchOperation::Spawn
-        | crate::cloud_launch_authority::LaunchOperation::Respawn => {
+        | crate::cloud_launch_authority::LaunchOperation::Respawn
+        | crate::cloud_launch_authority::LaunchOperation::MessengerPost => {
             return Err(ApiError::unauthorized(
                 "spawn authority requires a spawn body",
             ));

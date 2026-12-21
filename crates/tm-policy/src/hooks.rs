@@ -196,8 +196,16 @@ pub struct HookOptions {
     pub timeout: Option<HookDuration>,
     pub notify: Option<String>,
     pub notify_success: bool,
+    pub messenger: Option<ScheduleMessenger>,
     pub required: bool,
     pub background: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleMessenger {
+    pub account: String,
+    pub channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, schemars::JsonSchema)]
@@ -358,6 +366,16 @@ impl Hook {
     }
 
     fn check_schedule(&self, options: &HookOptions) -> Result<()> {
+        if let Some(messenger) = &options.messenger {
+            ensure!(
+                self.event == HookEvent::Schedule
+                    && matches!(self.operation, HookOperation::Run { .. })
+                    && !messenger.account.is_empty()
+                    && !messenger.channels.is_empty(),
+                "hook `{}` needs a scheduled command and a messenger account and channels",
+                self.id
+            );
+        }
         let configured = usize::from(options.every.is_some()) + usize::from(options.cron.is_some());
         if self.event == HookEvent::Schedule {
             ensure!(

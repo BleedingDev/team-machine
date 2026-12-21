@@ -53,6 +53,26 @@ tm setup messenger add-slack my-slack --session work --owner U0123456789 --token
 
 Open the app's **Messages** tab to chat with the session. Use a separate bot for partner channels. See [Slack App Home setup](https://docs.slack.dev/surfaces/app-home/).
 
+### Grant a fleet session permission to post
+
+On the network host, grant a live session access to one Slack channel. The bot must belong to that channel. A post-only binding leaves the channel inbox and mention handlers in place.
+
+```sh
+tm app messenger bind work s123 --channel C0123456789 --post-only
+```
+
+From that session on its own machine, post text or reply with `--thread <parent-ts>`. For a shared daily header, `--reuse-parent` returns a matching parent from the most recent 50 messages or creates one. It requires channel history access.
+
+```sh
+tm app messenger post work --channel C0123456789 --text-stdin < update.txt
+```
+
+The originating daemon verifies the live session and its `session.send` permission. The host checks the signed post against the bound session and machine. Slack credentials stay on the host. A replacement session or a move to another machine needs a new binding. To revoke access, run the following on the host.
+
+```sh
+tm app messenger remove work --channel C0123456789 --poster s123
+```
+
 ## Answer questions and open shares
 
 The bot sends new questions and shares from its bound session to your direct message. Tap an option to answer that question, or reply with the number or name of an option on the latest open question in that chat. If the question has no options, start your reply with `Answer:`.

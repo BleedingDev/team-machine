@@ -323,6 +323,13 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
         [SessionSend]
     ),
     rule!(
+        "POST",
+        "/api/schedules/run",
+        Principal,
+        LocalMachine,
+        [PolicyWrite, AutomationWrite]
+    ),
+    rule!(
         "GET",
         "/api/runners",
         Principal,
@@ -450,21 +457,21 @@ pub const ROUTE_AUTHORIZATION_INVENTORY: &[RouteAuthorizationRule] = &[
     ),
     rule!(
         "GET",
-        "/api/widgets",
+        "/api/plugins",
         Principal,
         LocalMachine,
         [FleetObserve]
     ),
     rule!(
         "POST",
-        "/api/widgets",
+        "/api/plugins",
         Principal,
         LocalMachine,
         [AutomationWrite]
     ),
     rule!(
         "POST",
-        "/api/widgets/actions",
+        "/api/plugins/actions",
         Principal,
         LocalMachine,
         [AutomationWrite]

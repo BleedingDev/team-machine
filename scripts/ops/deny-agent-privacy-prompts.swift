@@ -499,14 +499,18 @@ for pass in 0..<4 {
     let isSwiftPackageKeychain = githubRequester != nil
     // chrome starts without a keychain and asks to create one; cancelling makes it keep its own password store.
     let isChromeKeychainMissing = ["Chrome", "Chromium"].contains { tree.contains("A keychain cannot be found to store “\($0).”") }
-    let signingRequester = ["codesign", "security"].first { tree.contains("\($0) wants to use the “tm-signing” keychain.") }
+    // a host can carry a numbered copy (tm-signing-2) when the original keychain was recreated.
+    let signingRequester = ["codesign", "security"].first {
+      tree.range(of: "\($0) wants to use the “tm-signing(-[0-9]+)?” keychain.", options: .regularExpression) != nil
+    }
     let disk = tree.contains("diskutil wants to make changes.") &&
       tree.contains("Enter your password to continue with “diskutil”.")
     let cancelRequester = disk ? "diskutil" : signingRequester
     let label = disk ? "authorization" : "keychain"
     guard queued || isChromiumSafeStorage || isSecureStore || isAntigravity || cancelRequester != nil || isChromeKeychainMissing else {
-      installPrompts[id] = "Unclassified SecurityAgent request (window \(id)): \(securityAgentSummary(tree))"
-      print("authorization window \(id): inspect unclassified SecurityAgent request")
+      let summary = securityAgentSummary(tree)
+      installPrompts[id] = "Unclassified SecurityAgent request (window \(id)): \(summary)"
+      print("authorization window \(id): inspect unclassified SecurityAgent request: \(summary)")
       continue
     }
     let request = isChromiumSafeStorage ? "Chromium Safe Storage" : isSwiftPackageKeychain ? "\(githubRequester!) github.com"

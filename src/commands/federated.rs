@@ -587,8 +587,17 @@ impl DaemonClient {
     }
 
     pub fn post_json<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        self.post_json_with_headers(path, body, header::HeaderMap::new())
+    }
+
+    pub(crate) fn post_json_with_headers<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        headers: header::HeaderMap,
+    ) -> Result<T> {
         let resp = self.send(
-            self.authed(self.client.post(self.url(path)).json(body))?,
+            self.authed(self.client.post(self.url(path)).headers(headers).json(body))?,
             false,
         )?;
         self.note_coordinator_lan(&resp);

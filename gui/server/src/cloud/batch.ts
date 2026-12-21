@@ -62,7 +62,7 @@ export const CLOUD_PRIMARY_KEYS = {
   machine: 'machine_id',
   machine_storage: 'machine_id',
   machine_resource_history: 'machine_id',
-  widget_data: 'id',
+  plugin_value: 'id',
   machine_account: 'machine_id',
   machine_task_slots: 'machine_id',
   machine_agent: 'machine_agent_id',
@@ -101,7 +101,7 @@ export function isSessionOwnedCloudTable(table: string): boolean {
 // widget ids belong to a scope. each put proves its own machine, while
 // only the current publisher can delete the row.
 export function replacesPublisher(row: CloudRowOp) {
-  return row.table === 'widget_data' && row.op === 'put'
+  return row.table === 'plugin_value' && row.op === 'put'
 }
 
 // roster ownership stays machine-direct; its key still names the session to

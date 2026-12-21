@@ -3017,6 +3017,7 @@ pub(crate) fn recreate_moved_worktree(
     project: &Path,
     session_id: &str,
     tree: &MovedWorktree,
+    person: bool,
 ) -> Result<PathBuf> {
     let cwd = moved_worktree_path(project, session_id, tree)?;
     let mut root = cwd.clone();
@@ -3039,6 +3040,11 @@ pub(crate) fn recreate_moved_worktree(
                 .context("target branch has work outside the moved session")?;
             git(project, &["branch", "-f", &tree.branch, base])?;
         }
+        // under the machine's own floor a person's move brings the source only, so it adds little.
+        let tight = person
+            && crate::windows::WorktreeDiskGuard::resolve(&root)?
+                .check()
+                .is_err();
         let service = crate::commands::worktree::open_service(project)?;
         let receipt = service.create_worktree(crate::git_operations::CreateWorktree {
             branch: tree.branch.clone(),
@@ -3055,7 +3061,8 @@ pub(crate) fn recreate_moved_worktree(
             creator_session: Some(session_id.to_string()),
             request_id: format!("move-{session_id}-{}", session::now_ms()),
             existing_branch: existing,
-            no_hydrate: tree.execution.is_some(),
+            no_hydrate: tight || tree.execution.is_some(),
+            person,
             root: root.parent().map(Path::to_path_buf),
             ..Default::default()
         })?;
@@ -10951,7 +10958,7 @@ mod tests {
                 .as_os_str()
         );
         assert!(!planned.exists());
-        let moved = recreate_moved_worktree(&target, "session-moving", &transfer).unwrap();
+        let moved = recreate_moved_worktree(&target, "session-moving", &transfer, false).unwrap();
         assert_eq!(moved, planned);
         assert_eq!(
             fs::read_to_string(moved.join("work.txt")).unwrap(),
@@ -10970,7 +10977,7 @@ mod tests {
             execution
         );
         assert_eq!(
-            recreate_moved_worktree(&target, "session-moving", &transfer).unwrap(),
+            recreate_moved_worktree(&target, "session-moving", &transfer, false).unwrap(),
             moved
         );
     }

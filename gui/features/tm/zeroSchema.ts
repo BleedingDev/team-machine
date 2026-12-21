@@ -317,14 +317,14 @@ const machine = table('machine')
   })
   .primaryKey('machine_id')
 
-const widget_data = table('widget_data')
+const plugin_value = table('plugin_value')
   .columns({
     id: string(),
-    widget: string(),
+    plugin: string(),
     scope: string(),
     machine_id: string(),
-    values: json<import('../../../packages/team-machine/src/widgets').WidgetPublish['values']>(),
-    sources: json<import('../../../packages/team-machine/src/widgets').WidgetSource[]>(),
+    values: json<import('../../../packages/team-machine/src/plugins').WidgetPublish['values']>(),
+    sources: json<import('../../../packages/team-machine/src/plugins').WidgetSource[]>(),
     published_at_ms: number(),
     run_at_ms: number(),
     error: string().optional(),
@@ -434,7 +434,7 @@ const machine_config_catalog = table('machine_config_catalog')
     project_id: string().optional(),
     agent_catalog: json<ApiAgentCatalog>(),
     workflow_catalog: json<ApiWorkflowCatalog>(),
-    widget_catalog: json<import('../widgets/widgetModel').WidgetDefinition[]>().optional(),
+    plugin_catalog: json<import('../widgets/widgetModel').WidgetDefinition[]>().optional(),
     fleet_configuration: json<import('./fleetPolicy').FleetConfiguration>().optional(),
   })
   .primaryKey('machine_config_catalog_id')
@@ -745,7 +745,7 @@ export const teamMachineZeroSchema = createSchema({
     machine,
     machine_storage,
     machine_resource_history,
-    widget_data,
+    plugin_value,
     machine_account,
     mutation_receipt,
     machine_task_slots,
@@ -887,7 +887,7 @@ export type MachineWithStorage = MachineRow & { readonly storage?: MachineStorag
 export type MachineAgentRow = Row<(typeof teamMachineZeroSchema)['tables']['machine_agent']>
 export type MachineAccountRow = Row<(typeof teamMachineZeroSchema)['tables']['machine_account']>
 export type MachineConfigCatalogRow = Row<(typeof teamMachineZeroSchema)['tables']['machine_config_catalog']>
-export type WidgetDataRow = Row<(typeof teamMachineZeroSchema)['tables']['widget_data']>
+export type PluginValueRow = Row<(typeof teamMachineZeroSchema)['tables']['plugin_value']>
 export type SiteRow = Row<(typeof teamMachineZeroSchema)['tables']['site']>
 export type ShareItemRow = Row<(typeof teamMachineZeroSchema)['tables']['share_item']>
 export type InboxItemRow = Row<(typeof teamMachineZeroSchema)['tables']['inbox_item']>

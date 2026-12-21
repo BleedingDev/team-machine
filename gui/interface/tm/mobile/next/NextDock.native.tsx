@@ -1,6 +1,6 @@
-import { One, style, systemColor, useRouter, type Href, type SFSymbolName } from 'one'
+import { One, style, systemColor, useIsFocused, useRouter, type Href, type SFSymbolName } from 'one'
 import { iOS } from 'one/ios'
-import { Activity, useCallback, useLayoutEffect, useState } from 'react'
+import { Activity, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { DOCK_SHEET_MIN, DOCK_SHEET_MIN_HEIGHT, DockSheetContent, setDockSheetDetent, useDockSheetDetent } from './DockSheet.native'
 import { column, fill, row } from '~/interface/layout'
 import { BoardTasks } from './BoardTasks.native'
@@ -38,7 +38,7 @@ const DOCK_MIN = DOCK_SHEET_MIN
 // a touch-down names the icon the finger started on, so a drag that raises
 // the sheet opens on it.
 function DockRow({ selected, onPressStart, onPress }: {
-  selected: DockId
+  selected: DockId | undefined
   onPressStart: (item: DockItem) => void
   onPress: (item: DockItem) => void
 }) {
@@ -82,8 +82,8 @@ function DockButton({ item, selected, onPressStart, onPress }: {
 }
 
 // the phone's tab bar is the dock sheet (DockSheet.native.tsx). at rest it is the dock; a tap on a
-// primary icon goes to that page, a drag up raises the page under the finger
-// over the current one, and a tap on a raised page's icon lowers it again.
+// page's icon raises that page full height over Chats, a drag up raises the page under the finger,
+// and a tap on a raised page's icon lowers it again.
 export function HomeDockSheet({ current, raise }: { current: DockId; raise: { id: DockId } | undefined }) {
   const router = useRouter()
   const detent = useDockSheetDetent()
@@ -98,6 +98,13 @@ export function HomeDockSheet({ current, raise }: { current: DockId; raise: { id
     setDetent('large')
   }, [raise, raiseSeen, setDetent])
   const raised = detent !== DOCK_MIN
+  // a page opened from a raised pane (a chat, a task, a machine) pushes under the sheet, so the sheet lowers for it
+  const focused = useIsFocused()
+  const wasFocused = useRef(focused)
+  useLayoutEffect(() => {
+    if (wasFocused.current && !focused) setDetent(DOCK_MIN)
+    wasFocused.current = focused
+  }, [focused, setDetent])
   // a pane mounts once raised, or on the touch-down that may drag it up
   if (raised && !mounted.includes(view)) setMounted([...mounted, view])
   const onPressStart = useCallback((item: DockItem) => {
@@ -106,21 +113,32 @@ export function HomeDockSheet({ current, raise }: { current: DockId; raise: { id
     setView(item.id)
     setMounted((list) => (list.includes(item.id) ? list : [...list, item.id]))
   }, [detent])
+  const openRoute = useCallback((route: string) => {
+    const item = DOCK_ITEMS.find((entry) => entry.href === route)
+    if (!item || item.id === 'home') return false
+    setView(item.id)
+    setMounted((list) => (list.includes(item.id) ? list : [...list, item.id]))
+    setDetent('large')
+    return true
+  }, [setDetent])
   const onPress = useCallback((item: DockItem) => {
     void One.Haptics.selection()
     if (!raised) {
+      // Chats is the one root: every other page opens over it in the full sheet
       if (item.id === current) reselectTab(RESELECT_TAB[item.id])
-      else router.navigate(item.href)
+      else if (item.id === 'home') router.navigate(item.href)
+      else openRoute(item.href as string)
       return
     }
     if (item.id === view) setDetent(DOCK_MIN)
     else setView(item.id)
-  }, [current, raised, router, view, setDetent])
+  }, [current, openRoute, raised, router, view, setDetent])
   return (
-    <DockSheetContent name="home" initial={DOCK_MIN}>
+    <DockSheetContent name="home" initial={DOCK_MIN} openRoute={openRoute}>
       <div {...sheetPage} data-testid="next-dock-sheet">
         <div style={{ marginTop: BAR_TOP, marginBottom: BAR_BOTTOM }}>
-          <DockRow selected={raised ? view : current} onPressStart={onPressStart} onPress={onPress} />
+          {/* at rest Chats is the page underneath, so no icon reads as selected */}
+          <DockRow selected={raised ? view : undefined} onPressStart={onPressStart} onPress={onPress} />
         </div>
         <div {...paneArea}>
           {mounted.map((id) => (

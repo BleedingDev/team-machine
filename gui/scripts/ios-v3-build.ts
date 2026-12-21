@@ -46,6 +46,33 @@ async function run(args: string[], cwd: string, env = process.env) {
   if (status !== 0) throw new Error(`${args.slice(0, 3).join(' ')} exited with ${status}`)
 }
 
+// a reboot relocks a host's dedicated signing keychain, and codesign then waits on a GUI prompt nobody sees
+// every call takes the password on the command line and fails on a wrong one; a check that can
+// prompt (show-keychain-info on a locked keychain in a GUI session) holds securityd for the whole host
+function unlockSigningKeychains() {
+  // only the signing keychains codesign searches; a stale copy outside the list is never touched
+  const keychains = execFileSync('security', ['list-keychains', '-d', 'user'], { encoding: 'utf8' })
+    .split('\n')
+    .map((line) => line.trim().replace(/^"|"$/g, ''))
+    .filter((path) => /\/tm-signing[^/]*\.keychain-db$/.test(path))
+  if (!keychains.length) return
+  const pass = readFileSync(join(homedir(), '.tm-signing/pass'), 'utf8').trim()
+  // the password stays out of every error, so a failure never writes it to a build log
+  const security = (args: string[], what: string) => {
+    try {
+      execFileSync('security', args, { stdio: 'ignore' })
+    } catch {
+      throw new Error(`security ${what} failed for ${args.at(-1)}`)
+    }
+  }
+  for (const keychain of keychains) {
+    security(['unlock-keychain', '-p', pass, keychain], 'unlock-keychain')
+    security(['set-keychain-settings', keychain], 'set-keychain-settings')
+    // codesign may use the key without asking
+    security(['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', pass, keychain], 'set-key-partition-list')
+  }
+}
+
 export async function oneFramework(dev: boolean) {
   const root = process.env.ONE_V3_ROOT
   if (!root) throw new Error('Set ONE_V3_ROOT to the One v3 checkout')
@@ -161,6 +188,7 @@ async function runJob(job: Job) {
     const nativeRuntimeVersion = surface && `${surface.readRuntimeVersion()}-${nativeKey}-v3-direct`
     const output = join(root, 'native')
     const nativeStarted = performance.now()
+    unlockSigningKeychains()
     await run([
       process.execPath, 'run', 'ios:release:v3', '--out', output, '--build-number', number,
       '--install-device', device, '--provisioning-profile', provisioningProfile(profile), '--prepare-device',
@@ -259,15 +287,24 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
     if (remoteBuild) {
       const profile = 'test -r "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"' + quote(remoteBuild.profile)
       // a host that never built the phone app compiles every native dependency, which outlasts the job deadline.
-      const warm = [
+      // check simulator claim occupancy before requesting a heavy window so saturated Macs bail in <1s.
+      const preflight = [
         'PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"',
-        'data=$(tm machine policy --json | jq -r ".heavy_data_dir // empty")',
+        'policy=$(tm machine policy --json)',
+        'data=$(printf "%s" "$policy" | jq -r ".heavy_data_dir // empty")',
         'root="${data:-$HOME/builders}/' + phoneBuildDirectory + '/' + workspace + '"',
         'test -x "$root/native/ios/PeachReactHost.app/PeachCoreHost"',
+        'sims=$(printf "%s" "$policy" | jq -r ".simulators // empty")',
+        'if [ -n "$sims" ] && [ "$sims" -gt 0 ] 2>/dev/null; then held=$("$HOME/team-machine/scripts/sim-claim.sh" list 2>/dev/null | awk \'tolower($1)=="[live]" && $2 ~ /^[0-9a-fA-F-]{36}$/ { seen[toupper($2)]=1 } END { print length(seen) + 0 }\'); if [ "$held" -ge "$sims" ]; then printf "%s/%s" "$held" "$sims"; exit 21; fi; fi',
       ].map((step) => ' && ' + step).join('')
-      if (spawnSync('ssh', [...sshOptions, host.label, profile + warm], {
-        stdio: 'ignore', timeout: 6_000,
-      }).status !== 0) {
+      const probe = spawnSync('ssh', [...sshOptions, host.label, profile + preflight], {
+        encoding: 'utf8', timeout: 6_000,
+      })
+      if (probe.status === 21) {
+        writeSync(log, `Phone placement skipped ${host.label}: ${probe.stdout.trim()} iOS simulators claimed\n`)
+        continue
+      }
+      if (probe.status !== 0) {
         writeSync(log, 'Phone placement skipped ' + host.label + ': requires a provisioning profile and a previous phone build\n')
         continue
       }

@@ -320,7 +320,7 @@ fn launch_state(scope: MachineLaunchScope) -> Result<i32> {
                 load,
                 machine.last_seen_ms,
                 policy,
-                false,
+                crate::placement::LaunchNeeds::default(),
                 snapshot.observed_at_ms,
             );
             let shells = decisions

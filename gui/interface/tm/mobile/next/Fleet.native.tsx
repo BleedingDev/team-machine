@@ -362,7 +362,7 @@ const DashboardContent = memo(function DashboardContent({
     })
   }, [inTab, listContentInset.top])
   const listHeader = useMemo(
-    () => (inTab || chat) ? (
+    () => (
       <div {...dashboardOverview}>
         {chat ? (
           <ChatOverview
@@ -376,17 +376,15 @@ const DashboardContent = memo(function DashboardContent({
             onOpenAccount={openAccount}
           />
         ) : null}
-        {inTab ? (
-          <OverviewStats>
-            <OverviewStat value={machines.length ? `${online.length}/${machines.length}` : '–'} label="Online" tint={online.length < machines.length ? 'systemOrange' : undefined} />
-            <OverviewStat value={machines.length ? `${activeSessions}/${sessions}` : '–'} label="Active" />
-            <OverviewStat value={averageLoad == null ? '–' : `${Math.round(averageLoad)}%`} label="Avg CPU" tint={averageLoad != null && averageLoad >= 85 ? 'systemRed' : undefined} />
-            <OverviewStat value={all.length ? `${usable}/${all.length}` : '–'} label="Accounts" tint={all.length && usable === 0 ? 'systemRed' : undefined} />
-          </OverviewStats>
-        ) : null}
+        <OverviewStats>
+          <OverviewStat value={machines.length ? `${online.length}/${machines.length}` : '–'} label="Online" tint={online.length < machines.length ? 'systemOrange' : undefined} />
+          <OverviewStat value={machines.length ? `${activeSessions}/${sessions}` : '–'} label="Active" />
+          <OverviewStat value={averageLoad == null ? '–' : `${Math.round(averageLoad)}%`} label="Avg CPU" tint={averageLoad != null && averageLoad >= 85 ? 'systemRed' : undefined} />
+          <OverviewStat value={all.length ? `${usable}/${all.length}` : '–'} label="Accounts" tint={all.length && usable === 0 ? 'systemRed' : undefined} />
+        </OverviewStats>
       </div>
-    ) : undefined,
-    [activeSessions, all, averageLoad, chat, inTab, machines, now, online.length, openAccount, openMachine, requested, requestedAgents, sessions, usable],
+    ),
+    [activeSessions, all, averageLoad, chat, machines, now, online.length, openAccount, openMachine, requested, requestedAgents, sessions, usable],
   )
   const listFooter = useMemo(() => initialRead === 'loading' ? undefined : (
     <>

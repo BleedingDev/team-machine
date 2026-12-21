@@ -388,15 +388,12 @@ pub struct ModelPrice {
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 struct CommandPlacementLayer {
     rules: Option<Vec<CommandPlacementRule>>,
-    route_mac_builds: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CommandPlacementPolicy {
     #[serde(default)]
     pub rules: Vec<CommandPlacementRule>,
-    #[serde(default)]
-    pub route_mac_builds: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
@@ -405,6 +402,28 @@ pub struct CommandPlacementRule {
     #[serde(default)]
     pub unless_regex: Option<String>,
     pub placement: WindowCommandPlacement,
+    /// why a `local` command stays on this machine, printed when it takes a heavy window.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// what the machine running the command must have; admission and placement refuse one without it.
+    #[serde(default)]
+    pub requires: Vec<HostRequirement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HostRequirement {
+    /// a logged-in macOS console session.
+    Console,
+    /// the macOS Screen Recording grant for the installed agent.
+    ScreenRecording,
+}
+
+/// where a command runs, with the reason when a rule or its paths keep it here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPlacement {
+    pub target: WindowCommandPlacement,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, schemars::JsonSchema)]
@@ -1446,38 +1465,16 @@ pub enum WindowCommandPlacement {
     Portable,
     /// goes to automatic execution for heavy admission; stays local for quiet timing.
     Probe,
-    /// needs macOS developer tools from checkout alone; any eligible Mac can run it.
+    /// needs macOS developer tools; any eligible Mac can run it unless it names a path outside the checkout.
     Mac,
     /// narrow bounded probe: runs locally under resource admission beside heavy slots.
     Narrow,
     /// bounded utility: runs in place without a quiet or heavy window.
     Exempt,
+    /// runs until stopped, so it takes no window: a grant for it would never drain.
+    Server,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MacJob {
-    NotMac,
-    AnyMac,
-    ThisMac(String),
-}
-
-const MAC_BUILD_TOOLS: &[&str] = &[
-    "xcodebuild",
-    "pod",
-    "xcrun",
-    "gradlew",
-    "gradle",
-    "fastlane",
-];
-const MAC_DEVICE_TOOLS: &[&str] = &[
-    "adb",
-    "emulator",
-    "open",
-    "maestro",
-    "osascript",
-    "screencapture",
-    "mac-resize-capture",
-];
 const MACHINE_PATH_MARKS: &[&str] = &[
     "/Users/",
     "~/",
@@ -1490,206 +1487,6 @@ const MACHINE_PATH_MARKS: &[&str] = &[
     "${TMPDIR}",
     "/Volumes/",
 ];
-
-/// allow running on another Mac only when all paths stay in checkout and no device tool runs.
-pub fn mac_job(command: &str) -> MacJob {
-    fn simple_commands(command: &str, depth: usize, out: &mut Vec<Vec<String>>) -> bool {
-        if depth == 8 {
-            return false;
-        }
-        let Some(segments) = split_shell_segments_detailed(command) else {
-            return false;
-        };
-        for segment in segments
-            .into_iter()
-            .filter(|segment| !segment.words.is_empty())
-        {
-            if let Some(children) = executed_segments(&segment) {
-                for child in children {
-                    if child.remote || !simple_commands(&child.script, depth + 1, out) {
-                        return false;
-                    }
-                }
-            } else {
-                out.push(segment.words);
-            }
-        }
-        true
-    }
-    fn program(words: &[String]) -> &[String] {
-        let mut words = words;
-        while words.first().is_some_and(|word| is_env_assignment(word)) {
-            words = &words[1..];
-        }
-        match words.first().map(|word| shell_word_name(word)) {
-            Some("bundle") if words.get(1).is_some_and(|word| word == "exec") => &words[2..],
-            Some("npx" | "bunx") => &words[1..],
-            _ => words,
-        }
-    }
-    let mut commands = Vec::new();
-    if !simple_commands(command, 0, &mut commands) {
-        let named = command
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .any(|word| MAC_BUILD_TOOLS.contains(&word));
-        return if named {
-            MacJob::ThisMac(
-                "its shell shape (a heredoc, substitution or subshell) cannot be read to prove it builds from the checkout alone".into(),
-            )
-        } else {
-            MacJob::NotMac
-        };
-    }
-    let mut builds = false;
-    for words in &commands {
-        let words = program(words);
-        let Some(name) = words.first().map(|word| shell_word_name(word)) else {
-            continue;
-        };
-        if MAC_DEVICE_TOOLS.contains(&name) {
-            return MacJob::ThisMac(format!("`{name}` drives this machine's devices or apps"));
-        }
-        let args = &words[1..];
-        if !MAC_BUILD_TOOLS.contains(&name) {
-            continue;
-        }
-        if name == "xcrun"
-            && args
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "simctl" | "devicectl" | "xctrace"))
-        {
-            return MacJob::ThisMac("it drives this machine's simulators or devices".into());
-        }
-        // a compiler driver launched through xcrun builds only the files it is given, so it needs no checkout copy.
-        if name == "xcrun"
-            && args.first().is_some_and(|arg| {
-                matches!(
-                    shell_word_name(arg),
-                    "swiftc" | "swift" | "swift-frontend" | "clang" | "clang++"
-                )
-            })
-        {
-            continue;
-        }
-        // only the tool's own metadata arguments exempt it from build routing.
-        let metadata_args =
-            if name == "xcrun" && args.first().is_some_and(|arg| !arg.starts_with('-')) {
-                &args[1..]
-            } else {
-                args
-            };
-        if !metadata_args.is_empty()
-            && metadata_args.iter().all(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "-version" | "--version" | "-showsdks" | "-list" | "-help" | "--help"
-                )
-            })
-        {
-            continue;
-        }
-        // these flags make xcodebuild print and exit whatever else is named, so no build runs.
-        if name == "xcodebuild"
-            && args.iter().any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "-showBuildSettings"
-                        | "-showBuildSettingsForIndex"
-                        | "-showdestinations"
-                        | "-showTestPlans"
-                )
-            })
-        {
-            continue;
-        }
-        builds = true;
-        if name == "xcodebuild" {
-            if args
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "test" | "test-without-building"))
-            {
-                return MacJob::ThisMac(
-                    "`xcodebuild test` runs on this machine's simulators".into(),
-                );
-            }
-            if args.windows(2).any(|pair| {
-                pair[0] == "-destination" && (pair[1].contains("id=") || pair[1].contains("name="))
-            }) {
-                return MacJob::ThisMac(
-                    "its -destination names one simulator; `generic/platform=iOS Simulator` builds anywhere".into(),
-                );
-            }
-        }
-        if matches!(name, "gradlew" | "gradle")
-            && args.iter().any(|arg| {
-                let task = arg.rsplit(':').next().unwrap_or(arg);
-                task.starts_with("install") || task.starts_with("connected")
-            })
-        {
-            return MacJob::ThisMac("its Gradle task installs onto this machine's devices".into());
-        }
-    }
-    if !builds {
-        return MacJob::NotMac;
-    }
-    if let Some(mark) = MACHINE_PATH_MARKS
-        .iter()
-        .find(|mark| names_machine_path(command, mark))
-    {
-        return MacJob::ThisMac(format!(
-            "it names a path on this machine (`{mark}`); run it from the checkout with relative paths and print its output instead of writing it elsewhere"
-        ));
-    }
-    MacJob::AnyMac
-}
-
-pub fn needs_console_aqua(command: &str) -> bool {
-    match mac_job(command) {
-        MacJob::ThisMac(reason) => {
-            reason.contains("devices or apps")
-                || reason.contains("simulators or devices")
-                || reason.contains("`xcodebuild test`")
-                || reason.contains("names one simulator")
-                || reason.contains("installs onto this machine's devices")
-        }
-        MacJob::NotMac | MacJob::AnyMac => false,
-    }
-}
-
-pub fn needs_agent_screen_recording(command: &str) -> bool {
-    if !command.contains("screencapture") && !command.contains("mac-resize-capture") {
-        return false;
-    }
-    executed_shell_commands(command.to_owned(), false)
-        .iter()
-        .filter(|script| !script.remote)
-        .filter_map(|script| split_shell_segments_detailed(&script.text))
-        .flatten()
-        .any(|segment| {
-            if is_discovery_only_segment(&segment) {
-                return false;
-            }
-            let Some((_, start)) = skip_transparent_wrappers(&segment) else {
-                return false;
-            };
-            let Some((program, args)) = segment.words[start..].split_first() else {
-                return false;
-            };
-            match shell_word_name(program) {
-                "screencapture" | "mac-resize-capture" | "mac-resize-capture.swift" => true,
-                "swift" => args
-                    .first()
-                    .is_some_and(|script| shell_word_name(script) == "mac-resize-capture.swift"),
-                "bun" => args.first().is_some_and(|script| {
-                    shell_word_name(script) == "mac-frame-bench.ts"
-                        && args[1..]
-                            .iter()
-                            .any(|arg| shell_word_name(arg) == "mac-resize-capture")
-                }),
-                _ => false,
-            }
-        })
-}
 
 /// match path marks at word start so checkout-relative `scripts/tmp/x` stays allowed.
 fn names_machine_path(command: &str, mark: &str) -> bool {
@@ -1714,16 +1511,7 @@ fn overlay_command_placement(
     policy: &mut CommandPlacementPolicy,
     configured: CommandPlacementLayer,
 ) {
-    if configured.route_mac_builds.is_none() && configured.rules.is_none() {
-        *policy = CommandPlacementPolicy::default();
-        return;
-    }
-    if let Some(route_mac_builds) = configured.route_mac_builds {
-        policy.route_mac_builds = route_mac_builds;
-    }
-    let Some(rules) = configured.rules else {
-        return;
-    };
+    let rules = configured.rules.unwrap_or_default();
     if rules.is_empty() {
         policy.rules.clear();
     }
@@ -1739,9 +1527,71 @@ fn overlay_command_placement(
     }
 }
 
-pub fn window_command_placement(command: &str) -> Result<WindowCommandPlacement> {
+pub fn window_command_placement(command: &str) -> Result<CommandPlacement> {
     let policy = load_command_placement_for(&std::env::current_dir()?)?;
     Ok(window_command_placement_with_policy(command, &policy))
+}
+
+/// what `command` needs from the machine that runs it; a broken policy layer adds nothing.
+pub fn command_requirements(command: &str) -> Vec<HostRequirement> {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Vec::new();
+    };
+    let mut policy = CommandPlacementPolicy::default();
+    for layer in load_loaded_policy_layers_for(&cwd).unwrap_or_default() {
+        if let Some(configured) = layer.command_placement.clone() {
+            overlay_command_placement(&mut policy, configured);
+        }
+    }
+    command_requirements_with_policy(command, &policy)
+}
+
+pub fn command_requirements_with_policy(
+    command: &str,
+    policy: &CommandPlacementPolicy,
+) -> Vec<HostRequirement> {
+    if policy.rules.iter().all(|rule| rule.requires.is_empty()) {
+        return Vec::new();
+    }
+    let mut requires = Vec::new();
+    for script in executed_shell_commands(command.to_owned(), false) {
+        if script.remote {
+            continue;
+        }
+        for segment in split_shell_segments_detailed(&script.text).unwrap_or_default() {
+            if is_discovery_only_segment(&segment) {
+                continue;
+            }
+            let Some((_, start)) = skip_transparent_wrappers(&segment) else {
+                continue;
+            };
+            let Some(rule) = placement_rule(&segment.words[start..], policy) else {
+                continue;
+            };
+            for need in &rule.requires {
+                if !requires.contains(need) {
+                    requires.push(*need);
+                }
+            }
+        }
+    }
+    requires
+}
+
+/// the first rule matching one simple command's argv.
+fn placement_rule<'a>(
+    words: &[String],
+    policy: &'a CommandPlacementPolicy,
+) -> Option<&'a CommandPlacementRule> {
+    let start = words
+        .iter()
+        .position(|word| !is_env_assignment(word))
+        .unwrap_or(words.len());
+    let rendered = normalize_bun_placement_words(&system_command_words(&words[start..])).join(" ");
+    let matches = |pattern: &str| cached_regex(pattern).is_ok_and(|re| re.is_match(&rendered));
+    policy.rules.iter().find(|rule| {
+        matches(&rule.command_regex) && !rule.unless_regex.as_deref().is_some_and(matches)
+    })
 }
 
 /// strip placement-neutral bun runtime flags for matching only; argv runs intact.
@@ -1810,41 +1660,58 @@ fn system_command_words(words: &[String]) -> Vec<String> {
 pub fn window_command_placement_with_policy(
     command: &str,
     policy: &CommandPlacementPolicy,
-) -> WindowCommandPlacement {
+) -> CommandPlacement {
+    use WindowCommandPlacement::{Exempt, Local, Mac, Narrow, Portable, Probe, Remote, Server};
+    fn placed(target: WindowCommandPlacement) -> Option<CommandPlacement> {
+        Some(CommandPlacement {
+            target,
+            reason: None,
+        })
+    }
+    // `None` is a command no rule places.
     fn classify(
         command: &str,
         policy: &CommandPlacementPolicy,
         depth: usize,
-    ) -> WindowCommandPlacement {
-        use WindowCommandPlacement::Local;
+    ) -> Option<CommandPlacement> {
         if depth == 8 {
-            return Local;
+            return None;
         }
-        let Some(segments) = split_shell_segments_detailed(command) else {
-            return Local;
-        };
+        let segments = split_shell_segments_detailed(command)?;
         if let [segment] = segments.as_slice() {
             return classify_segment(segment, policy, depth);
         }
-        let mut chain = WindowCommandPlacement::Exempt;
+        if segments
+            .iter()
+            .any(|segment| segment.separator == ShellSeparator::Background)
+        {
+            return None;
+        }
+        let (mut mac, mut narrow, mut unplaced) = (false, false, false);
         for segment in &segments {
-            if segment.separator == ShellSeparator::Background {
-                return Local;
-            }
             match classify_segment(segment, policy, depth) {
-                WindowCommandPlacement::Exempt => {}
-                WindowCommandPlacement::Narrow => chain = WindowCommandPlacement::Narrow,
-                _ => return Local,
+                Some(placement) => match placement.target {
+                    Local | Server => return Some(placement),
+                    Mac => mac = true,
+                    Narrow => narrow = true,
+                    Exempt => {}
+                    Remote | Portable | Probe => unplaced = true,
+                },
+                None => unplaced = true,
             }
         }
-        chain
+        match (mac, unplaced, narrow) {
+            (true, _, _) => placed(Mac),
+            (_, true, _) => None,
+            (_, _, true) => placed(Narrow),
+            _ => placed(Exempt),
+        }
     }
     fn classify_segment(
         segment: &ShellSegment,
         policy: &CommandPlacementPolicy,
         depth: usize,
-    ) -> WindowCommandPlacement {
-        use WindowCommandPlacement::{Local, Remote};
+    ) -> Option<CommandPlacement> {
         // slice words and provenance together across `mise exec --`.
         let owned;
         let segment = if segment
@@ -1853,19 +1720,11 @@ pub fn window_command_placement_with_policy(
             .is_some_and(|word| shell_word_name(word) == "mise")
             && segment.words.get(1).is_some_and(|word| word == "exec")
         {
-            let Some(separator) = segment.words.iter().position(|word| word == "--") else {
-                return Local;
-            };
-            let (Some(words), Some(runs)) = (
-                segment.words.get(separator + 1..),
-                segment.runs_substitution.get(separator + 1..),
-            ) else {
-                return Local;
-            };
+            let separator = segment.words.iter().position(|word| word == "--")?;
             owned = ShellSegment {
                 separator: segment.separator,
-                words: words.to_vec(),
-                runs_substitution: runs.to_vec(),
+                words: segment.words.get(separator + 1..)?.to_vec(),
+                runs_substitution: segment.runs_substitution.get(separator + 1..)?.to_vec(),
             };
             &owned
         } else {
@@ -1877,49 +1736,49 @@ pub fn window_command_placement_with_policy(
             .is_some_and(|word| shell_word_name(word) == "tm")
             && (words.get(1).is_some_and(|word| word == "exec") || tm_run_machine(&words[1..]))
         {
-            return Remote;
+            return placed(Remote);
         }
-        let rendered = normalize_bun_placement_words(&system_command_words(words)).join(" ");
-        for rule in &policy.rules {
-            let matched = regex::Regex::new(&rule.command_regex)
-                .is_ok_and(|pattern| pattern.is_match(&rendered));
-            let excepted = rule.unless_regex.as_ref().is_some_and(|pattern| {
-                regex::Regex::new(pattern).is_ok_and(|pattern| pattern.is_match(&rendered))
+        if let Some(rule) = placement_rule(words, policy) {
+            return Some(CommandPlacement {
+                target: rule.placement,
+                reason: rule.reason.clone(),
             });
-            if matched && !excepted {
-                return rule.placement;
-            }
         }
-        if let Some(children) = executed_segments(segment) {
-            if children.iter().any(|child| child.remote) {
-                return Remote;
-            }
-            let Some(first) = children.into_iter().next() else {
-                return Local;
-            };
-            // keep parsed argv for wrapper children; joining would lose word boundaries.
-            if first.direct
-                && let Some((_, idx)) = skip_transparent_wrappers(segment)
-            {
-                let child = ShellSegment {
-                    separator: segment.separator,
-                    words: segment.words[idx..].to_vec(),
-                    runs_substitution: segment.runs_substitution[idx..].to_vec(),
-                };
-                return classify_segment(&child, policy, depth + 1);
-            }
-            return classify(&first.script, policy, depth + 1);
+        let children = executed_segments(segment)?;
+        if children.iter().any(|child| child.remote) {
+            return placed(Remote);
         }
-        Local
-    }
-    match classify(command, policy, 0) {
-        WindowCommandPlacement::Local
-            if policy.route_mac_builds && mac_job(command) == MacJob::AnyMac =>
+        let first = children.into_iter().next()?;
+        // keep parsed argv for wrapper children; joining would lose word boundaries.
+        if first.direct
+            && let Some((_, idx)) = skip_transparent_wrappers(segment)
         {
-            WindowCommandPlacement::Mac
+            let child = ShellSegment {
+                separator: segment.separator,
+                words: segment.words[idx..].to_vec(),
+                runs_substitution: segment.runs_substitution[idx..].to_vec(),
+            };
+            return classify_segment(&child, policy, depth + 1);
         }
-        placement => placement,
+        classify(&first.script, policy, depth + 1)
     }
+    let placement = classify(command, policy, 0).unwrap_or(CommandPlacement {
+        target: Local,
+        reason: None,
+    });
+    if placement.target == Mac
+        && let Some(mark) = MACHINE_PATH_MARKS
+            .iter()
+            .find(|mark| names_machine_path(command, mark))
+    {
+        return CommandPlacement {
+            target: Local,
+            reason: Some(format!(
+                "it names a path on this machine (`{mark}`); run it from the checkout with relative paths and print its output instead of writing it elsewhere"
+            )),
+        };
+    }
+    placement
 }
 
 fn is_heavy_override_active(command: &str) -> bool {
@@ -8247,14 +8106,16 @@ mod tests {
                 super::window_command_placement_with_policy(
                     "bun check",
                     &super::CommandPlacementPolicy::default()
-                ),
+                )
+                .target,
                 super::WindowCommandPlacement::Local
             );
             assert_eq!(
                 super::window_command_placement_with_policy(
                     "xcodebuild build",
                     &super::CommandPlacementPolicy::default()
-                ),
+                )
+                .target,
                 super::WindowCommandPlacement::Local
             );
         }
@@ -8474,55 +8335,76 @@ action = "block"
     }
 
     #[test]
-    fn guardrail_hook_blocks_forbidden_repository_operations() {
-        {
-            use super::{MacJob, mac_job, needs_console_aqua};
-            assert_eq!(mac_job("bun check:types"), MacJob::NotMac);
-            assert_eq!(mac_job("bash scripts/build-ios.sh"), MacJob::NotMac);
-            assert_eq!(mac_job("xcodebuild -version"), MacJob::NotMac);
-            assert_eq!(
-                mac_job("xcrun swiftc -O probe.swift -o probe"),
-                MacJob::NotMac
-            );
-            assert_eq!(
-                mac_job("xcodebuild -project A.xcodeproj -scheme A -showBuildSettings"),
-                MacJob::NotMac
-            );
-            assert_eq!(mac_job("cd ios && pod install"), MacJob::AnyMac);
-            for (command, why) in [
-                ("cd ~/.worktrees/one-a/tests && xcodebuild build", "`~/`"),
-                ("xcodebuild build > /tmp/xcode.log 2>&1", "`/tmp`"),
-                (
-                    "ANDROID_HOME=$HOME/Library/Android/sdk ./gradlew assembleDebug",
-                    "`$HOME`",
-                ),
-                ("xcodebuild test -scheme App", "xcodebuild test"),
-                (
-                    "xcodebuild -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' build",
-                    "names one simulator",
-                ),
-                ("./gradlew :app:installDebug", "installs onto"),
-                (
-                    "xcrun simctl install booted App.app",
-                    "simulators or devices",
-                ),
-                ("pod install && open App.xcworkspace", "`open`"),
-                ("xcodebuild build $(cat flags)", "shell shape"),
-            ] {
-                match mac_job(command) {
-                    MacJob::ThisMac(reason) => assert!(reason.contains(why), "{command}: {reason}"),
-                    other => panic!("{command}: {other:?}"),
-                }
+    fn placement_rules_route_mac_builds_and_name_host_requirements() {
+        use super::HostRequirement::{Console, ScreenRecording};
+        use super::WindowCommandPlacement::{Local, Mac, Server};
+        let policy: super::CommandPlacementPolicy = toml::from_str(
+            r#"
+[[rules]]
+command_regex = '^(?:open|xcrun simctl)(?: |$)'
+placement = 'local'
+reason = 'drives this machine'
+requires = ['console']
+[[rules]]
+command_regex = '^screencapture(?: |$)'
+placement = 'local'
+requires = ['console', 'screen_recording']
+[[rules]]
+command_regex = '^(?:\S*/)?(?:xcodebuild|pod|gradlew)(?: |$)'
+unless_regex = ' -version$'
+placement = 'mac'
+[[rules]]
+command_regex = '^bun (?:run )?dev(?: |$)'
+placement = 'server'
+"#,
+        )
+        .unwrap();
+        for (command, target, why) in [
+            ("bun check:types", Local, None),
+            ("xcodebuild -version", Local, None),
+            ("cd ios && pod install", Mac, None),
+            ("bash -c 'cd ios && CI=1 pod install'", Mac, None),
+            ("GRADLE_OPTS=-Xmx2g ./gradlew assembleDebug", Mac, None),
+            ("cd gui && bun run dev --port 4280", Server, None),
+            ("bun dev & sleep 1", Local, None),
+            ("cd ~/one/tests && xcodebuild build", Local, Some("`~/`")),
+            (
+                "xcodebuild build > /tmp/xcode.log 2>&1",
+                Local,
+                Some("`/tmp`"),
+            ),
+            (
+                "pod install && open App.xcworkspace",
+                Local,
+                Some("drives this machine"),
+            ),
+        ] {
+            let placement = super::window_command_placement_with_policy(command, &policy);
+            assert_eq!(placement.target, target, "{command}");
+            match why {
+                Some(why) => assert!(placement.reason.unwrap().contains(why), "{command}"),
+                None => assert_eq!(placement.reason, None, "{command}"),
             }
-            assert!(needs_console_aqua("xcrun simctl install booted App.app"));
-            assert!(needs_console_aqua("xcodebuild test -scheme App"));
-            assert!(needs_console_aqua("open App.xcworkspace"));
-            assert!(!needs_console_aqua(
-                "xcodebuild build > /tmp/xcode.log 2>&1"
-            ));
-            assert!(!needs_console_aqua("bun check:types"));
         }
+        for (command, requires) in [
+            ("bun check:types", vec![]),
+            ("ssh mac open App.app", vec![]),
+            ("pod install && open App.xcworkspace", vec![Console]),
+            (
+                "bash -c 'sleep 1 & screencapture x.png'",
+                vec![Console, ScreenRecording],
+            ),
+        ] {
+            assert_eq!(
+                super::command_requirements_with_policy(command, &policy),
+                requires,
+                "{command}"
+            );
+        }
+    }
 
+    #[test]
+    fn guardrail_hook_blocks_forbidden_repository_operations() {
         {
             let force_rule = r#"[[rule]]
 match = '''/(?:^|[\n;&|`("']|\$\()\s*(?:sudo\s+|env\s+\S+\s+)*git\s+(?:-C\s+\S+\s+)?push\b[^\n;|&]*(?:--force\b|\s-f\b)/'''

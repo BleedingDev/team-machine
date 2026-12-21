@@ -4,6 +4,7 @@ import { useTeamMachineCommands } from '~/features/tm/store'
 import type { WidgetRowAction, WidgetRowData, WidgetTarget } from '~/features/widgets/widgetModel'
 import { Alert } from '~/interface/platform/alert'
 import { openExternalUrl } from '~/interface/platform/siteActions'
+import { openDockRoute } from '../mobile/next/DockSheet'
 import { openMobileChat } from '../mobile/openMobileChat'
 import { useWidgetInstance } from './widgetData'
 
@@ -17,16 +18,20 @@ export function useWidgetOpen() {
       if (instance?.openSession) instance.openSession(target.session)
       else void openMobileChat(target.session)
     } else if ('task' in target) {
-      void router.push(`/tasks/${encodeURIComponent(target.task)}` as Href)
+      openRoute(`/tasks/${encodeURIComponent(target.task)}`)
     } else if ('url' in target) {
       void openExternalUrl(target.url)
     } else if ('route' in target) {
-      void router.push(target.route as Href)
+      openRoute(target.route)
     } else {
       const action = instance?.definition.actions?.[target.action]
       if (action) run.start({ ...action, id: target.action, args: target.args ?? {} })
     }
   }
+}
+
+const openRoute = (route: string) => {
+  if (!openDockRoute(route)) void router.push(route as Href)
 }
 
 // runs an action on the machine that published the widget, after its
@@ -42,7 +47,7 @@ export function useWidgetAction() {
     if (!instance?.publisher) return
     runWidgetAction(instance.publisher, {
       scope: instance.definition.scope,
-      widget: instance.definition.id,
+      plugin: instance.definition.id,
       action: action.id,
       args: action.args,
     }).catch((error: unknown) => {
@@ -72,6 +77,5 @@ const actionKey = (action: WidgetRowAction) => `${action.id}:${JSON.stringify(ac
 export const rowTitleText = (entry: WidgetRowData, slug: string | null | undefined) =>
   slug && entry.title === entry.session ? slug : entry.title
 
-// a status row's second line: what it is about, then how long ago ("At 5c5c10a, 15h ago")
 export const statusDetail = (entry: WidgetRowData) =>
-  [entry.subtitle, entry.trailing && (entry.trailing === 'now' ? 'just now' : `${entry.trailing} ago`)].filter(Boolean).join(', ') || undefined
+  [entry.subtitle, entry.trailing].filter(Boolean).join(', ') || undefined

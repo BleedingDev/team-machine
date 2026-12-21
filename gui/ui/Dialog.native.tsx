@@ -37,10 +37,10 @@ const destructiveButton = style(smallButton, { color: 'white', backgroundColor: 
 
 // the bottom sheet Android and iOS present for a dialog; iOS dialogs that opt
 // into nativeSheet present as SwiftUI sheets instead (Dialog.ios.tsx).
-export function Dialog({ open, onOpenChange, title, subtitle, icon, children, primary, secondary, leading, closeLabel = 'Close' }: DialogProps) {
+export function Dialog({ open, onOpenChange, onClosed, title, subtitle, icon, children, primary, secondary, leading, closeLabel = 'Close' }: DialogProps) {
   const insets = useSafeAreaInsets()
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} contentPadding={false} showsVerticalScrollIndicator={false}>
+    <Sheet open={open} onOpenChange={onOpenChange} onClosed={onClosed} contentPadding={false} showsVerticalScrollIndicator={false}>
       <div {...sheetColumn}>
         <div {...sheetBody} style={{ paddingBottom: (insets.bottom || 12) + 8 }}>
           <div {...headerColumn}>

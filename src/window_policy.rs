@@ -114,6 +114,8 @@ pub(crate) struct Decision {
     pub max_sessions: Option<u32>,
     pub maximum_io_stalled_processes: Option<u32>,
     pub maximum_load_per_core: Option<f64>,
+    /// cores a heavy window reserves when neither `--cores` nor its profile names them.
+    heavy_cores: Option<std::num::NonZeroU32>,
 }
 
 impl Default for Decision {
@@ -129,6 +131,7 @@ impl Default for Decision {
             max_sessions: None,
             maximum_io_stalled_processes: None,
             maximum_load_per_core: None,
+            heavy_cores: None,
         }
     }
 }
@@ -174,6 +177,15 @@ impl Decision {
             self.narrow_idle_percent.unwrap_or(self.heavy_idle_percent)
         } else {
             self.heavy_idle_percent
+        }
+    }
+
+    /// a narrow or resource-sized probe is one bounded command and reserves one core.
+    pub(crate) fn default_cores(&self, light: bool) -> u32 {
+        if light {
+            1
+        } else {
+            self.heavy_cores.map_or(1, std::num::NonZeroU32::get)
         }
     }
 
@@ -272,6 +284,14 @@ pub(crate) fn evaluate(
                 && decision
                     .narrow_idle_percent
                     .is_none_or(|idle| (0.0..=decision.heavy_idle_percent).contains(&idle))
+                && decision.heavy_cores.is_none_or(|heavy| {
+                    machine.load.cores == 0
+                        || u64::from(heavy.get())
+                            <= crate::admission::max_request_cores(
+                                machine.load.cores,
+                                decision.heavy_idle_percent,
+                            )
+                })
                 && decision.load_per_core_pressure.is_none_or(|pressure| {
                     pressure.value.is_finite()
                         && pressure.threshold >= 0.0

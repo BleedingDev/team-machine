@@ -1,5 +1,5 @@
 import { One } from 'one'
-import { memo, startTransition, type ComponentProps, useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react'
+import { memo, startTransition, type ComponentProps, useCallback, useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { useSession } from '~/features/session/useSession'
 import { useTasksByStatus } from '~/features/tasks/useTasks'
 import { TeamMachineClient, type ApiHandoffFidelity, type ApiLaunchSpec, type ApiSpawnRequest } from '~/features/tm/api'
@@ -24,7 +24,6 @@ import { useLatestRef, useStableCallback } from '~/interface/tm/useStableCallbac
 import { useStableValue } from '~/interface/tm/mobile/useStableMenuActions'
 
 const MAX_PICKER_TASKS = 80
-const SHEET_UNMOUNT_MS = 450
 
 export type LaunchSheetPortalHandle = {
   open: (request: LaunchSheetRequest) => void
@@ -123,24 +122,17 @@ export const LaunchSheetPortal = memo(function LaunchSheetPortal({
 
 export const LaunchSheetHost = memo(function LaunchSheetHost(props: LaunchSheetProps) {
   const [mounted, setMounted] = useState(props.open)
-  useEffect(() => {
-    if (props.open) {
-      setMounted(true)
-      return
-    }
-    const timer = setTimeout(() => setMounted(false), SHEET_UNMOUNT_MS)
-    return () => clearTimeout(timer)
-  }, [props.open])
-
-  if (!mounted && !props.open) return null
-  return <LaunchSheetContent {...props} />
+  if (props.open && !mounted) setMounted(true)
+  const onClosed = useCallback(() => setMounted(false), [])
+  if (!mounted) return null
+  return <LaunchSheetContent {...props} onClosed={onClosed} />
 })
 
-const LaunchSheetContent = memo(function LaunchSheetContent(props: LaunchSheetProps) {
-  return <NewSessionDialog open={props.open} onOpenChange={props.onOpenChange} {...useLaunchForm(props)} />
+const LaunchSheetContent = memo(function LaunchSheetContent({ onClosed, ...props }: LaunchSheetProps & { onClosed: () => void }) {
+  return <NewSessionDialog open={props.open} onOpenChange={props.onOpenChange} onClosed={onClosed} {...useLaunchForm(props)} />
 })
 
-type LaunchFormFields = Omit<ComponentProps<typeof NewSessionDialog>, 'open' | 'onOpenChange'>
+type LaunchFormFields = Omit<ComponentProps<typeof NewSessionDialog>, 'open' | 'onOpenChange' | 'onClosed'>
 
 // the launch form's state and its create action: the launch sheet draws it as a
 // dialog, the desktop new chat inline in its composer

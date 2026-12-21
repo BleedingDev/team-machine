@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { workspaceRouteIgnores } from '../routeIgnores'
@@ -24,6 +24,7 @@ const oneTests = 'tests/*.one.test.ts'
 async function checkTypeScript(project: string) {
   const compiler = Bun.spawn([
     process.execPath, 'check', '--no-script', '--no-pretty', '-p', project,
+    '--incremental', '--tsBuildInfoFile', join(cache, `${basename(project)}.tsbuildinfo`),
   ], { cwd: gui, stdout: 'inherit', stderr: 'inherit' })
   return compiler.exited
 }

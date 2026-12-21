@@ -734,6 +734,7 @@ pub enum CommandKind {
     WorktreeRemove,
     WorktreeAuthority,
     AccountCredentialSave,
+    MessengerPost,
     AgentStop,
     AgentStart,
     LandingCheck,
@@ -756,6 +757,7 @@ impl CommandKind {
             | Self::WorkflowStatus => 120_000,
             Self::Spawn
             | Self::WorktreeAuthority
+            | Self::MessengerPost
             | Self::AccountCredentialSave
             | Self::LandingCheck => 30_000,
             Self::WorktreeAdopt | Self::WorktreeRelease | Self::WorktreeRemove => 120_000,
@@ -772,6 +774,7 @@ impl CommandKind {
             | Self::WorkflowStatus
             | Self::Spawn
             | Self::AgentStart
+            | Self::MessengerPost
             | Self::LandingCheck
             | Self::WorktreeAuthority => 30_000,
             Self::WorktreeAdopt | Self::WorktreeRelease | Self::WorktreeRemove => 120_000,

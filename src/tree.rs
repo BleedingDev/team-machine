@@ -40,7 +40,7 @@ pub(crate) struct Document {
     pub agents: BTreeMap<String, Agent>,
     #[serde(default)]
     pub automations: BTreeMap<String, Automation>,
-    pub widgets: Vec<Widget>,
+    pub plugins: Vec<Plugin>,
     pub hooks: Vec<Value>,
     pub rules: BTreeMap<String, PathBuf>,
     pub policy: serde_json::Map<String, Value>,
@@ -51,7 +51,7 @@ pub(crate) struct Document {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct Widget {
+pub(crate) struct Plugin {
     pub timeout: u64,
     pub kinds: BTreeMap<String, String>,
     pub env: BTreeMap<String, String>,

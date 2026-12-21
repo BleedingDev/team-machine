@@ -1217,7 +1217,6 @@ async fn move_session_to_machine(
             &source,
             &target,
             body.account.as_deref(),
-            body.replace,
         )
         .await
     })
@@ -1513,6 +1512,7 @@ pub(super) async fn apply_session_move(
             },
             &machine_id,
         )?;
+        let person = crate::events::ActionActor::from(&actor).speaks_for_a_person();
         Ok(match action {
             SessionMoveAction::LaunchReplacement { .. } => unreachable!(),
             SessionMoveAction::FinishReplacement {
@@ -1553,21 +1553,15 @@ pub(super) async fn apply_session_move(
                 }
                 serde_json::json!({ "ready": true })
             }
-            SessionMoveAction::Prepare {
-                session_id,
-                target,
-                replace,
-            } => serde_json::to_value(mv::prepare(&session_id, &target, replace)?)?,
-            SessionMoveAction::Preflight { requirements } => {
-                serde_json::to_value(mv::preflight(&requirements)?)?
+            SessionMoveAction::Prepare { session_id, target } => {
+                serde_json::to_value(mv::prepare(&session_id, &target)?)?
             }
-            SessionMoveAction::Release {
-                session_id,
-                target,
-                replace,
-            } => {
+            SessionMoveAction::Preflight { requirements } => {
+                serde_json::to_value(mv::preflight(&requirements, person)?)?
+            }
+            SessionMoveAction::Release { session_id, target } => {
                 mv::ensure_move_driver_survives(&session_id, Some(&actor.id), None)?;
-                match mv::release(&session_id, &target, replace)? {
+                match mv::release(&session_id, &target)? {
                     Some(manifest) => serde_json::json!({
                         "files": manifest.files.len(),
                         "bytes": manifest.files.iter().map(|file| file.size).sum::<u64>(),
@@ -1591,6 +1585,7 @@ pub(super) async fn apply_session_move(
                 &source_machine,
                 &session_id,
                 account.as_deref(),
+                person,
             )?)?,
             SessionMoveAction::Finalize { session_id } => {
                 mv::retire(&session_id)?;

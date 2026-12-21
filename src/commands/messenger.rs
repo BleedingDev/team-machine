@@ -72,7 +72,9 @@ pub enum MessengerSetupRequest {
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum MessengerRequest {
-    #[command(about = "Post a message through a configured messenger account")]
+    #[command(
+        about = "Post through the network host for a fleet channel, or reply to a local route"
+    )]
     Post {
         #[arg(value_name = "ID")]
         id: String,
@@ -96,6 +98,13 @@ pub enum MessengerRequest {
             help = "Reply in the thread whose parent message has this ts (with --channel)"
         )]
         thread: Option<String>,
+        #[arg(
+            long,
+            requires = "channel",
+            conflicts_with = "thread",
+            help = "Reuse a recent parent with this exact text or create it on the host"
+        )]
+        reuse_parent: bool,
         #[arg(long = "text-stdin", help = "Read post text from stdin")]
         text_stdin: bool,
         #[arg(
@@ -131,6 +140,8 @@ pub enum MessengerRequest {
             help = "Allow this binding to post in this channel"
         )]
         allow_channel_posts: bool,
+        #[arg(long, requires = "channel", conflicts_with_all = ["mention", "allow_channel_posts"], help = "Grant a live fleet session posting only, without routing inbound messages")]
+        post_only: bool,
     },
     #[command(about = "List configured messenger identities without secrets")]
     List {
@@ -141,14 +152,18 @@ pub enum MessengerRequest {
     Remove {
         #[arg(value_name = "ID")]
         id: String,
-        #[arg(
-            long,
-            requires = "mention",
-            help = "Remove only the named bot from this channel"
-        )]
+        #[arg(long, help = "Remove a mention or post-only binding from this channel")]
         channel: Option<String>,
         #[arg(long, requires = "channel", value_name = "HANDLE")]
         mention: Option<String>,
+        #[arg(
+            long,
+            requires = "channel",
+            conflicts_with = "mention",
+            value_name = "SESSION",
+            help = "Revoke a post-only binding by session ID"
+        )]
+        poster: Option<String>,
     },
     #[command(about = "Show bridge and account connection state")]
     Status {
@@ -203,6 +218,8 @@ pub(crate) struct SlackBinding {
     pub mention: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_channel_posts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_from: Option<String>,
 }
 
 // a single agent name is shorthand for an all-message channel binding.
@@ -223,6 +240,7 @@ fn channel_bindings<'de, D: serde::Deserializer<'de>>(
                 Channel::Agent(session) => vec![SlackBinding {
                     session,
                     mention: None,
+                    post_from: None,
                     allow_channel_posts: None,
                 }],
                 Channel::Bindings(bindings) => bindings,
@@ -249,16 +267,24 @@ impl MessengerAccount {
         if let Self::Slack { channel_agents, .. } = self
             && let Some(bindings) = channel.and_then(|id| channel_agents.get(id))
         {
-            return bindings.clone();
+            let mut targets = bindings.clone();
+            if bindings.iter().all(|b| b.post_from.is_some()) {
+                targets.extend(self.bindings(None));
+            }
+            return targets;
         }
         vec![SlackBinding {
             session: self.session().to_owned(),
             mention: None,
+            post_from: None,
             allow_channel_posts: None,
         }]
     }
 
     pub(crate) fn may_post(&self, binding: &SlackBinding, reply: bool) -> bool {
+        if binding.post_from.is_some() {
+            return !reply && binding.allow_channel_posts == Some(true);
+        }
         if binding.mention.is_some() {
             return binding.allow_channel_posts == Some(true);
         }
@@ -279,6 +305,7 @@ impl MessengerAccount {
                 channel_agents
                     .values()
                     .flatten()
+                    .filter(|b| b.post_from.is_none())
                     .map(|b| b.session.as_str()),
             );
         }
@@ -573,6 +600,7 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             route,
             channel,
             thread,
+            reuse_parent,
             text,
             text_stdin,
         } => {
@@ -600,6 +628,7 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                 route.as_deref(),
                 channel.as_deref(),
                 thread.as_deref(),
+                reuse_parent,
                 &body,
             )
         }
@@ -609,8 +638,26 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             channel,
             mention,
             allow_channel_posts,
+            post_only,
         } => {
-            let binding = checked_binding(&session)?;
+            let (binding, post_from) = if post_only {
+                #[derive(Deserialize)]
+                struct Target {
+                    id: String,
+                    machine_id: String,
+                    live: bool,
+                }
+                crate::paths::validate_session_id(&session)?;
+                let client = crate::commands::federated::DaemonClient::load()?;
+                let target: Target =
+                    client.get_json(&crate::commands::federated::session_path(&session, ""))?;
+                if !target.live {
+                    bail!("post-only binding requires a live session");
+                }
+                (target.id, Some(target.machine_id))
+            } else {
+                (checked_binding(&session)?, None)
+            };
             let _guard = messenger_state_lock()?;
             let mut config = require_config()?;
             let account = config
@@ -624,11 +671,18 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                 };
                 validate_slack_channel(&channel, "channel")?;
                 let bindings = channel_agents.entry(channel.clone()).or_default();
-                bindings.retain(|b| b.mention != mention);
+                bindings.retain(|b| {
+                    if post_only {
+                        b.post_from.is_none() || b.session != binding
+                    } else {
+                        b.post_from.is_some() || b.mention != mention
+                    }
+                });
                 bindings.push(SlackBinding {
                     session: binding.clone(),
-                    allow_channel_posts: (mention.is_some() || allow_channel_posts)
-                        .then_some(allow_channel_posts),
+                    post_from,
+                    allow_channel_posts: (mention.is_some() || allow_channel_posts || post_only)
+                        .then_some(allow_channel_posts || post_only),
                     mention: mention.clone(),
                 });
                 save_config(&config)?;
@@ -688,6 +742,13 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                             );
                             for (channel, bindings) in channel_agents {
                                 for binding in bindings {
+                                    if let Some(machine) = &binding.post_from {
+                                        crate::tm_println!(
+                                            "{id} channel {channel} post only -> {} on {machine}",
+                                            binding.session
+                                        );
+                                        continue;
+                                    }
                                     let name = binding.mention.as_ref().map_or_else(
                                         || "all messages".to_string(),
                                         |name| format!("@{name}"),
@@ -715,8 +776,13 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
             id,
             channel,
             mention,
+            poster,
         } => {
-            if let (Some(channel), Some(mention)) = (channel, mention) {
+            if let Some(channel) = channel {
+                let target = poster
+                    .as_ref()
+                    .or(mention.as_ref())
+                    .context("choose --mention or --poster")?;
                 let _guard = messenger_state_lock()?;
                 let mut config = require_config()?;
                 let Some(MessengerAccount::Slack { channel_agents, .. }) = config
@@ -731,14 +797,20 @@ pub fn run(request: MessengerRequest) -> Result<i32> {
                     .context("no such channel binding")?;
                 let index = bindings
                     .iter()
-                    .position(|b| b.mention.as_ref() == Some(&mention))
-                    .context("no such bot in this channel")?;
+                    .position(|b| {
+                        if poster.is_some() {
+                            b.post_from.is_some() && b.session == *target
+                        } else {
+                            b.mention.as_ref() == Some(target)
+                        }
+                    })
+                    .context("no such binding in this channel")?;
                 bindings.remove(index);
                 if bindings.is_empty() {
                     channel_agents.remove(&channel);
                 }
                 save_config(&config)?;
-                crate::tm_println!("removed @{mention} from {id} channel {channel}");
+                crate::tm_println!("removed {target} from {id} channel {channel}");
                 return Ok(0);
             }
             remove_account(&id)?;
@@ -1101,7 +1173,18 @@ fn validate_account(account: &MessengerAccount) -> Result<()> {
                     if let Some(name) = &binding.mention {
                         validate_account_id(name).context("invalid Slack mention handle")?;
                     }
-                    if !names.insert(&binding.mention) || !targets.insert(&binding.session) {
+                    if let Some(machine) = &binding.post_from {
+                        crate::paths::validate_machine_id(machine)?;
+                        if binding.mention.is_some()
+                            || binding.allow_channel_posts != Some(true)
+                            || !crate::session_id::is_canonical(&binding.session)
+                        {
+                            bail!("invalid post-only binding in {channel}");
+                        }
+                    } else if !names.insert(&binding.mention) {
+                        bail!("duplicate Slack handle in {channel}");
+                    }
+                    if !targets.insert(&binding.session) {
                         bail!("duplicate Slack handle or session in {channel}");
                     }
                 }
@@ -1122,7 +1205,7 @@ fn validate_account(account: &MessengerAccount) -> Result<()> {
     }
 }
 
-fn validate_account_id(id: &str) -> Result<()> {
+pub(crate) fn validate_account_id(id: &str) -> Result<()> {
     if id.is_empty()
         || !id.bytes().enumerate().all(|(index, byte)| {
             byte.is_ascii_lowercase()
@@ -1159,8 +1242,7 @@ fn validate_slack_agent_reference(session: &str, account_id: &str) -> Result<()>
     );
 }
 
-// the bridge delivers to and posts for sessions on its own machine, and a
-// network agent runs only on the network host.
+// inbound delivery requires the bridge on the agent’s machine.
 fn require_bridge_on_agent_host(agent: &str) -> Result<()> {
     if let Some((qualified, host)) = crate::agents::network_lane_host(agent)?
         && host != crate::agent_desired_state::this_machine_id()?

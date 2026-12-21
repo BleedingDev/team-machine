@@ -1479,8 +1479,8 @@ pub enum Invocation {
     Connect(ConnectRequest),
     /// Inspect artifact manifests and run manual rclone sync.
     Artifacts(ArtifactsRequest),
+    Plugin(crate::commands::plugin::PluginCommand),
     /// Run the web app's dev server against this machine's daemon.
-    Widget(crate::commands::widget::WidgetCommand),
     Gui(GuiRequest),
     /// Show host load and governor status, reniced processes, and recent actions.
     Load(crate::commands::load::LoadRequest),
@@ -1489,8 +1489,6 @@ pub enum Invocation {
         force: bool,
         continuation: bool,
     },
-    /// Process classification matching `scripts/fleet/watch-load.ts`.
-    Classify(ClassifyArgs),
     /// Show current session identity and local machine.
     Whoami(crate::commands::whoami::WhoamiRequest),
     /// Fresh-token meter by account, lane and session.
@@ -1522,7 +1520,6 @@ impl Invocation {
                 | Invocation::TaskSync { .. }
                 | Invocation::SshOwner { .. }
                 | Invocation::GitSshCommand { .. }
-                | Invocation::Classify(_)
                 | Invocation::AutomationProbe { .. }
                 | Invocation::LaunchToken(_)
                 | Invocation::Hooks(
@@ -1628,6 +1625,11 @@ enum Command {
     #[command(hide = true)]
     #[command(subcommand)]
     Worktree(WorktreeRequest),
+    #[command(
+        subcommand,
+        about = "Set, inspect or run plugins, whose widgets the apps show"
+    )]
+    Plugin(crate::commands::plugin::PluginCommand),
     #[command(about = "The phone and desktop apps: connect, relay, alert, secret, messenger, open")]
     App {
         #[command(subcommand)]
@@ -1771,8 +1773,6 @@ enum Command {
         #[arg(long)]
         continuation: bool,
     },
-    #[command(name = "_classify", hide = true)]
-    Classify(ClassifyArgs),
 }
 
 const SECRET_LONG_ABOUT: &str = "Ask the owner for a secret, or show them one, without it passing through chat, shares or logs.\n\nAsking posts a card where the owner types the value (or, on the phone, uses one saved behind Face ID). The answer is sealed to this one command, which prints it to stdout; a decline or timeout prints nothing and exits 1. Use it inline so the value stays out of your transcript: `OPENAI_API_KEY=\"$(tm app secret openai-key --reason 'Run the evals')\" bun run eval`.\n\n`--show` reads a value from stdin, keeps it on this machine until `--ttl`, and posts a card where the owner reveals, copies or opens it: `printf %s \"$code\" | tm app secret \"Codex device code\" --show --url https://auth.openai.com/codex/device`. It prints a `<Secret id=\"…\" />` tag that shows the same card inside a Markdown share.";
@@ -1891,8 +1891,6 @@ enum GitCommand {
 
 #[derive(Subcommand, Debug)]
 enum AppCommand {
-    #[command(subcommand, about = "Publish, inspect or run widgets")]
-    Widget(crate::commands::widget::WidgetCommand),
     #[command(subcommand, about = "Invite people and manage shared chats")]
     Access(crate::commands::access::Command),
     #[command(about = "Pair the Team Machine phone app to this machine and print a QR and link")]
@@ -1913,23 +1911,6 @@ enum AppCommand {
         about = "Open the web app, or start its dev server from a source build"
     )]
     Open(GuiArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct ClassifyArgs {
-    pub comm: String,
-    #[arg(default_value = "")]
-    pub args: String,
-    #[arg(default_value = "1000")]
-    pub uid: u32,
-    #[arg(default_value = "0")]
-    pub sim_ancestor: String,
-    #[arg(default_value = "0")]
-    pub tm_ancestor: String,
-    #[arg(default_value = "0")]
-    pub interactive_ancestor: String,
-    #[arg(long = "ancestor-comm")]
-    pub ancestor_comms: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -3579,7 +3560,7 @@ struct WindowRunArgs {
     #[arg(
         long,
         default_value_t = 0,
-        help = "Cores needed (default: dispatcher budget, or one locally)"
+        help = "Cores needed (default: dispatcher budget, or the window rule's heavy_cores locally)"
     )]
     cores: u32,
     #[arg(
@@ -7246,7 +7227,6 @@ fn app_invocation(command: AppCommand) -> Result<Invocation> {
         AppCommand::Secret(request) => Ok(Invocation::Secret(request)),
         AppCommand::Access(cmd) => Ok(Invocation::Access(cmd)),
         AppCommand::Messenger(request) => Ok(Invocation::Messenger(request)),
-        AppCommand::Widget(request) => Ok(Invocation::Widget(request)),
         AppCommand::Open(args) => Ok(Invocation::Gui(GuiRequest { args: args.args })),
     }
 }
@@ -7538,6 +7518,7 @@ fn command_invocation(command: Command) -> Result<Invocation> {
         Command::Git { command } => git_invocation(command),
         Command::Worktree(args) => git_invocation(GitCommand::Worktree(args)),
         Command::App { command } => app_invocation(command),
+        Command::Plugin(request) => Ok(Invocation::Plugin(request)),
         Command::InternalSession(run) => {
             let run = *run;
             let harness = match run.harness.as_deref() {
@@ -9018,7 +8999,6 @@ fn command_invocation(command: Command) -> Result<Invocation> {
             force,
             continuation,
         }),
-        Command::Classify(args) => Ok(Invocation::Classify(args)),
     }
 }
 

@@ -98,7 +98,6 @@ mod hooks;
 mod placement;
 mod placement_blockers;
 mod policy_command;
-pub(crate) mod process_classifier;
 mod process_env;
 mod process_exit;
 mod process_hygiene;
@@ -865,7 +864,7 @@ fn run() -> Result<i32> {
         cli::Invocation::Network(request) => commands::network::run(request),
         cli::Invocation::Connect(request) => commands::connect::run(request),
         cli::Invocation::Artifacts(request) => commands::artifacts::run(request),
-        cli::Invocation::Widget(request) => commands::widget::run(request),
+        cli::Invocation::Plugin(request) => commands::plugin::run(request),
         cli::Invocation::Gui(request) => commands::gui::run(request),
         cli::Invocation::ReleaseUpdate(channel) => commands::release_update::run(channel),
         cli::Invocation::Load(request) => commands::load::run(request),
@@ -877,26 +876,6 @@ fn run() -> Result<i32> {
         } => disk_cache::refresh(force, continuation).map(|()| 0),
         cli::Invocation::Whoami(request) => commands::whoami::run(request),
         cli::Invocation::Usage(request) => commands::usage::run(request),
-        cli::Invocation::Classify(args) => {
-            let is_truthy = |s: &str| matches!(s.trim(), "1" | "true" | "yes" | "y");
-            let classification = process_classifier::classify(
-                &args.comm,
-                &args.args,
-                args.uid,
-                is_truthy(&args.sim_ancestor),
-                is_truthy(&args.tm_ancestor),
-                is_truthy(&args.interactive_ancestor),
-                &args.ancestor_comms,
-            );
-            let killable = if classification.killable { 1 } else { 0 };
-            println!(
-                "{}\t{}\t{}",
-                classification.class.as_str(),
-                classification.reason,
-                killable
-            );
-            Ok(0)
-        }
         cli::Invocation::RunLocal(request) => run_local_command(request),
         cli::Invocation::Exit(code) => Ok(code),
     }

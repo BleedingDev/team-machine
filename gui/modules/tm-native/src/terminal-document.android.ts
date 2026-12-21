@@ -30,7 +30,7 @@ const term = new Terminal({
   linkHandler: { activate() {} },
 });
 const fit = new FitAddon.FitAddon();
-const send = (event) => window.ReactNativeWebView.postMessage(JSON.stringify(event));
+const send = (event) => window.oneWebView.postMessage(JSON.stringify(event));
 const ansiNames = [
   'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
   'brightBlack', 'brightRed', 'brightGreen', 'brightYellow',

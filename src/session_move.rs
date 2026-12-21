@@ -36,9 +36,6 @@ pub enum SessionMoveAction {
     Prepare {
         session_id: String,
         target: String,
-        /// fresh successor replaces the session, so an in-flight turn need not be idle.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        replace: bool,
     },
     Preflight {
         requirements: Box<MoveRequirements>,
@@ -46,8 +43,6 @@ pub enum SessionMoveAction {
     Release {
         session_id: String,
         target: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        replace: bool,
     },
     Manifest {
         session_id: String,
@@ -161,6 +156,7 @@ impl ReplacementSource {
     pub(crate) fn materialize(
         self,
         request: &crate::commands::respawn::RespawnDaemonRequest,
+        person: bool,
     ) -> Result<SessionRecord> {
         let home = home()?;
         let source_cwd = &self.record.cwd;
@@ -173,6 +169,7 @@ impl ReplacementSource {
                     Path::new(&project),
                     &self.record.id,
                     tree,
+                    person,
                 )?
                 .to_string_lossy()
                 .into_owned(),
@@ -271,12 +268,12 @@ pub struct BundleChunk {
     pub eof: bool,
 }
 
-pub fn prepare(session_id: &str, target: &str, replace: bool) -> Result<MoveRequirements> {
+pub fn prepare(session_id: &str, target: &str) -> Result<MoveRequirements> {
     let this = crate::machine::this_machine_id().context("machine identity is unavailable")?;
     if target == this {
         bail!("session `{session_id}` already runs on this machine");
     }
-    let record = load_movable(session_id, replace)?;
+    let record = load_movable(session_id)?;
     if cloud_publish_withheld(session_id) {
         bail!("session `{session_id}` is already being moved");
     }
@@ -295,7 +292,7 @@ pub fn prepare(session_id: &str, target: &str, replace: bool) -> Result<MoveRequ
     })
 }
 
-fn load_movable(session_id: &str, replace: bool) -> Result<SessionRecord> {
+fn load_movable(session_id: &str) -> Result<SessionRecord> {
     let mut record = session::load_record(session_id)?;
     crate::authorization::refuse_finished_relaunch(&record, false)?;
     if record.state == crate::state::State::Exited || !session::is_record_live_fresh(&record) {
@@ -320,17 +317,6 @@ fn load_movable(session_id: &str, replace: bool) -> Result<SessionRecord> {
     }
     if record.runner.is_none() {
         bail!("session `{id}` has no captured runner, so the target cannot relaunch it");
-    }
-    if !replace
-        && !matches!(
-            record.state,
-            crate::state::State::Idle | crate::state::State::LimitWedged
-        )
-    {
-        bail!(
-            "session `{id}` is {}; move it once it is idle",
-            record.state.as_str()
-        );
     }
     Ok(record)
 }
@@ -365,8 +351,8 @@ fn move_account(record: &SessionRecord) -> Option<MoveAccount> {
     })
 }
 
-pub fn release(session_id: &str, target: &str, replace: bool) -> Result<Option<MoveManifest>> {
-    let record = load_movable(session_id, replace)?;
+pub fn release(session_id: &str, target: &str) -> Result<Option<MoveManifest>> {
+    let record = load_movable(session_id)?;
     // flag move before stop so stop and exiting wrapper spare children during move.
     if !claim_release(session_id, target)? {
         return Ok(None);
@@ -551,13 +537,14 @@ pub fn rollback(session_id: &str) -> Result<()> {
     )?;
     if !session::is_record_live(&record) {
         let argv = harness_resume(&record).context("harness has no native resume command")?;
-        let request = crate::commands::resume::resume_spawn_request(
+        let mut request = crate::commands::resume::resume_spawn_request(
             &record,
             argv,
             None,
             record.machine_id.clone(),
             false,
         )?;
+        request.launch.prompt_override = crate::commands::resume::interrupted_work_prompt(&record);
         // stamp relaunch time so wait_for_ready_since ignores the prior exited record.
         let relaunched_at_ms = session::now_ms();
         let id = crate::commands::spawn::spawn_one(&request)?;
@@ -938,7 +925,7 @@ fn harness_version(harness: Harness, env: BTreeMap<String, String>) -> Option<St
     (output.status.success() && !version.is_empty()).then(|| version.to_string())
 }
 
-pub fn preflight(requirements: &MoveRequirements) -> Result<PreflightReport> {
+pub fn preflight(requirements: &MoveRequirements, person: bool) -> Result<PreflightReport> {
     let home = home()?;
     let project_cwd = target_cwd(
         &requirements.cwd,
@@ -963,6 +950,10 @@ pub fn preflight(requirements: &MoveRequirements) -> Result<PreflightReport> {
     })?;
     if !cwd_metadata.is_dir() {
         bail!("move target working directory `{cwd}` is not a directory");
+    }
+    // import runs after the source stopped the agent, so a full disk has to refuse here.
+    if requirements.worktree.is_some() && !Path::new(&cwd).exists() {
+        crate::windows::WorktreeDiskGuard::resolve_for(Path::new(&cwd), person)?.check()?;
     }
     if let Ok(record) = session::load_record(&requirements.session_id)
         && session::is_record_live(&record)
@@ -1060,6 +1051,7 @@ pub fn import(
     source_machine: &str,
     session_id: &str,
     account: Option<&str>,
+    person: bool,
 ) -> Result<SessionRecord> {
     if let Ok(record) = session::load_record(session_id)
         && session::is_record_live(&record)
@@ -1182,6 +1174,7 @@ pub fn import(
             Path::new(&project_cwd),
             session_id,
             tree,
+            person,
         )?;
     }
     let mut record = None;
@@ -1620,7 +1613,7 @@ pub fn run(
         if source == target {
             continue;
         }
-        let report = request_move(&daemon, id, &target, account, false).with_context(|| {
+        let report = request_move(&daemon, id, &target, account).with_context(|| {
             if moved.is_empty() {
                 format!("move `{id}`")
             } else {
@@ -1672,9 +1665,6 @@ pub(crate) const MOVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(1_800);
 pub(crate) struct MoveToMachineBody {
     pub machine_id: String,
     pub account: Option<String>,
-    /// fresh successor replaces the session on target.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub replace: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1687,14 +1677,12 @@ fn request_move(
     session_id: &str,
     target: &str,
     account: Option<&str>,
-    replace: bool,
 ) -> Result<MoveToMachineResult> {
     daemon.post_json_with_timeout(
         &crate::commands::federated::session_path(session_id, "move-to-machine"),
         &MoveToMachineBody {
             machine_id: target.to_string(),
             account: account.map(str::to_string),
-            replace,
         },
         MOVE_REQUEST_TIMEOUT,
     )
@@ -1707,7 +1695,6 @@ pub(crate) async fn run_machine_move(
     source: &str,
     target: &str,
     account: Option<&str>,
-    replace: bool,
 ) -> Result<PreflightReport> {
     use crate::serve::resume_moved_session;
 
@@ -1720,7 +1707,6 @@ pub(crate) async fn run_machine_move(
             SessionMoveAction::Prepare {
                 session_id: id.clone(),
                 target: target.to_string(),
-                replace,
             },
         )
         .await?,
@@ -1763,7 +1749,6 @@ pub(crate) async fn run_machine_move(
         SessionMoveAction::Release {
             session_id: id.clone(),
             target: target.to_string(),
-            replace,
         },
     )
     .await;

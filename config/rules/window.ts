@@ -153,6 +153,11 @@ export function diskWaitReason(cores: number, stalled = 0): string | undefined {
   if (stalled > diskWaitLimit(cores)) return `${stalled} processes are stalled in disk wait`
 }
 
+// a heavy window that names no cores reserves half the machine, at most 16
+export function heavyCores(cores: number): number {
+  return Math.min(16, Math.max(1, Math.floor(cores / 2)))
+}
+
 export function decideWindow(state: WindowState, request: WindowRequest) {
   const machines: Record<string, Record<string, unknown>> = {}
   for (const machine of state.machines) {
@@ -161,6 +166,7 @@ export function decideWindow(state: WindowState, request: WindowRequest) {
       decision: reason ? 'wait' : 'allow',
       reason: reason ?? 'Disk wait is within heavy-work limits',
       heavy_idle_percent: 0,
+      ...(machine.load.cores ? { heavy_cores: heavyCores(machine.load.cores) } : {}),
     }
     if (request.include_quiet) {
       entry.quiet = decideQuietSchedule(state.observed_at_ms, machine.load.quiet_queue)

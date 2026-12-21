@@ -3,8 +3,11 @@
     "id": "code-commits",
     "title": "Commits",
     "symbol": "arrow.triangle.branch",
+    "place": {
+      "dashboard": "medium"
+    },
     "sources": {
-      "medium": "<Widget size=\"medium\" title=\"Commits\" symbol=\"arrow.triangle.branch\" to=\"/code\">\n  <Chart data=\"code.commits\" />\n  <List data=\"code.repos\" />\n  <MetricGrid data=\"code.stats\" />\n  <List data=\"code.agents\" title=\"Most active\" collapsed />\n</Widget>"
+      "medium": "<Widget size=\"medium\" title=\"Commits\" symbol=\"arrow.triangle.branch\" to=\"/code\">\n  <Chart data=\"code.commits\" />\n  <List data=\"code.repos\" title=\"Repos\" collapsed />\n  <MetricGrid data=\"code.stats\" />\n  <List data=\"code.agents\" title=\"Most active\" collapsed />\n</Widget>"
     },
     "data": [
       "code"
@@ -47,24 +50,38 @@
     "scope": "global"
   },
   {
-    "id": "fleet-summary",
-    "title": "Fleet",
-    "symbol": "server.rack",
+    "id": "make-a-widget",
+    "title": "Make a widget",
+    "symbol": "plus.square.on.square",
     "sources": {
-      "medium": "<Widget size=\"medium\" title=\"Fleet\" symbol=\"server.rack\" to=\"/fleet\">\n  <MetricGrid data=\"fleet.stats\" />\n  <List data=\"fleet.accounts\" title=\"Usage left\" />\n</Widget>"
+      "medium": "<Widget size=\"medium\" title=\"Make a widget\" symbol=\"plus.square.on.square\">\n  <List data=\"guide.steps\" />\n</Widget>"
     },
     "data": [
-      "fleet"
+      "guide"
     ],
     "preview": {
-      "fleet.stats": [
+      "guide.steps": [
         {
-          "label": "Fleet",
-          "value": 6,
-          "unit": "count"
+          "id": "ask",
+          "title": "Ask an agent for a widget",
+          "subtitle": "Name what you want to track: a queue, a release, a lane's progress"
+        },
+        {
+          "id": "folder",
+          "title": "It adds a plugin in .team-machine/plugins/<name>/",
+          "subtitle": "plugin.ts collects values on a schedule; the widget has one layout per size"
+        },
+        {
+          "id": "blocks",
+          "title": "Layouts use Metric, MetricGrid, Chart and List",
+          "subtitle": "preview.json holds sample values for every block"
+        },
+        {
+          "id": "add",
+          "title": "Tap Edit to add it here",
+          "subtitle": "Remove this guide once you have your own"
         }
-      ],
-      "fleet.accounts": []
+      ]
     },
     "scope": "global"
   },
@@ -72,6 +89,9 @@
     "id": "tasks-summary",
     "title": "Tasks",
     "symbol": "checklist",
+    "place": {
+      "dashboard": "medium"
+    },
     "sources": {
       "medium": "<Widget size=\"medium\" title=\"Tasks\" symbol=\"checklist\" to=\"/tasks\">\n  <Chart data=\"tasks.finished\" />\n  <MetricGrid data=\"tasks.counts\" />\n</Widget>"
     },

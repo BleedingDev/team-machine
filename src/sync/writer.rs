@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sync_core::SqlValue;
 use tokio::sync::Mutex;
@@ -118,7 +118,31 @@ pub struct SyncWriter {
     /// local rows are dropped, so no upsert that passed the check before the
     /// retirement can land a row after the drop.
     retirement: tokio::sync::RwLock<()>,
-    widget_write: Mutex<()>,
+    plugin_write: Mutex<()>,
+    plugin_changes: tokio::sync::broadcast::Sender<PluginRow>,
+}
+
+/// a plugin's latest values as one machine published them. machines copy these rows to each other,
+/// so the newest publish wins everywhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginRow {
+    pub id: String,
+    pub plugin: String,
+    pub scope: String,
+    pub machine_id: String,
+    pub values: Value,
+    pub sources: Value,
+    pub published_at_ms: i64,
+    pub run_at_ms: i64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl PluginRow {
+    // a value set by hand moves only the publish time and a failed run only the run time
+    fn written_at_ms(&self) -> i64 {
+        self.published_at_ms.max(self.run_at_ms)
+    }
 }
 
 /// the last cloud row published per `(table, key)`, as a content hash. the reconcile tick rewrites every machine, local_server and worktree row on a timer and the cloud lane charges one write unit per row, so one idle machine can exhaust the fleet's daily budget and close writes for everyone. callers coarsen jittering fields so an unchanged row is byte-identical; this memo is what acts on that.
@@ -314,7 +338,8 @@ impl SyncWriter {
             session_skills: Mutex::new(HashMap::new()),
             federated: Mutex::new(HashMap::new()),
             cloud_sent: Mutex::new(CloudSent::default()),
-            widget_write: Mutex::new(()),
+            plugin_write: Mutex::new(()),
+            plugin_changes: tokio::sync::broadcast::Sender::new(64),
             retirement: tokio::sync::RwLock::new(()),
         }
     }
@@ -525,7 +550,8 @@ impl SyncWriter {
             session_skills: Mutex::new(HashMap::new()),
             federated: Mutex::new(HashMap::new()),
             cloud_sent: Mutex::new(CloudSent::default()),
-            widget_write: Mutex::new(()),
+            plugin_write: Mutex::new(()),
+            plugin_changes: tokio::sync::broadcast::Sender::new(64),
             retirement: tokio::sync::RwLock::new(()),
         }
     }
@@ -3541,78 +3567,163 @@ impl SyncWriter {
         machine_changed || storage_changed
     }
 
-    pub(crate) async fn widget_rows(&self) -> anyhow::Result<Vec<Value>> {
-        let mut rows = self
+    pub(crate) async fn plugin_rows(&self) -> anyhow::Result<Vec<PluginRow>> {
+        let rows = self
             .engine
-            .sql(NAMESPACE, "SELECT * FROM widget_data", &[])
+            .sql(NAMESPACE, "SELECT * FROM plugin_value", &[])
             .await?;
-        for row in &mut rows {
-            for key in ["values", "sources"] {
-                if let Some(raw) = row[key].as_str() {
-                    row[key] = serde_json::from_str(raw)?;
+        rows.into_iter()
+            .map(|mut row| {
+                for key in ["values", "sources"] {
+                    if let Some(raw) = row[key].as_str() {
+                        row[key] = serde_json::from_str(raw)?;
+                    }
                 }
-            }
-        }
-        Ok(rows)
+                Ok(serde_json::from_value(row)?)
+            })
+            .collect()
     }
 
-    pub(crate) async fn publish_widget(
+    // a collector run replaces the plugin's values; a single key (`tm plugin set`)
+    // merges into them, and a failed run keeps the last values beside its error
+    pub(crate) async fn publish_plugin(
         &self,
         machine: &str,
         scope: &str,
-        widget: &str,
+        plugin: &str,
+        key: Option<&str>,
         result: Result<Value, String>,
     ) -> bool {
-        let _write = self.widget_write.lock().await;
-        let id = format!("{scope}:{widget}");
+        let _write = self.plugin_write.lock().await;
+        let id = format!("{scope}:{plugin}");
         let now = crate::events::now_ms() as i64;
-        let (values, sources, published, error) = match result {
-            Ok(data) => (
-                data["values"].clone(),
-                data.get("sources")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!([])),
-                now,
-                None,
-            ),
+        let last = if key.is_some() || result.is_err() {
+            let Ok(rows) = self.plugin_rows().await else {
+                return false;
+            };
+            rows.into_iter().find(|row| row.id == id)
+        } else {
+            None
+        };
+        let mut row = last.unwrap_or_else(|| PluginRow {
+            id,
+            plugin: plugin.to_owned(),
+            scope: scope.to_owned(),
+            machine_id: String::new(),
+            values: serde_json::json!({}),
+            sources: serde_json::json!([]),
+            published_at_ms: 0,
+            run_at_ms: now,
+            error: None,
+        });
+        row.machine_id = machine.to_owned();
+        row.error = None;
+        match (result, key) {
+            (Ok(mut data), Some(key)) => {
+                row.values[key] = data["values"][key].take();
+                row.published_at_ms = now;
+            }
+            (Ok(mut data), None) => {
+                row.values = data["values"].take();
+                if data["sources"].is_array() {
+                    row.sources = data["sources"].take();
+                }
+                row.published_at_ms = now;
+                row.run_at_ms = now;
+            }
+            (Err(error), _) => {
+                row.run_at_ms = now;
+                row.error = Some(error);
+            }
+        }
+        self.store_plugin(row, CloudAuthority::SourceOwned).await
+    }
+
+    /// keep a row another machine published unless this store already holds a newer one. its
+    /// publisher owns the cloud copy.
+    pub(crate) async fn copy_plugin(&self, row: PluginRow) -> bool {
+        let _write = self.plugin_write.lock().await;
+        let rows = match self.plugin_rows().await {
+            Ok(rows) => rows,
             Err(error) => {
-                let Ok(rows) = self.widget_rows().await else {
-                    return false;
-                };
-                let last = rows
-                    .into_iter()
-                    .find(|row| row["id"] == id)
-                    .unwrap_or_else(|| serde_json::json!({"values": {}, "sources": []}));
-                (
-                    last["values"].clone(),
-                    last["sources"].clone(),
-                    last["published_at_ms"].as_i64().unwrap_or(0),
-                    Some(error),
-                )
+                tracing::error!("sync writer: read plugin values failed: {error:#}");
+                return false;
             }
         };
-        self.upsert(
-            Upsert {
-                table: "widget_data",
-                key: "id",
-                insert_only: &[],
-                frozen_by: None,
-                cloud_authority: CloudAuthority::SourceOwned,
-                rows: vec![vec![
-                    ("id", text(&id)),
-                    ("widget", text(widget)),
-                    ("scope", text(scope)),
-                    ("machine_id", text(machine)),
-                    ("values", values),
-                    ("sources", sources),
-                    ("published_at_ms", int(published)),
-                    ("run_at_ms", int(now)),
-                    ("error", opt_text(error.as_deref())),
-                ]],
-            },
-            "publish widget",
-        )
-        .await
+        if rows
+            .iter()
+            .any(|held| held.id == row.id && held.written_at_ms() >= row.written_at_ms())
+        {
+            return true;
+        }
+        self.store_plugin(row, CloudAuthority::StoreOnly).await
+    }
+
+    async fn store_plugin(&self, row: PluginRow, cloud_authority: CloudAuthority) -> bool {
+        let stored = self
+            .upsert(
+                Upsert {
+                    table: "plugin_value",
+                    key: "id",
+                    insert_only: &[],
+                    frozen_by: None,
+                    cloud_authority,
+                    rows: vec![vec![
+                        ("id", text(&row.id)),
+                        ("plugin", text(&row.plugin)),
+                        ("scope", text(&row.scope)),
+                        ("machine_id", text(&row.machine_id)),
+                        ("values", row.values.clone()),
+                        ("sources", row.sources.clone()),
+                        ("published_at_ms", int(row.published_at_ms)),
+                        ("run_at_ms", int(row.run_at_ms)),
+                        ("error", opt_text(row.error.as_deref())),
+                    ]],
+                },
+                "store plugin values",
+            )
+            .await;
+        if stored {
+            // no receiver means no machine is connected
+            let _ = self.plugin_changes.send(row);
+        }
+        stored
+    }
+
+    /// send every wanted plugin row down a federation link, then each later change, until the link
+    /// closes. a link that falls behind starts over from the store.
+    pub(crate) async fn feed_plugins<M>(
+        &self,
+        link: tokio::sync::mpsc::Sender<M>,
+        wanted: impl Fn(&PluginRow) -> bool,
+        frame: impl Fn(PluginRow) -> M,
+    ) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut changes = self.plugin_changes.subscribe();
+        loop {
+            match self.plugin_rows().await {
+                Ok(rows) => {
+                    for row in rows.into_iter().filter(&wanted) {
+                        if link.send(frame(row)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!("plugin feed: read values failed: {error:#}"),
+            }
+            loop {
+                match changes.recv().await {
+                    Ok(row) if wanted(&row) => {
+                        if link.send(frame(row)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        }
     }
 
     pub(crate) async fn read_machine_resources(&self) -> FleetResourceHistory {
@@ -3873,11 +3984,11 @@ impl SyncWriter {
             ("agent_catalog", json(target.agent_catalog)),
             ("workflow_catalog", json(target.workflow_catalog)),
             (
-                "widget_catalog",
-                if target.widget_catalog.is_empty() {
+                "plugin_catalog",
+                if target.plugin_catalog.is_empty() {
                     Value::Null
                 } else {
-                    json(&target.widget_catalog)
+                    json(&target.plugin_catalog)
                 },
             ),
         ];
@@ -5398,7 +5509,7 @@ pub struct MachineConfigCatalogUpsert<'a> {
     pub project_id: Option<&'a str>,
     pub agent_catalog: &'a crate::agents::AgentCatalog,
     pub workflow_catalog: &'a crate::config_engine::WorkflowCatalog,
-    pub widget_catalog: &'a [Value],
+    pub plugin_catalog: &'a [Value],
     pub fleet_configuration: Option<&'a crate::fleet_policies::FleetConfiguration>,
 }
 

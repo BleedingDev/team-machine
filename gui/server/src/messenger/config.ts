@@ -76,7 +76,7 @@ export function parseMessengerConfig(value: unknown): MessengerConfig {
       if (!/^[a-z0-9][a-z0-9_-]*$/.test(account.id) || ids.has(account.id)) throw new Error('invalid or duplicate Slack id')
       if (raw.owner !== undefined) {
         if (typeof raw.owner !== 'string' || !/^[UW][A-Z0-9]+$/.test(raw.owner)) throw new Error('invalid Slack owner member ID')
-        if (account.allowChannelPosts || Object.keys(account.channelAgents).length) throw new Error('Slack owner account needs a private DM')
+        if (account.allowChannelPosts || (isRecord(raw.channelAgents) && Object.keys(raw.channelAgents).length)) throw new Error('Slack owner account needs a private DM')
         account.owner = raw.owner
       }
       if (!account.botToken.startsWith('xoxb-') || !account.appToken.startsWith('xapp-')) throw new Error('invalid Slack token type')
@@ -160,8 +160,8 @@ function channelAgents(value: unknown): SlackAccountConfig['channelAgents'] {
     if (!Array.isArray(bindings) || !bindings.length) throw new Error('Slack channel needs a binding')
     const handles = new Set<string | undefined>()
     const targets = new Set<string>()
-    out[channel] = bindings.map((binding: unknown) => {
-      if (!isRecord(binding) || Object.keys(binding).some((key) => !['session', 'mention', 'allowChannelPosts'].includes(key))) {
+    const recipients = bindings.flatMap((binding: unknown): SlackBinding[] => {
+      if (!isRecord(binding) || Object.keys(binding).some((key) => !['session', 'mention', 'allowChannelPosts', 'postFrom'].includes(key))) {
         throw new Error('invalid Slack binding')
       }
       const { session, mention, allowChannelPosts } = binding
@@ -170,11 +170,20 @@ function channelAgents(value: unknown): SlackAccountConfig['channelAgents'] {
       }
       if (mention !== undefined && (typeof mention !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(mention))) throw new Error('invalid Slack mention handle')
       if (allowChannelPosts !== undefined && typeof allowChannelPosts !== 'boolean') throw new Error('invalid Slack posting grant')
-      if (handles.has(mention) || targets.has(session)) throw new Error('duplicate Slack handle or session')
-      handles.add(mention)
+      if (targets.has(session)) throw new Error('duplicate Slack session')
       targets.add(session)
-      return { session, mention, allowChannelPosts }
+      if (binding.postFrom !== undefined) {
+        if (typeof binding.postFrom !== 'string' || !/^mc-[a-zA-Z0-9_-]{0,157}$/.test(binding.postFrom) ||
+          mention !== undefined || allowChannelPosts !== true || session.includes(':')) {
+          throw new Error('invalid post-only Slack binding')
+        }
+        return []
+      }
+      if (handles.has(mention)) throw new Error('duplicate Slack handle')
+      handles.add(mention)
+      return [{ session, mention, allowChannelPosts }]
     })
+    if (recipients.length) out[channel] = recipients
   }
   return out
 }

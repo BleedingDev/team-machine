@@ -38,7 +38,7 @@ impl<'a> LaunchRole<'a> {
         }
     }
 
-    fn rule(self, machine: &MachinePolicy) -> Option<&LaunchAdmissionRule> {
+    pub(crate) fn rule(self, machine: &MachinePolicy) -> Option<&LaunchAdmissionRule> {
         let rules = &machine.admission_by_role;
         let matched = match self {
             Self::Human => rules.get("human").or_else(|| rules.get("owner")),
@@ -202,9 +202,26 @@ pub(crate) struct PlacementRequest {
     /// console is at the login window cannot take it.
     #[serde(default)]
     pub requires_console_aqua: bool,
+    /// the launch's project runs iOS simulators (`launch.requires_simulators`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_simulators: bool,
+}
+
+/// what a launch needs from the machine itself, beyond capacity.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LaunchNeeds {
+    pub console_aqua: bool,
+    pub simulators: bool,
 }
 
 impl PlacementRequest {
+    pub(crate) fn needs(&self) -> LaunchNeeds {
+        LaunchNeeds {
+            console_aqua: self.requires_console_aqua,
+            simulators: self.requires_simulators,
+        }
+    }
+
     fn named_account(&self) -> Option<&str> {
         self.account
             .as_deref()
@@ -357,7 +374,7 @@ pub(crate) fn rank_for_person(
                 candidate.load.as_ref(),
                 candidate.last_seen_ms,
                 &machine,
-                request.requires_console_aqua,
+                request.needs(),
                 now_ms,
                 false,
                 LaunchRole::Human,
@@ -509,7 +526,7 @@ pub(crate) fn rank_decided(
                     candidate.load.as_ref(),
                     candidate.last_seen_ms,
                     &machine,
-                    request.requires_console_aqua,
+                    request.needs(),
                     state.observed_at_ms,
                     shell == "local",
                     role,
@@ -664,7 +681,7 @@ pub(crate) fn verify_launch_safety(
     load: Option<&MachineLoad>,
     last_seen_ms: u64,
     policy: &crate::config_engine::MachinePolicy,
-    requires_console_aqua: bool,
+    needs: LaunchNeeds,
     now_ms: u64,
 ) -> Result<(), String> {
     verify_launch_safety_for(
@@ -672,7 +689,7 @@ pub(crate) fn verify_launch_safety(
         load,
         last_seen_ms,
         policy,
-        requires_console_aqua,
+        needs,
         now_ms,
         true,
         LaunchRole::Default,
@@ -691,7 +708,7 @@ pub(crate) fn verify_launch_safety_for(
     load: Option<&MachineLoad>,
     last_seen_ms: u64,
     policy: &crate::config_engine::MachinePolicy,
-    requires_console_aqua: bool,
+    needs: LaunchNeeds,
     now_ms: u64,
     local_execution: bool,
     role: LaunchRole<'_>,
@@ -723,7 +740,11 @@ pub(crate) fn verify_launch_safety_for(
     if let Some(reason) = local_execution
         .then(|| quiet_refusal(load, now_ms))
         .flatten()
-        .or_else(|| console_aqua_refusal(requires_console_aqua, load.console_aqua))
+        .or_else(|| console_aqua_refusal(needs.console_aqua, load.console_aqua))
+        .or_else(|| {
+            (needs.simulators && policy.simulators == Some(0))
+                .then(|| "the project needs iOS simulators and this machine runs none".into())
+        })
     {
         return Err(reason);
     }
@@ -800,7 +821,7 @@ pub(crate) fn capacity_score_with_pools(
     now_ms: u64,
     source_machine_id: &str,
     explicit_machine: Option<&str>,
-    requires_console_aqua: bool,
+    needs: LaunchNeeds,
 ) -> Result<(f64, String), String> {
     capacity_score_with_pools_for(
         candidate,
@@ -810,7 +831,7 @@ pub(crate) fn capacity_score_with_pools(
         now_ms,
         source_machine_id,
         explicit_machine,
-        requires_console_aqua,
+        needs,
         true,
         LaunchRole::Default,
     )
@@ -825,7 +846,7 @@ fn capacity_score_with_pools_for(
     now_ms: u64,
     source_machine_id: &str,
     explicit_machine: Option<&str>,
-    requires_console_aqua: bool,
+    needs: LaunchNeeds,
     local_execution: bool,
     role: LaunchRole<'_>,
 ) -> Result<(f64, String), String> {
@@ -850,7 +871,7 @@ fn capacity_score_with_pools_for(
         candidate.load.as_ref(),
         candidate.last_seen_ms,
         &machine,
-        requires_console_aqua,
+        needs,
         now_ms,
         local_execution,
         role,

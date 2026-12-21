@@ -198,8 +198,8 @@ Placement, windows, disk floors, execution targets, machine overrides and the en
 | `execution_targets` | map<string, object> |  |
 | `group_permissions` | map<string, string> | Default: `{}` |
 | `lane_profile` | string | Default profile instructions for a launch with an inferred lane and no explicit profile. |
-| `launch` | object | Fields: `prepare_timeout_secs`, `runner_decide_providers` |
-| `load_governor` | object | Fields: `tick_ms`, `enabled`, `heavy_classes`, `shared_lock_dirs`, `protect`, `pass_through` |
+| `launch` | object | Fields: `prepare_timeout_secs`, `runner_decide_providers`, `simulator_repos` |
+| `load_governor` | object | Fields: `tick_ms`, `enabled`, `heavy_jobs`, `shared_lock_dirs`, `protect`, `pass_through` |
 | `machine_pools` | map<string, object> |  |
 | `machines` | map<string, object> |  |
 | `model_permission_floor_groups` | string[] | Groups whose model permission can raise a launch's selected permission set. |
@@ -290,13 +290,14 @@ Automatic `tm run` job routing. Empty is neutral: no dispatcher is invoked and a
 | --- | --- | --- |
 | `prepare_timeout_secs` | integer | upper bound on launch preparation before a session record exists. |
 | `runner_decide_providers` | string[] | account providers whose launches ask the `runner-select` rule. |
+| `simulator_repos` | string[] | repositories (checkout directory names) whose sessions run iOS simulators: placement skips a machine whose policy allows none. |
 
 #### `load_governor`
 
 | Key | Type | Notes |
 | --- | --- | --- |
 | `enabled` | boolean | Default: `false` |
-| `heavy_classes` | string[] | Default: `[]` |
+| `heavy_jobs` | object[] | kinds of process the governor may pause, each named by the first class whose rule matches; empty governs no class. |
 | `pass_through` | object[] | commands that stay runnable while the work beneath them remains governable (a CI runner, a transport carrier, an editor). |
 | `protect` | object[] | commands that stay runnable, with their ancestors and descendants (a capture that must keep its timing, an interactive host). |
 | `shared_lock_dirs` | string[] | directories of generation-numbered shared locks (`NNN.owner`, `NNN.child.*`, `NNN.released`). a job holding one is never paused. (default: `[]`) |

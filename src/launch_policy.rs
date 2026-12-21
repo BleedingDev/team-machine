@@ -417,7 +417,7 @@ pub(crate) fn select_local_shell(
             local.load.as_ref(),
             local.last_seen_ms,
             &policy,
-            choice.requires_console_aqua,
+            choice.needs(),
             state.observed_at_ms,
             local_execution,
             role,

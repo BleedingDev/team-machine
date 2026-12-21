@@ -33,6 +33,10 @@ import Foundation
       if let error = lines.first(where: { $0.hasPrefix(prefix) }) {
         return String(error.dropFirst(prefix.count))
       }
+      // Bun reports a thrown error as `TypeError: …` after a source excerpt, not on the first line
+      if let thrown = lines.first(where: { $0.range(of: #"^\w*Error: "#, options: .regularExpression) != nil }) {
+        return String(thrown)
+      }
       return lines.first.map(String.init)
         ?? "The Team Machine service exited with code \(process.terminationStatus)."
     }.value

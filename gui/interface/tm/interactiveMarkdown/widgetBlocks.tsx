@@ -10,6 +10,7 @@ import { column, fill, row, singleLine, textSize } from '~/interface/layout'
 import { OverviewCard, OverviewStat, OverviewStats } from '../OverviewCard'
 import { Segmented } from '../shellParts'
 import { useWidgetInstance } from '../widgets/widgetData'
+import { openDockRoute } from '../mobile/next/DockSheet'
 import { rowTitleText, statusDetail, useWidgetAction, useWidgetOpen } from '../widgets/widgetTargets'
 
 // web and macOS: the widget tags drawn with the overview card the tabs use,
@@ -25,18 +26,22 @@ export function Widget({ size, title, to, children }: { size?: string; title?: s
   const parts = Children.toArray(children).filter((child) => typeof child !== 'string')
   const freshness = instance?.freshness
   const compact = size === 'tiny' || size === 'small'
-  const content = (
-    <OverviewCard stretch={compact}>
+  const figures = (
+    <>
       {freshness?.dim ? <div {...dimmed}>{parts}</div> : parts}
       {freshness && !compact ? <FreshnessLine freshness={freshness} /> : null}
-    </OverviewCard>
+    </>
   )
+  // a placed widget sits on the page under its title; a page's own summary keeps its card
+  const content = frame === 'titled' && title
+    ? <div {...bare}>{figures}</div>
+    : <OverviewCard stretch={compact}>{figures}</OverviewCard>
   if (frame === 'card') return <div {...cardBox}>{content}</div>
   if (frame === 'ground' || !title) return content
   const openTarget = useWidgetOpen()
   const target = instance?.definition.to
   const open = to
-    ? () => (to.startsWith('https:') ? void openExternalUrl(to) : router.navigate(to as Href))
+    ? () => (to.startsWith('https:') ? void openExternalUrl(to) : openDockRoute(to) || router.navigate(to as Href))
     : target ? () => openTarget(target) : undefined
   // tiny and small have no room for the line, so a non-fresh state marks the title
   const mark = compact && freshness && freshness.state !== 'fresh' && freshness.state !== 'waiting' ? freshness : undefined
@@ -215,7 +220,7 @@ function WidgetRow({ entry, compact }: { entry: WidgetRowData; compact: boolean 
         {entry.trailing && !status ? <span {...rowTrailing}>{entry.trailing}</span> : null}
       </div>
       {status && statusDetail(entry) ? <span {...rowSubtitle}>{statusDetail(entry)}</span> : null}
-      {compact && detail ? <span {...rowSubtitle}>{detail}</span> : null}
+      {compact && !status && detail ? <span {...rowSubtitle}>{detail}</span> : null}
       {!compact && entry.progress !== undefined ? (
         <div {...track}>
           <div {...trackFill} style={{ width: `${Math.max(4, Math.round(entry.progress * 100))}%` }} />
@@ -298,6 +303,7 @@ function RowsSkeleton({ count }: { count: number }) {
 // a page's summary card, inset from the list beside it
 const cardBox = style(column, { padding: 'var(--c-space-3) var(--c-space-3) var(--c-space-2)' })
 const titled = style(column, { gap: 'var(--c-space-2)', flexGrow: 1 })
+const bare = style(column, { gap: 'var(--c-space-3)', flexGrow: 1 })
 const heading = style(textSize[2], singleLine, row, {
   alignSelf: 'flex-start',
   alignItems: 'center',

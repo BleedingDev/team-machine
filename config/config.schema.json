@@ -896,12 +896,12 @@
           "type": "boolean",
           "default": false
         },
-        "heavy_classes": {
+        "heavy_jobs": {
+          "description": "kinds of process the governor may pause, each named by the first class\nwhose rule matches; empty governs no class.",
           "type": "array",
           "items": {
-            "type": "string"
-          },
-          "default": []
+            "$ref": "#/$defs/HeavyJobClass"
+          }
         },
         "shared_lock_dirs": {
           "description": "directories of generation-numbered shared locks (`NNN.owner`,\n`NNN.child.*`, `NNN.released`). a job holding one is never paused.",
@@ -926,6 +926,32 @@
           }
         }
       }
+    },
+    "HeavyJobClass": {
+      "type": "object",
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "deadline_bound": {
+          "description": "paused last: work whose own timers fail while frozen, such as tests.",
+          "type": "boolean"
+        },
+        "simulator": {
+          "description": "processes running under a simulator runtime belong to this class and to no other.",
+          "type": "boolean"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProcessRule"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ]
     },
     "ProcessRule": {
       "description": "one process match: every regex given must hold. `command` matches the\nlowercased executable basename, `args` the whole command line, and\n`unless_command` excludes basenames.",
@@ -1034,6 +1060,13 @@
         },
         "runner_decide_providers": {
           "description": "account providers whose launches ask the `runner-select` rule.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "simulator_repos": {
+          "description": "repositories (checkout directory names) whose sessions run iOS simulators: placement skips a\nmachine whose policy allows none.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1239,6 +1272,15 @@
         },
         "heavy_memory_mib": {
           "description": "memory (MiB) heavy grants may reserve together; absent never gates.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "heavy_unsized_memory_mib_per_core": {
+          "description": "memory (MiB) per requested core an unsized heavy grant reserves against\n`heavy_memory_mib`; absent reserves the whole budget, so unsized heavy jobs run alone.",
           "type": [
             "integer",
             "null"
@@ -4537,12 +4579,6 @@
           "items": {
             "$ref": "#/$defs/CommandPlacementRule"
           }
-        },
-        "route_mac_builds": {
-          "type": [
-            "boolean",
-            "null"
-          ]
         }
       }
     },
@@ -4561,6 +4597,22 @@
         },
         "placement": {
           "$ref": "#/$defs/WindowCommandPlacement"
+        },
+        "reason": {
+          "description": "why a `local` command stays on this machine, printed when it takes a heavy window.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "requires": {
+          "description": "what the machine running the command must have; admission and placement refuse one without it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostRequirement"
+          },
+          "default": []
         }
       },
       "required": [
@@ -4584,7 +4636,7 @@
           "const": "probe"
         },
         {
-          "description": "needs macOS developer tools from checkout alone; any eligible Mac can run it.",
+          "description": "needs macOS developer tools; any eligible Mac can run it unless it names a path outside the checkout.",
           "type": "string",
           "const": "mac"
         },
@@ -4597,6 +4649,25 @@
           "description": "bounded utility: runs in place without a quiet or heavy window.",
           "type": "string",
           "const": "exempt"
+        },
+        {
+          "description": "runs until stopped, so it takes no window: a grant for it would never drain.",
+          "type": "string",
+          "const": "server"
+        }
+      ]
+    },
+    "HostRequirement": {
+      "oneOf": [
+        {
+          "description": "a logged-in macOS console session.",
+          "type": "string",
+          "const": "console"
+        },
+        {
+          "description": "the macOS Screen Recording grant for the installed agent.",
+          "type": "string",
+          "const": "screen_recording"
         }
       ]
     },

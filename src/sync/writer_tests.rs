@@ -1937,3 +1937,60 @@ async fn an_inbox_answer_seeds_the_row_and_a_reprojection_restores_it() {
     assert_eq!(restored["answer"], json!(null));
     assert_eq!(restored["answered_at_ms"], json!(null));
 }
+
+#[tokio::test]
+async fn plugin_values_reach_every_machine_and_the_newest_publish_wins() {
+    let (publisher, coordinator, viewer) = (Store::open(), Store::open(), Store::open());
+    let values = |count: u64| {
+        Ok(json!({"values": {"counts": [{"label": "Online", "value": count, "unit": "count"}]}}))
+    };
+    let shown = async |store: &Store| {
+        let rows = store.writer.plugin_rows().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        (
+            rows[0].machine_id.clone(),
+            rows[0].values["counts"][0]["value"].as_u64().unwrap(),
+        )
+    };
+    assert!(
+        publisher
+            .writer
+            .publish_plugin("mc-publisher", "global", "fleet", None, values(1))
+            .await
+    );
+
+    // one link up to the coordinator and one down to the viewer, filtered as the daemon does
+    let (up, mut from_publisher) = tokio::sync::mpsc::channel(8);
+    let (down, mut from_coordinator) = tokio::sync::mpsc::channel(8);
+    let feeds = async {
+        tokio::join!(
+            publisher
+                .writer
+                .feed_plugins(up, |row| row.machine_id == "mc-publisher", |row| row),
+            coordinator
+                .writer
+                .feed_plugins(down, |row| row.machine_id != "mc-viewer", |row| row),
+        )
+    };
+    let checks = async {
+        let first = from_publisher.recv().await.unwrap();
+        assert!(coordinator.writer.copy_plugin(first.clone()).await);
+        let copied = from_coordinator.recv().await.unwrap();
+        assert!(viewer.writer.copy_plugin(copied).await);
+        assert_eq!(shown(&viewer).await, ("mc-publisher".to_owned(), 1));
+
+        // the viewer's machine publishes later, so a replayed older row must not replace it
+        assert!(
+            viewer
+                .writer
+                .publish_plugin("mc-viewer", "global", "fleet", None, values(2))
+                .await
+        );
+        assert!(viewer.writer.copy_plugin(first).await);
+        assert_eq!(shown(&viewer).await, ("mc-viewer".to_owned(), 2));
+    };
+    tokio::select! {
+        _ = feeds => panic!("a feed ended while its link was open"),
+        _ = checks => {}
+    }
+}

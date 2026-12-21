@@ -422,7 +422,7 @@ export type ApiWorkflowStartBody = {
 }
 export type ApiWidgetActionBody = {
   scope: string
-  widget: string
+  plugin: string
   action: string
   args: Record<string, string>
 }
@@ -1275,7 +1275,7 @@ export class TeamMachineClient {
 
   // runs a widget's declared action script on this daemon
   async runWidgetAction(body: ApiWidgetActionBody) {
-    return this.post<Record<string, never>>('/api/widgets/actions', body)
+    return this.post<Record<string, never>>('/api/plugins/actions', body)
   }
 
   async scanLocalServers() {

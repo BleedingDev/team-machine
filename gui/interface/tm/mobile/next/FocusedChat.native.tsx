@@ -200,6 +200,9 @@ const BOARD_MIN = DOCK_SHEET_MIN
 // a chat opened after that starts with the board down on the same filter.
 type SavedBoard = { detent: 'min' | 'medium' | 'large'; view: BoardView; feedFilter: FeedFilter }
 type StoredBoard = Omit<SavedBoard, 'feedFilter'> & { feedFilter: FeedFilter | 'shares' | 'agents' }
+const BOARD_ROUTES: Record<string, BoardView> = {
+  '/dashboard': 'dashboard', '/tasks': 'tasks', '/code': 'code', '/fleet': 'machines', '/feed': 'feed',
+}
 const DEFAULT_BOARD: SavedBoard = { detent: 'min', view: 'sessions', feedFilter: 'chat' }
 const FEED_FILTER_IDS = ['all', 'chat', 'needs-you', 'shares', 'agents', 'saved'] as const
 const savedBoard = uiState<StoredBoard>('board', DEFAULT_BOARD, (stored): stored is StoredBoard => {
@@ -435,7 +438,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
   const [familyVisit, setFamilyVisit] = useState(0)
   const openBoard = useCallback((target: ChatBoardTarget) => {
     startTransition(() => {
-      setDetent('medium')
+      setDetent('large')
       if (target === 'family') {
         setFamilyVisit((visit) => visit + 1)
         setView('sessions')
@@ -450,7 +453,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
     void One.Haptics.selection()
     lowerBoard()
   }, [lowerBoard])
-  // a view's icon raises the resting sheet to medium, the open view's icon
+  // a view's icon raises the resting sheet full height, the open view's icon
   // lowers it again, and another view's keeps the sheet's height.
   const pressView = useCallback((next: BoardView) => {
     if (detent === BOARD_MIN) setView(next)
@@ -460,13 +463,21 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
       void One.Haptics.selection()
       // raise the sheet on the selected pane in the same commit.
       startTransition(() => {
-        setDetent((current) => (current !== BOARD_MIN && next === view ? BOARD_MIN : current === BOARD_MIN ? 'medium' : current))
+        setDetent((current) => (current !== BOARD_MIN && next === view ? BOARD_MIN : current === BOARD_MIN ? 'large' : current))
         setFamilyVisit(0)
         setView(next)
       })
     },
     [view],
   )
+  const openBoardRoute = useCallback((route: string) => {
+    const target = BOARD_ROUTES[route]
+    if (!target) return false
+    setFamilyVisit(0)
+    setView(target)
+    setDetent('large')
+    return true
+  }, [])
   // handoff and child sessions open in the shared sibling sheet. on phones the
   // sheet nests inside the board sheet's content: a second SwiftUI sheet beside
   // the presented board never presents (UIKit drops it and the binding syncs
@@ -598,7 +609,7 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
       {isRetro ? <Stack.Screen options={retroChatHeader} /> : null}
       {isChrome ? <ChromeDisplayBezel /> : null}
       {dockShown && !customDock ? (
-        <DockSheetContent name="chat">
+        <DockSheetContent name="chat" openRoute={openBoardRoute}>
           <StartupDockLayout.Provider value={startup ? onDockLayout : undefined}>
             <DockPressStart.Provider value={pressView}>
               <NextBoardHost
@@ -922,9 +933,12 @@ const ConnectedSessionFeed = memo(function ConnectedSessionFeed({
   const conversation = useTeamMachineConversation()
   const phoneChatRead = usePhoneChatRead()
   const prepared = phoneChatRead?.sessionId === sessionId
-  const reportPreparedLayout = useCallback(() => {
-    preparePhoneChatCard(sessionId, 'ready')
-  }, [sessionId])
+  useLayoutEffect(() => {
+    // a release can arrive after commit but before the list reports its size.
+    if (prepared && !phoneChatRead.opening && conversation.initialWindowReady) {
+      preparePhoneChatCard(sessionId, 'ready')
+    }
+  }, [conversation.initialWindowReady, phoneChatRead, prepared, sessionId])
   const sessionLoaded = useSessionConversationLoaded(sessionId)
   const animateOpening = One.platform === 'ios' && !sessionId.startsWith('pending-session-')
   const navigation = useNavigation()
@@ -966,8 +980,6 @@ const ConnectedSessionFeed = memo(function ConnectedSessionFeed({
       keyboardDockedComposerHeight={keyboardDockedComposerHeight}
       followComposerGrowth={followComposerGrowth}
       animateOpening={animateOpening}
-      onPreparedLayout={prepared && !phoneChatRead.opening
-        ? reportPreparedLayout : undefined}
       loaded={showEmpty || (animateOpening
         ? !entering && (prepared || selected) && conversation.initialWindowReady
         : sessionLoaded)}

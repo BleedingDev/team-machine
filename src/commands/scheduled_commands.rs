@@ -124,6 +124,20 @@ fn run_once(id: &str) -> Result<i32> {
         setup.id,
         entry.options().machines.join(", "),
     );
+    if entry.options().messenger.is_some() {
+        let client = crate::commands::federated::DaemonClient::load()?;
+        let timeout = entry
+            .options()
+            .timeout
+            .map_or(300, |timeout| timeout.0.as_secs());
+        let detail: String = client.post_json_with_timeout(
+            "/api/schedules/run",
+            &serde_json::json!({ "id": entry.key }),
+            std::time::Duration::from_secs(timeout.saturating_add(30)),
+        )?;
+        println!("{detail}");
+        return Ok(0);
+    }
     let stamps = scheduled_commands::last_run_path()?;
     let mut store = scheduled_commands::LastRunStore::open(&stamps);
     let report = scheduled_commands::fire_entry(entry, &setup.label, &setup.id, &mut store, true)?;

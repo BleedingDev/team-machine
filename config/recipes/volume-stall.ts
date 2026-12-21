@@ -112,7 +112,7 @@ function consentExpiries(text: string): Map<number, number> | undefined {
   return complete ? byPid : undefined
 }
 
-export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume[]) => void, lost?: (mount: string) => void) => {
+export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume[]) => void, lost?: (mount: string) => void, returned?: (mount: string) => void) => {
   const report = join(ctx.stateDir, 'stalled-volumes.json')
   const temp = `${report}.${process.pid}.tmp`
   const reports = Bun.file(report)
@@ -240,6 +240,16 @@ export default (async ({ ctx, events, state }, recovered?: (paths: StalledVolume
       for (const path of previous) {
         if (required.includes(path) && !present.includes(path)) lost(path)
       }
+      // a drive that comes back as the same APFS volume proves its loss was transient.
+      const ids = state.get<Record<string, string>>('volume-ids') ?? {}
+      const check = present.filter(path => !previous.includes(path) || ids[path] === undefined)
+      for (const path of check) {
+        const id = /Volume UUID:\s+(\S+)/.exec(await command(['/usr/sbin/diskutil', 'info', path]))?.[1]
+        if (id === undefined) continue
+        if (ids[path] === id) returned?.(path)
+        else ids[path] ??= id
+      }
+      if (check.length) state.put('volume-ids', ids)
       if (previous.length !== present.length || present.some(path => !previous.includes(path))) {
         state.put('mounted-external', present)
       }

@@ -81,6 +81,11 @@ async function readPhoneFrameworkPin(appRepo: string, appSHA: string) {
   return pin
 }
 
+/** Team Machine main moved during a pin sync; the next round syncs the newer head. */
+export class AppAdvanced extends Error {
+  constructor(pin: string) { super(`Team Machine main advanced while syncing framework pin ${pin}`) }
+}
+
 async function promotePhoneFramework(appRepo: string, appSHA: string, repo: string, branch: string, tip: string, pin: string) {
   // contrast lands on one landing branch that is promoted to main, so a pin is on one of the two
   const { stdout } = await gitRemote(repo, ['ls-remote', 'origin', 'refs/heads/main', 'refs/heads/landing'])
@@ -106,7 +111,7 @@ async function promotePhoneFramework(appRepo: string, appSHA: string, repo: stri
   ], { cwd: repo, encoding: 'utf8', timeout: 45_000, env: { ...gitEnv, ...(date && { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }) } })
   const next = commit.trim()
   const [latestApp] = await remoteHeads(appRepo, 'main')
-  if (latestApp !== appSHA) throw new Error(`Team Machine main advanced while syncing framework pin ${pin}`)
+  if (latestApp !== appSHA) throw new AppAdvanced(pin)
   // remote builders fetch by commit, so the merge goes to the showcase branch; it extends the tip, so the push fast-forwards
   await gitRemote(repo, ['push', '--quiet', 'origin', `${next}:refs/heads/${branch}`])
   console.log(`Built ${next} on ${branch} for Team Machine ${appSHA} using Contrast ${required} from ${authority}`)

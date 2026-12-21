@@ -10,20 +10,21 @@ use super::{federated::DaemonClient, workflow};
 use crate::config_engine::ConfigScope;
 
 #[derive(clap::Subcommand, Debug, Clone)]
-pub enum WidgetCommand {
-    /// Publish values from a JSON file or stdin.
+pub enum PluginCommand {
+    /// Set one of a plugin's values, as JSON, keeping its other values.
     Set {
-        id: String,
+        plugin: String,
+        key: String,
+        /// The value as JSON; `-` reads it from stdin.
+        value: String,
         #[arg(long)]
         project: Option<String>,
-        #[arg(long, default_value = "-")]
-        file: PathBuf,
     },
-    /// Show the widget catalog or one widget's latest data.
-    Show { id: Option<String> },
-    /// Run a collector once on this machine.
+    /// Show the plugin catalog or one plugin's latest values.
+    Show { plugin: Option<String> },
+    /// Run a plugin's collector once on this machine.
     Run {
-        id: String,
+        plugin: String,
         #[arg(long)]
         publish: bool,
     },
@@ -33,14 +34,17 @@ pub enum WidgetCommand {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Publication {
     pub scope: String,
-    pub widget: String,
+    pub plugin: String,
+    // a single value set from the command line, merged into the plugin's other values
+    #[serde(default)]
+    pub key: Option<String>,
     pub result: Result<Value, String>,
 }
 
 struct Entry {
     scope: String,
     cwd: PathBuf,
-    widget: crate::tree::Widget,
+    plugin: crate::tree::Plugin,
 }
 
 fn catalog() -> Result<Vec<Entry>> {
@@ -49,9 +53,9 @@ fn catalog() -> Result<Vec<Entry>> {
                    cwd: PathBuf,
                    snapshot: &crate::config_engine::EffectiveConfigSnapshot,
                    kind| {
-        if let Some(widgets) = snapshot.widgets.get(&kind) {
-            entries.extend(widgets.iter().cloned().map(|widget| Entry {
-                widget,
+        if let Some(plugins) = snapshot.plugins.get(&kind) {
+            entries.extend(plugins.iter().cloned().map(|plugin| Entry {
+                plugin,
                 scope: scope.clone(),
                 cwd: cwd.clone(),
             }));
@@ -64,22 +68,23 @@ fn catalog() -> Result<Vec<Entry>> {
         &global,
         ConfigScope::Global,
     );
-    for project in widget_projects()? {
+    for project in plugin_projects()? {
+        let scope = crate::projects::fleet_project_id(&project);
         let cwd = PathBuf::from(project.git_root.unwrap_or(project.cwd));
         if let Ok(snapshot) = crate::config_engine::runtime_snapshot(&cwd) {
-            add(project.project_id, cwd, &snapshot, ConfigScope::Project);
+            add(scope, cwd, &snapshot, ConfigScope::Project);
         }
     }
     Ok(entries)
 }
 
-pub(crate) fn widget_projects() -> Result<Vec<crate::projects::ProjectRecord>> {
+pub(crate) fn plugin_projects() -> Result<Vec<crate::projects::ProjectRecord>> {
     let machine = crate::machine::Machine::load_or_init()?;
     Ok(crate::projects::configured_projects(Some(machine.id()))
         .into_iter()
         .filter(|project| {
             std::path::Path::new(project.git_root.as_ref().unwrap_or(&project.cwd))
-                .join(".team-machine/widgets")
+                .join(".team-machine/plugins")
                 .is_dir()
         })
         .collect())
@@ -89,13 +94,13 @@ pub(crate) fn validate(request: Publication) -> Result<Publication> {
     let entry = catalog()?
         .into_iter()
         .find(|entry| {
-            entry.scope == request.scope && entry.widget.definition["id"] == request.widget
+            entry.scope == request.scope && entry.plugin.definition["id"] == request.plugin
         })
-        .context("unknown widget or scope")?;
+        .context("unknown plugin or scope")?;
     let result = match request.result {
         Ok(data) => Ok(crate::scripts::run_module_json(
-            &crate::scripts::package_dir()?.join("src/widgets.ts"),
-            json!({"data": data, "actions": entry.widget.definition["actions"], "kinds": entry.widget.kinds}),
+            &crate::scripts::package_dir()?.join("src/plugins.ts"),
+            json!({"data": data, "actions": entry.plugin.definition["actions"], "kinds": entry.plugin.kinds}),
             Duration::from_secs(5),
         )?),
         Err(error) => Err(error.chars().take(1024).collect()),
@@ -107,23 +112,23 @@ pub(crate) fn validate(request: Publication) -> Result<Publication> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ActionRequest {
     scope: String,
-    widget: String,
+    plugin: String,
     action: String,
     args: std::collections::BTreeMap<String, String>,
 }
 
-// a row's action runs its declared script from the widget's own tree, detached,
+// a row's action runs its declared script from the plugin's own tree, detached,
 // so the app returns at once and the next publish shows the outcome
 pub(crate) fn start_action(request: ActionRequest) -> Result<()> {
     let entry = catalog()?
         .into_iter()
         .find(|entry| {
-            entry.scope == request.scope && entry.widget.definition["id"] == request.widget
+            entry.scope == request.scope && entry.plugin.definition["id"] == request.plugin
         })
-        .context("this machine has no checkout with that widget")?;
-    let script = entry.widget.definition["actions"][&request.action]["script"]
+        .context("this machine has no checkout with that plugin")?;
+    let script = entry.plugin.definition["actions"][&request.action]["script"]
         .as_str()
-        .context("unknown widget action")?
+        .context("unknown plugin action")?
         .to_owned();
     std::thread::spawn(move || {
         if let Err(error) = workflow::run_configured_workflow(
@@ -133,7 +138,7 @@ pub(crate) fn start_action(request: ActionRequest) -> Result<()> {
             None,
             request.args.into_iter().collect(),
         ) {
-            tracing::warn!(widget = %request.widget, action = %request.action, "widget action failed: {error:#}");
+            tracing::warn!(plugin = %request.plugin, action = %request.action, "plugin action failed: {error:#}");
         }
     });
     Ok(())
@@ -141,20 +146,20 @@ pub(crate) fn start_action(request: ActionRequest) -> Result<()> {
 
 fn collect(entry: &Entry, row: Option<&Value>, publish: bool) -> Result<Value> {
     let output = workflow::run_bun_module(
-        &crate::scripts::package_dir()?.join("src/widgets.ts"),
+        &crate::scripts::package_dir()?.join("src/plugins.ts"),
         None,
         json!({
             "ctx": crate::scripts::script_context(&entry.cwd),
-            "file": entry.widget.file,
-            "kinds": entry.widget.kinds,
-            "actions": entry.widget.definition["actions"],
+            "file": entry.plugin.file,
+            "kinds": entry.plugin.kinds,
+            "actions": entry.plugin.definition["actions"],
             "previous": row.map(|row| &row["values"]),
             "publish": publish,
         }),
         &workflow::ScriptRunOptions {
             cwd: &entry.cwd,
-            timeout: Duration::from_secs(entry.widget.timeout),
-            env: &entry.widget.env,
+            timeout: Duration::from_secs(entry.plugin.timeout),
+            env: &entry.plugin.env,
             background: false,
             clean_schedule_env: true,
             scheduled_id: None,
@@ -167,25 +172,28 @@ fn collect(entry: &Entry, row: Option<&Value>, publish: bool) -> Result<Value> {
     output.result.map_err(anyhow::Error::msg)
 }
 
-pub fn run(command: WidgetCommand) -> Result<i32> {
+pub fn run(command: PluginCommand) -> Result<i32> {
     let client = DaemonClient::load()?;
     let entries = catalog()?;
-    let rows: Vec<Value> = if matches!(command, WidgetCommand::Set { .. }) {
+    let rows: Vec<Value> = if matches!(command, PluginCommand::Set { .. }) {
         Vec::new()
     } else {
-        client.get_json("/api/widgets")?
+        client.get_json("/api/plugins")?
     };
     let row = |entry: &Entry| {
         rows.iter().find(|row| {
-            row["scope"] == entry.scope && row["widget"] == entry.widget.definition["id"]
+            row["scope"] == entry.scope && row["plugin"] == entry.plugin.definition["id"]
         })
     };
     let (id, project) = match &command {
-        WidgetCommand::Show { id } => {
+        PluginCommand::Show { plugin } => {
             let mut reports = Vec::new();
             for entry in &entries {
-                let definition = &entry.widget.definition;
-                if id.as_ref().is_some_and(|name| definition["id"] != *name) {
+                let definition = &entry.plugin.definition;
+                if plugin
+                    .as_ref()
+                    .is_some_and(|name| definition["id"] != *name)
+                {
                     continue;
                 }
                 let latest = row(entry);
@@ -204,19 +212,21 @@ pub fn run(command: WidgetCommand) -> Result<i32> {
                     "row": latest,
                 }));
             }
-            if id.is_some() && reports.is_empty() {
-                bail!("unknown widget")
+            if plugin.is_some() && reports.is_empty() {
+                bail!("unknown plugin")
             }
             println!("{}", serde_json::to_string_pretty(&reports)?);
             return Ok(0);
         }
-        WidgetCommand::Run { id, .. } => (id, None),
-        WidgetCommand::Set { id, project, .. } => (id, project.as_deref()),
+        PluginCommand::Run { plugin, .. } => (plugin, None),
+        PluginCommand::Set {
+            plugin, project, ..
+        } => (plugin, project.as_deref()),
     };
     let cwd = std::env::current_dir()?;
     let matches: Vec<_> = entries
         .iter()
-        .filter(|e| e.widget.definition["id"] == *id)
+        .filter(|e| e.plugin.definition["id"] == *id)
         .collect();
     let entry = if let Some(project) = project {
         matches.iter().find(|e| {
@@ -231,48 +241,48 @@ pub fn run(command: WidgetCommand) -> Result<i32> {
             .or_else(|| matches.iter().find(|e| e.scope == "global"))
             .or_else(|| (matches.len() == 1).then(|| &matches[0]))
     }
-    .context("unknown or ambiguous widget scope")?;
-    let write = |result| -> Result<()> {
+    .context("unknown or ambiguous plugin scope")?;
+    let write = |key: Option<String>, result| -> Result<()> {
         client.post_json::<_, Value>(
-            "/api/widgets",
+            "/api/plugins",
             &Publication {
                 scope: entry.scope.clone(),
-                widget: id.clone(),
+                plugin: id.clone(),
+                key,
                 result,
             },
         )?;
         Ok(())
     };
     match &command {
-        WidgetCommand::Set { file, .. } => {
-            let reader: Box<dyn Read> = if file.as_os_str() == "-" {
-                Box::new(std::io::stdin())
-            } else {
-                Box::new(std::fs::File::open(file)?)
-            };
-            let mut bytes = Vec::new();
-            reader.take(32769).read_to_end(&mut bytes)?;
-            if bytes.len() > 32768 {
-                bail!("widget publish exceeds 32 KB")
+        PluginCommand::Set { key, value, .. } => {
+            let mut text = value.clone();
+            if text == "-" {
+                text.clear();
+                std::io::stdin().take(32769).read_to_string(&mut text)?;
             }
-            write(Ok(serde_json::from_slice(&bytes)?))?;
+            if text.len() > 32768 {
+                bail!("plugin value exceeds 32 KB")
+            }
+            let value: Value = serde_json::from_str(&text).context("the value must be JSON")?;
+            write(Some(key.clone()), Ok(json!({ "values": { key: value } })))?;
         }
-        WidgetCommand::Run { publish, .. } => {
-            if entry.widget.definition["every"].is_null() {
-                bail!("widget has no collector")
+        PluginCommand::Run { publish, .. } => {
+            if entry.plugin.definition["every"].is_null() {
+                bail!("plugin has no collector")
             }
             let result = collect(entry, row(entry), *publish).and_then(|data| {
                 if *publish {
-                    write(Ok(data.clone()))?;
+                    write(None, Ok(data.clone()))?;
                 }
                 Ok(data)
             });
             if *publish && let Err(error) = &result {
-                write(Err(format!("{error:#}")))?;
+                write(None, Err(format!("{error:#}")))?;
             }
             println!("{}", serde_json::to_string_pretty(&result?)?);
         }
-        WidgetCommand::Show { .. } => unreachable!(),
+        PluginCommand::Show { .. } => unreachable!(),
     }
     Ok(0)
 }

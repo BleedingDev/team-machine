@@ -1,9 +1,9 @@
 # iOS release → TestFlight (proven 2026-06-10, build 1.0.0 (1))
 
-The local release lane exists for emergency/manual validation only. Every push
-to `main` that touches `gui/` or the One pin uploads a TestFlight build through
-the CI workflow, which mirrors the same xcodebuild / ASC API flow; one build runs
-at a time and the newest push replaces a waiting one. App Store Connect record:
+The local release lane exists for emergency/manual validation only. A release
+is intentional: publishing a version through `release.yml` uploads the
+TestFlight build alongside the binaries and the Mac app, through the same
+xcodebuild / ASC API flow. Test unreleased work on the Dev app instead. App Store Connect record:
 **Team Machine**, apple id `6778793243`, bundle `<production-bundle-id>`, team
 Tamagui LLC (`399WY8X9HY`), SKU `team-machine-ios`.
 

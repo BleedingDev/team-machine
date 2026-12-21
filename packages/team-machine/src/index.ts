@@ -1,6 +1,6 @@
 // the public API of a Team Machine tree: a file's folder says what it is,
 // its name is its id, and its default export is one of these define* calls.
-import type { WidgetSpec } from './widgets.js'
+import type { PluginSpec } from './plugins.js'
 import type { TeamMachine } from './client.js'
 import type {
   HookMessage,
@@ -161,8 +161,8 @@ export interface AgentSpec {
 export type Agent = Defined<'agent', AgentSpec>
 export const defineAgent = (agent: AgentSpec): Agent => brand('agent', agent)
 
-export type { WidgetChart, WidgetMetric, WidgetPublish, WidgetRow, WidgetSource, WidgetTarget, WidgetValue } from './widgets.js'
-export const defineWidget = (widget: WidgetSpec) => brand('widget', widget)
+export type { WidgetChart, WidgetMetric, WidgetPublish, WidgetRow, WidgetSource, WidgetTarget, WidgetValue } from './plugins.js'
+export const definePlugin = (plugin: PluginSpec) => brand('plugin', plugin)
 
 // ---------------------------------------------------------------- schedules/<name>.ts
 
@@ -186,7 +186,7 @@ interface ScheduleBase {
 export type ScheduleSpec = ScheduleBase &
   (
     | ({ every: Duration; cron?: never } | { cron: string; every?: never }) &
-        ({ run(ctx: Ctx, event: import('./contracts.js').HookEnvelope): MaybePromise<string | HookReply | void>; command?: never } | { command: string[]; run?: never })
+        ({ run(ctx: Ctx, event: import('./contracts.js').HookEnvelope): MaybePromise<string | HookReply | void>; command?: never } | { command: string[]; run?: never; messenger?: { account: string; channels: string[] } })
     | { always: true; run(ctx: WatchCtx): Promise<void> }
   )
 

@@ -3410,12 +3410,15 @@ export interface components {
             runtime?: unknown;
         };
         MessengerPostRequest: {
+            reuseParent?: boolean;
+            thread?: string | null;
             route?: string | null;
             /** @description channel for a top-level post; a route reply uses its own channel. */
             channel?: string | null;
             text: string;
         };
         MessengerPostResponse: {
+            reused?: boolean;
             ok: boolean;
             messageId?: string | null;
         };
@@ -3459,8 +3462,6 @@ export interface components {
         MoveToMachineBody: {
             machine_id: string;
             account?: string | null;
-            /** @description A fresh successor replaces the session on the target. */
-            replace?: boolean;
         };
         MoveToMachineResult: {
             preflight?: null | components["schemas"]["PreflightReport"];

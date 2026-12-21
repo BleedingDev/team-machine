@@ -674,7 +674,7 @@ struct MachineConfigCatalogProjection {
     project_id: Option<String>,
     agent_catalog: crate::agents::AgentCatalog,
     workflow_catalog: crate::config_engine::WorkflowCatalog,
-    widget_catalog: Vec<serde_json::Value>,
+    plugin_catalog: Vec<serde_json::Value>,
     fleet_configuration: Option<crate::fleet_policies::FleetConfiguration>,
 }
 
@@ -1027,6 +1027,7 @@ fn routed_app(state: &AppState) -> RoutedApp {
             "/api/messenger/accounts/{id}/react",
             post(messenger_account_react_handler),
         )
+        .route("/api/schedules/run", post(messenger_schedule_run_handler))
         .route("/api/runners", get(runners_handler))
         .route("/api/fleet-loops", get(fleet_loops_handler))
         .route("/api/fleet-loops/{op}", post(fleet_loop_transition_handler))
@@ -1074,10 +1075,10 @@ fn routed_app(state: &AppState) -> RoutedApp {
         )
         .route("/api/accounts", get(accounts_handler))
         .route(
-            "/api/widgets",
-            get(widget_rows_handler).post(widget_publish_handler),
+            "/api/plugins",
+            get(plugin_rows_handler).post(plugin_publish_handler),
         )
-        .route("/api/widgets/actions", post(widget_action_handler))
+        .route("/api/plugins/actions", post(plugin_action_handler))
         .route("/api/alerts", post(alert_handler))
         .route("/api/permissions", get(permissions_status_handler))
         .route("/api/permissions/grant", post(permissions_grant_handler))

@@ -4,7 +4,7 @@
 // project's .team-machine); a later file at the same path replaces an earlier
 // one, and fleet.ts files merge key by key.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { widgetDefinition, type WidgetSpec } from './widgets.js'
+import { pluginDefinition, type PluginSpec } from './plugins.js'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { KIND, type AgentSpec, type ScriptSpec, type FleetSpec, type MachineSpec, type ModelSpec, type ProviderSpec, type RuleSpec, type ScheduleSpec, type EventSpec, type ChannelSpec } from './index.js'
@@ -115,12 +115,12 @@ function collect(roots: string[]) {
         }
       }
     }
-    for (const id of subdirs(join(root, 'widgets'))) {
-      const dir = join(root, 'widgets', id)
+    for (const id of subdirs(join(root, 'plugins'))) {
+      const dir = join(root, 'plugins', id)
       const parts = readdirSync(dir).sort()
-      if (!parts.length) fail(dir, 'empty widget folder')
+      if (!parts.length) fail(dir, 'empty plugin folder')
       for (const name of parts) {
-        if (name.endsWith('.md') || name === 'preview.json' || name === 'widget.ts') put(`widgets/${id}/${name}`, join(dir, name))
+        if (name.endsWith('.md') || name === 'preview.json' || name === 'plugin.ts') put(`plugins/${id}/${name}`, join(dir, name))
       }
     }
     const agents = join(root, 'agents')
@@ -229,6 +229,7 @@ function hookOptions(spec: Obj) {
   if (spec.timeout) out.timeout = spec.timeout
   if (spec.notify) out.notify = spec.notify
   if (spec.notifySuccess) out.notify_success = true
+  if (spec.messenger) out.messenger = spec.messenger
   if (spec.background) out.background = true
   return out
 }
@@ -440,22 +441,22 @@ export async function compile(roots: string[], machine: { id: string; label: str
   }
 
   const hooks: Obj[] = []
-  const widgets = []
+  const plugins = []
   const folders = new Map<string, Map<string, string>>()
-  for (const { name, file } of byFolder('widgets')) {
+  for (const { name, file } of byFolder('plugins')) {
     sources.add(file)
     const [id, part] = name.split('/') as [string, string]
-    if (!ID.test(id)) fail(file, 'invalid widget id')
+    if (!ID.test(id)) fail(file, 'invalid plugin id')
     if (!folders.has(id)) folders.set(id, new Map())
     folders.get(id)!.set(part, file)
   }
   const scriptNames = new Set(byFolder('scripts').map(script => script.name))
   for (const [id, parts] of folders) {
-    const file = parts.get('widget.ts') ?? fail(id, 'missing widget.ts')
-    const spec: WidgetSpec = await load(file, 'widget')
-    const files = new Map([...parts].filter(([key]) => key !== 'widget.ts').map(([key, path]) => [key, readFileSync(path, 'utf8')]))
+    const file = parts.get('plugin.ts') ?? fail(id, 'missing plugin.ts')
+    const spec: PluginSpec = await load(file, 'plugin')
+    const files = new Map([...parts].filter(([key]) => key !== 'plugin.ts').map(([key, path]) => [key, readFileSync(path, 'utf8')]))
     try {
-      const { definition, kinds } = widgetDefinition(id, spec, files, scriptNames)
+      const { definition, kinds } = pluginDefinition(id, spec, files, scriptNames)
       const collect = spec.collect
       const every = collect && seconds(collect.every)
       const timeout = seconds(collect?.timeout ?? '1m')
@@ -463,13 +464,13 @@ export async function compile(roots: string[], machine: { id: string; label: str
       if (collect) {
         if (!every || !timeout || !stale) fail(file, 'collector durations must be positive')
         hooks.push({
-          id: `widget/${id}`, on: 'schedule', run: ['tm', 'app', 'widget', 'run', id, '--publish'],
+          id: `plugin/${id}`, on: 'schedule', run: ['tm', 'plugin', 'run', id, '--publish'],
           ...hookOptions(collect),
           // the collector has its own deadline. leave time to publish a timeout heartbeat.
           timeout: `${timeout + 15}s`,
         })
       }
-      widgets.push({
+      plugins.push({
         file, timeout, kinds, env: collect?.env ?? {},
         definition: {
           ...definition, every: collect?.every, staleAfter: collect && `${stale}s`,
@@ -592,7 +593,7 @@ export async function compile(roots: string[], machine: { id: string; label: str
     permissions,
     agents,
     automations,
-    widgets,
+    plugins,
     hooks,
     rules,
     policy,

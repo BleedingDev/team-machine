@@ -314,7 +314,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
     project_id,
     agent_catalog: FIXTURE_AGENT_CATALOG,
     workflow_catalog: FIXTURE_WORKFLOW_CATALOG,
-    widget_catalog: null,
+    plugin_catalog: null,
     fleet_configuration: null,
   }))
   const standingPolicy = {
@@ -331,7 +331,7 @@ export function buildFixtureRows(mock: Mock, sessionScale = 0): FixtureRows {
     project_id: null,
     agent_catalog: FIXTURE_AGENT_CATALOG,
     workflow_catalog: FIXTURE_WORKFLOW_CATALOG,
-    widget_catalog: FIXTURE_WIDGETS,
+    plugin_catalog: FIXTURE_WIDGETS,
     fleet_configuration: {
       local_status: {
         checks: [

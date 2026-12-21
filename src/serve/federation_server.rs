@@ -837,6 +837,20 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
         }
     });
 
+    let plugin_feed = tokio::spawn({
+        let writer = Arc::clone(&state.sync_writer);
+        let peer = Arc::clone(&peer);
+        async move {
+            writer
+                .feed_plugins(
+                    peer.outbound.clone(),
+                    |row| row.machine_id != peer.machine_id,
+                    |row| FedServerMsg::PluginValue { row: Box::new(row) },
+                )
+                .await;
+        }
+    });
+
     let mut rx_tally = federation::RxTally::default();
     let mut shutdown_rx = state.shutdown_rx.clone();
     let closed_because: String = loop {
@@ -949,6 +963,7 @@ async fn federation_connection(state: AppState, socket: WebSocket) {
     tracing::warn!("federation: peer {machine_id} link closed: {closed_because}");
     handler.abort();
     cursor_flush.abort();
+    plugin_feed.abort();
     peer.flush_cursors().await;
 
     let peer_record_guard = lock_peer_record(&state, &peer.machine_id).await;
@@ -1726,6 +1741,17 @@ pub(super) async fn remote_spawn_token_lookup(
     launch_token: &str,
     deadline: tokio::time::Instant,
 ) -> Option<Result<RequestAck, PeerRequestError>> {
+    // the coordinator is never its own peer, so a launch it ran itself is read from its records.
+    if machine_id == state.machine_id.as_ref() {
+        let launch_token = launch_token.to_string();
+        return Some(
+            tokio::task::spawn_blocking(move || answer_spawn_lookup(&launch_token))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|answered| answered)
+                .map_err(|error| PeerRequestError::Unreachable(format!("{error:#}"))),
+        );
+    }
     if let Some(peer) = state
         .peers
         .read()
@@ -2358,6 +2384,11 @@ pub(super) async fn handle_fed_client_frame(
                     .unwrap_or_else(|error| Err(anyhow::anyhow!("join: {error}")))
             {
                 tracing::warn!("acknowledge origin inbox read: {error:#}");
+            }
+        }
+        FedClientMsg::PluginValue { row } => {
+            if row.machine_id == peer.machine_id {
+                state.sync_writer.copy_plugin(*row).await;
             }
         }
         FedClientMsg::ShareSync { machine_id, shares } => {

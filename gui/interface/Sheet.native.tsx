@@ -22,6 +22,7 @@ const paddedSheetContent = style(column, {
 export function Sheet({
   open,
   onOpenChange,
+  onClosed,
   children,
   showHandle = true,
   showsVerticalScrollIndicator = true,
@@ -34,10 +35,11 @@ export function Sheet({
   if (open && !mounted) setMounted(true)
 
   useEffect(() => {
-    if (open || !mounted) return
+    if (open) return
+    if (!mounted) return onClosed?.()
     const timer = setTimeout(() => setMounted(false), 600)
     return () => clearTimeout(timer)
-  }, [mounted, open])
+  }, [mounted, onClosed, open])
 
   if (!mounted) return null
 

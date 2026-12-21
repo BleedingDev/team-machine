@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::accounts::{AccountAdapter, AccountProvider};
 use crate::serve::ServeInfo;
 
-pub(super) const BUN_INSTALL: &str = "curl -fsSL https://bun.sh/install | bash -s -- bun-v1.4.4";
+pub(super) const BUN_INSTALL: &str = "curl -fsSL https://bun.sh/install | bash -s -- bun-v1.5.0";
 
 pub(super) fn check_bun() -> Result<String> {
     let program = super::cloud_writer::bun_program();

@@ -2274,6 +2274,7 @@ esac
             kind: crate::windows::WindowKind::Quiet,
             cores: 0,
             resource_sized: false,
+            requires_console: false,
             movable: false,
             service: false,
             independent: None,

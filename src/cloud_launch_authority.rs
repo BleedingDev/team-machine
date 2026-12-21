@@ -1,4 +1,4 @@
-//! caller authority bound to one cloud launch, respawn, lookup or settlement.
+//! caller authority bound to one cloud launch, respawn, lookup, settlement or messenger post.
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -15,6 +15,7 @@ pub(crate) const RESPAWN_HEADER: &str = "x-team-machine-respawn-origin";
 pub(crate) enum LaunchOperation {
     Spawn,
     Respawn,
+    MessengerPost,
     Lookup,
     Settle,
 }
@@ -25,15 +26,18 @@ impl LaunchOperation {
             Self::Lookup => Action::FleetObserve,
             Self::Settle | Self::Spawn => Action::SessionSpawn,
             Self::Respawn => Action::SessionStop,
+            Self::MessengerPost => Action::SessionSend,
         }
     }
 
     fn binds_body(self) -> bool {
-        matches!(self, Self::Spawn | Self::Respawn)
+        matches!(self, Self::Spawn | Self::Respawn | Self::MessengerPost)
     }
 
     fn valid_token(self, token: &str) -> bool {
-        if self == Self::Respawn {
+        if self == Self::MessengerPost {
+            crate::commands::messenger::validate_account_id(token).is_ok()
+        } else if self == Self::Respawn {
             !token.is_empty() && token.len() <= 200 && !token.chars().any(char::is_control)
         } else {
             crate::launch_receipt::is_launch_token(token)

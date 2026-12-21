@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs, promisify } from 'node:util'
 import { checkoutPhoneSource, iosBundleId, placePhoneJob, plistValue, pruneBuildSymbols, readPhoneBuild } from './ios-v3-build.ts'
-import { fetchPhoneCommits, isGitAncestor, macDeviceServiceExitCode, phoneDecision, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads, syncPhoneFramework, unavailableExitCode } from './ios-v3-phone-paths.ts'
+import { AppAdvanced, fetchPhoneCommits, isGitAncestor, macDeviceServiceExitCode, phoneDecision, phoneDeviceUnavailable, phoneUnreachableExitCode, remoteHeads, syncPhoneFramework, unavailableExitCode } from './ios-v3-phone-paths.ts'
 import { readJournal } from './one-diagnostics-journal.ts'
 
 const args = process.argv.slice(2)
@@ -106,7 +106,7 @@ if (values['install-agent']) {
   ].filter((entry, index, list) => entry && list.indexOf(entry) === index).join(':')
   const agent = {
     ProgramArguments: [
-      process.execPath, '--no-env-file', script,
+      join(homedir(), '.bun/bin/bun'), '--no-env-file', script,
       '--state-dir', dir, '--framework-repo', framework.repo, '--framework-branch', framework.branch,
       '--app-repo', app.repo, '--device', device, '--profile', resolve(profile),
       ...(explicitCrashTarget ? ['--crash-target', explicitCrashTarget] : []),
@@ -833,11 +833,15 @@ async function syncFrameworkBranchWithLanding() {
     console.log(`Merged Contrast origin/landing (${mainSHA.slice(0, 10)}) into ${framework.branch} -> ${commit.slice(0, 10)}`)
     return
   }
-  const detail = (merged.stdout || merged.stderr || '').split('\n').filter((line) => line.startsWith('CONFLICT ')).slice(0, 8).join('; ')
+  const conflicts = (merged.stdout || '').split('\n').filter((line) => line.startsWith('CONFLICT ')).slice(0, 8).join('; ')
+  // merge-tree exits 1 for a conflict; anything else is a git failure the next round retries
+  const detail = merged.status === 1 && conflicts
+    ? `conflict: ${conflicts}`
+    : `git merge-tree failed (${merged.error?.message ?? merged.signal ?? `exit ${merged.status}`}): ${(merged.stderr ?? "").trim().split('\n')[0] ?? ''}`
   reportDeliveryProblem(
     'framework',
     `merge:${mainSHA}`,
-    `Cannot auto-merge Contrast origin/landing (${mainSHA.slice(0, 10)}) into ${framework.branch} (${branchSHA.slice(0, 10)}): ${detail || 'conflict'}. Building ${framework.branch} as-is until resolved.`,
+    `Cannot auto-merge Contrast origin/landing (${mainSHA.slice(0, 10)}) into ${framework.branch} (${branchSHA.slice(0, 10)}): ${detail}. Building ${framework.branch} as-is until resolved.`,
   )
 }
 
@@ -871,7 +875,7 @@ if (state.pinRetry?.advertised === advertised && Date.now() < state.pinRetry.aft
 const pinned = await syncPhoneFramework(app.repo, advertisedApp, framework.repo, framework.branch, advertisedFramework).catch((error) => {
   state.pinRetry = { advertised, observedAt, after: Date.now() + 30_000 }
   save()
-  reportDeliveryProblem('framework', advertised, `Phone framework sync failed for ${advertised}: ${error}`)
+  if (!(error instanceof AppAdvanced)) reportDeliveryProblem('framework', advertised, `Phone framework sync failed for ${advertised}: ${error}`)
   return undefined
 })
 if (!pinned) {

@@ -10,6 +10,8 @@ export type DialogAction = {
 export type DialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  // after the close animation, when the dialog can unmount
+  onClosed?: () => void
   title: string
   subtitle?: ReactNode
   icon?: ReactNode

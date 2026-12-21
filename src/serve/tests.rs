@@ -2983,6 +2983,8 @@ async fn fleet_policy_updates_preserve_history_and_authorization() {
 #[tokio::test(flavor = "current_thread")]
 async fn messenger_service_credential_cannot_post_or_choose_human_authority() {
     use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
     use tower::ServiceExt as _;
     let home = IsolatedHome::new();
     let machine = Arc::new(crate::machine::Machine::load_or_init().expect("machine"));
@@ -3012,6 +3014,14 @@ async fn messenger_service_credential_cannot_post_or_choose_human_authority() {
         ),
     );
     let service_token = crate::commands::messenger_ingress::register_service_token();
+    let schedule_grant = crate::scheduled_commands::messenger_execution_grant(
+        "beta-metrics",
+        &state.machine_id,
+        tm_policy::hooks::ScheduleMessenger {
+            account: "partner".into(),
+            channels: vec!["CDECLARED".into()],
+        },
+    );
     let app = axum::Router::new()
         .route(
             "/api/messenger/accounts/{id}/post",
@@ -3076,6 +3086,42 @@ async fn messenger_service_credential_cannot_post_or_choose_human_authority() {
             .unwrap()
             .contains("messenger source attribution is reserved for ingress")
     );
+    let post = |channel: &str, token: &str| {
+        axum::http::Request::builder()
+            .method(Method::POST)
+            .uri("/api/messenger/accounts/partner/post")
+            .extension(ConnectInfo(
+                "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+            ))
+            .header(header::HOST, "127.0.0.1")
+            .header(header::AUTHORIZATION, "Bearer owner-transport-test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(crate::scheduled_commands::MESSENGER_GRANT_HEADER, token)
+            .body(Body::from(
+                serde_json::json!({ "channel": channel, "text": "test" }).to_string(),
+            ))
+            .unwrap()
+    };
+    let refused = app
+        .clone()
+        .oneshot(post("CUNDECLARED", schedule_grant.token()))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused = axum::body::to_bytes(refused.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&refused).contains("does not cover this post"));
+
+    let expired = post("CDECLARED", schedule_grant.token());
+    drop(schedule_grant);
+    let expired = app.clone().oneshot(expired).await.unwrap();
+    assert_eq!(expired.status(), StatusCode::FORBIDDEN);
+    let expired = axum::body::to_bytes(expired.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&expired).contains("no active schedule messenger grant"));
+
     let response = app
         .oneshot(
             axum::http::Request::builder()
@@ -4396,6 +4442,80 @@ fn cloud_proof_test_machines() -> (crate::machine::Machine, crate::machine::Mach
     (target, source)
 }
 
+#[test]
+fn messenger_fleet_post_binds_live_origin_to_account_channel_and_body() {
+    use crate::cloud_launch_authority::{CloudLaunchAuthority, LaunchOperation};
+    use crate::commands::messenger_ingress::{MessengerPostRequest, prepare_post};
+    let (_guard, home) = crate::test_env::EnvGuard::temp_state_home();
+    let (target, source) = cloud_proof_test_machines();
+    let mut caller = test_actor();
+    caller.kind = crate::authorization::ActorKind::AgentSession;
+    caller.id = "s101".into();
+    caller.machine_id = Some(source.id().into());
+    let account = "fixture";
+    crate::paths::atomic_write_json_private(&home.path().join("messenger.json"), &serde_json::json!({
+        "version":1, "accounts":[{"platform":"slack","id":account,"teamId":"TTEST",
+        "botToken":"xoxb-test","appToken":"xapp-test","session":"global:inbox","allowChannelPosts":false,
+        "channelAgents":{"CTEST":[{"session":"s101","postFrom":source.id(),"allowChannelPosts":true}]}}]
+    })).unwrap();
+    let mut body: MessengerPostRequest = serde_json::from_value(serde_json::json!({
+        "channel":"CTEST","thread":"100.101","text":"fixture"
+    }))
+    .unwrap();
+    let now = crate::session::now_ms();
+    let op = LaunchOperation::MessengerPost;
+    let digest = super::post_digest(&body).unwrap();
+    let proof = CloudLaunchAuthority::mint_body(
+        &source,
+        target.id(),
+        account,
+        op,
+        &caller,
+        digest.clone(),
+        now,
+    )
+    .unwrap();
+    let proof = CloudLaunchAuthority::decode(&proof).unwrap();
+    let actor = proof
+        .verify_body(&target, source.id(), account, op, &digest, now)
+        .unwrap();
+    assert_eq!(
+        prepare_post(account, target.id(), &actor, &body)
+            .unwrap()
+            .session_id(),
+        Some(caller.id.as_str())
+    );
+    assert!(
+        proof
+            .verify_body(&target, source.id(), "other", op, &digest, now)
+            .is_err()
+    );
+    assert!(
+        proof
+            .verify_body(&target, source.id(), account, op, &digest, now + 30_001)
+            .is_err()
+    );
+    caller.machine_id = Some(target.id().into());
+    assert!(prepare_post(account, target.id(), &caller, &body).is_err());
+    caller.machine_id = actor.machine_id.clone();
+    caller.id = "s102".into();
+    assert!(prepare_post(account, target.id(), &caller, &body).is_err());
+    body.channel = Some("COTHER".into());
+    assert!(
+        proof
+            .verify_body(
+                &target,
+                source.id(),
+                account,
+                op,
+                &super::post_digest(&body).unwrap(),
+                now
+            )
+            .is_err()
+    );
+    assert!(prepare_post(account, target.id(), &actor, &body).is_err());
+}
+
 #[tokio::test]
 async fn cloud_request_proofs_preserve_the_real_actor_and_route() {
     {
@@ -4505,7 +4625,9 @@ async fn cloud_request_proofs_preserve_the_real_actor_and_route() {
                        fingerprint: &str,
                        writer: &str| {
             let (method, path, body) = match operation {
-                LaunchOperation::Spawn | LaunchOperation::Respawn => {
+                LaunchOperation::Spawn
+                | LaunchOperation::Respawn
+                | LaunchOperation::MessengerPost => {
                     unreachable!("launch carries a signed body")
                 }
                 LaunchOperation::Lookup => (
@@ -6191,7 +6313,7 @@ async fn reconcile_lost_spawn_token_uses_cloud_owner_without_a_peer() {
     let result = super::reconcile_lost_spawn_token_until(
         &state,
         &caller,
-        "mc-cloud-source",
+        target.id(),
         "lt-cloud-recovery",
         false,
         launch_lookup_deadline(),
@@ -6205,7 +6327,7 @@ async fn reconcile_lost_spawn_token_uses_cloud_owner_without_a_peer() {
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         for request in requests.iter() {
-            assert_eq!(request["target"]["machine_id"], "mc-cloud-source");
+            assert_eq!(request["target"]["machine_id"], target.id());
             assert_eq!(request["kind"], "launch_settle");
             assert_eq!(request["args"]["launch_token"], "lt-cloud-recovery");
             use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -6264,7 +6386,7 @@ async fn reconcile_lost_spawn_token_uses_cloud_owner_without_a_peer() {
         let result = super::reconcile_lost_spawn_token_until(
             &state,
             &caller,
-            "mc-cloud-source",
+            target.id(),
             "lt-cloud-recovery",
             terminal,
             launch_lookup_deadline(),
@@ -6285,6 +6407,23 @@ async fn reconcile_lost_spawn_token_uses_cloud_owner_without_a_peer() {
             }
         }
     }
+    // its own launch is answered from local records; the fixture has no cloud reply left to give.
+    requests.lock().unwrap().clear();
+    let own = super::reconcile_lost_spawn_token_until(
+        &state,
+        &caller,
+        source.id(),
+        "lt-5b2c95c27e83de2f06d00428c0925fd6",
+        false,
+        launch_lookup_deadline(),
+    )
+    .await
+    .expect_err("no local launch carries this token");
+    assert!(
+        matches!(own, super::PeerRequestError::Rejected(_)),
+        "{own:?}"
+    );
+    assert!(requests.lock().unwrap().is_empty());
     sidecar.abort();
 }
 

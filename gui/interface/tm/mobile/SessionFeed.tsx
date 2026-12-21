@@ -841,7 +841,6 @@ const SessionFeedBody = memo(function SessionFeedBody({
   hasMore,
   loadingOlder = false,
   onLoadOlder,
-  onPreparedLayout,
   scrollViewRef,
   conformanceDriver = true,
   quickReplies,
@@ -897,7 +896,6 @@ const SessionFeedBody = memo(function SessionFeedBody({
   hasMore?: boolean
   loadingOlder?: boolean
   onLoadOlder?: () => void
-  onPreparedLayout?: () => void
   scrollViewRef?: RefObject<unknown>
   // the overview keeps a few chats mounted. only the visible one owns the
   // conformance scroll driver, so a hidden chat cannot steal it on attach.
@@ -1193,17 +1191,12 @@ const SessionFeedBody = memo(function SessionFeedBody({
     if (sentSessionId !== sessionId) return
     if (!atBottom.get()) jumpToLatest()
   }), [atBottom, jumpToLatest, sessionId])
-  const reportPreparedLayout = useStableCallback(() => {
-    if (feedViewportHeightRef.current > 0 && feedContentHeightRef.current > 0) onPreparedLayout?.()
-  })
   const recordViewportHeight = useCallback(({ height }: { height: number }) => {
     feedViewportHeightRef.current = height
-    reportPreparedLayout()
     requestOlder(true)
-  }, [reportPreparedLayout, requestOlder])
+  }, [requestOlder])
   const recordContentHeight = useStableCallback(({ height }: { height: number }) => {
     feedContentHeightRef.current = height
-    reportPreparedLayout()
     requestOlder(true)
   })
   const onListRange = useStableCallback(({ first, end }: { first: number; end: number }) => {

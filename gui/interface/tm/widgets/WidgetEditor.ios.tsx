@@ -1,10 +1,11 @@
 import { iOS } from 'one/ios'
+import { WIDGET_SURFACES } from '~/features/widgets/widgetModel'
 import { useEffect, useState } from 'react'
 import { WIDGET_SIZES, type WidgetSurface } from '~/features/widgets/widgetModel'
 import { NativeChoice, NativeForm, NativeSection } from '~/ui/NativeChoice.ios'
 import { RowButton } from '../mobile/next/RowButton.native'
 import { NativeFormSheet } from '../NativeFormSheet.ios'
-import { SIZE_LABEL, SURFACE_TITLE, useWidgetEditor, WIDGET_SURFACES, widgetActions } from './widgetLayout'
+import { SIZE_LABEL, SURFACE_TITLE, useWidgetEditor, widgetActions } from './widgetLayout'
 
 const Swift = iOS
 

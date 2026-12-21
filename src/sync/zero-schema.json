@@ -1,5 +1,5 @@
 {
-  "clientFingerprint": "zsf1-b12571e5-lqq",
+  "clientFingerprint": "zsf1-13cf4bb9-lqr",
   "publicationTables": [
     "cloud_command",
     "cloud_machine_route",
@@ -17,6 +17,7 @@
     "machine_task_slots",
     "message",
     "mutation_receipt",
+    "plugin_value",
     "project",
     "project_git_overview",
     "session",
@@ -29,7 +30,6 @@
     "task_assignment",
     "transcript_part",
     "turn",
-    "widget_data",
     "worktree"
   ],
   "cloudColumns": {
@@ -326,7 +326,7 @@
       ],
       "local": []
     },
-    "widget_data": {
+    "plugin_value": {
       "encrypted": [
         "values",
         "sources",
@@ -334,7 +334,7 @@
       ],
       "clear": [
         "id",
-        "widget",
+        "plugin",
         "scope",
         "machine_id",
         "published_at_ms",
@@ -369,7 +369,7 @@
       "encrypted": [
         "agent_catalog",
         "workflow_catalog",
-        "widget_catalog",
+        "plugin_catalog",
         "fleet_configuration"
       ],
       "clear": [
@@ -378,8 +378,11 @@
         "project_id"
       ],
       "local": [],
+      "retired": [
+        "widget_catalog"
+      ],
       "defaulted": [
-        "widget_catalog",
+        "plugin_catalog",
         "fleet_configuration"
       ]
     },
@@ -1766,15 +1769,15 @@
         "machine_id"
       ]
     },
-    "widget_data": {
-      "name": "widget_data",
+    "plugin_value": {
+      "name": "plugin_value",
       "columns": {
         "id": {
           "type": "string",
           "optional": false,
           "customType": null
         },
-        "widget": {
+        "plugin": {
           "type": "string",
           "optional": false,
           "customType": null
@@ -1969,7 +1972,7 @@
           "optional": false,
           "customType": null
         },
-        "widget_catalog": {
+        "plugin_catalog": {
           "type": "json",
           "optional": true,
           "customType": null

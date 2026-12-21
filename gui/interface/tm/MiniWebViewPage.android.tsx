@@ -1,19 +1,27 @@
-import { Android } from 'one/android'
-import { useImperativeHandle, useRef, type ComponentRef } from 'react'
+import { WebView, type WebViewHandle } from 'one/ui'
+import { useImperativeHandle, useRef } from 'react'
 import { miniWebViewPageStyle, type MiniWebViewPageProps } from './miniWebViewPageContract'
 
-export function MiniWebViewPage({ ref, url, inset, ...props }: MiniWebViewPageProps) {
-  const webViewRef = useRef<ComponentRef<typeof Android.WebView>>(null)
+export function MiniWebViewPage({
+  ref,
+  url,
+  inset,
+  openLinksExternally: _openLinksExternally,
+  onNavigationStateChange,
+  ...props
+}: MiniWebViewPageProps) {
+  const webViewRef = useRef<WebViewHandle>(null)
   useImperativeHandle(ref, () => ({
     goBack: () => webViewRef.current?.goBack(),
     goForward: () => webViewRef.current?.goForward(),
     reload: () => webViewRef.current?.reload(),
   }), [])
   return (
-    <Android.WebView
+    <WebView
       {...props}
       ref={webViewRef}
-      source={{ uri: url }}
+      source={url}
+      onNavigate={onNavigationStateChange}
       style={{
         ...miniWebViewPageStyle,
         marginTop: inset.top,

@@ -556,11 +556,17 @@ pub struct LaunchSettings {
     /// account providers whose launches ask the `runner-select` rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runner_decide_providers: Vec<String>,
+    /// repositories (checkout directory names) whose sessions run iOS simulators: placement skips a
+    /// machine whose policy allows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub simulator_repos: Vec<String>,
 }
 
 impl LaunchSettings {
     fn is_default(&self) -> bool {
-        self.prepare_timeout_secs.is_none() && self.runner_decide_providers.is_empty()
+        self.prepare_timeout_secs.is_none()
+            && self.runner_decide_providers.is_empty()
+            && self.simulator_repos.is_empty()
     }
 }
 
@@ -764,6 +770,10 @@ pub struct MachinePolicyOverride {
     /// memory (MiB) heavy grants may reserve together; absent never gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_memory_mib: Option<u64>,
+    /// memory (MiB) per requested core an unsized heavy grant reserves against
+    /// `heavy_memory_mib`; absent reserves the whole budget, so unsized heavy jobs run alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_unsized_memory_mib_per_core: Option<u64>,
     /// a heavy request whose command matches waits while this many browser
     /// tickets are live, so it is not granted a slot it cannot use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -920,6 +930,7 @@ pub struct MachinePolicy {
     pub emulator_idle_minutes: Option<u32>,
     pub emulator_heavy_slots: u32,
     pub heavy_memory_mib: Option<u64>,
+    pub heavy_unsized_memory_mib_per_core: Option<u64>,
     pub browser_admission: Option<BrowserAdmission>,
     pub priority_aging_secs: u64,
     pub heavy_backfill_secs: u64,
@@ -1009,6 +1020,7 @@ pub fn machine_policy_with_pools(
         emulator_idle_minutes: None,
         emulator_heavy_slots: 0,
         heavy_memory_mib: None,
+        heavy_unsized_memory_mib_per_core: None,
         minimum_available_memory_mib: 0,
         browser_admission: None,
         priority_aging_secs: 0,
@@ -1113,6 +1125,9 @@ pub fn machine_policy_with_pools(
         }
         if let Some(value) = entry.heavy_memory_mib {
             policy.heavy_memory_mib = Some(value);
+        }
+        if let Some(value) = entry.heavy_unsized_memory_mib_per_core {
+            policy.heavy_unsized_memory_mib_per_core = Some(value);
         }
         if let Some(value) = entry.minimum_available_memory_mib {
             policy.minimum_available_memory_mib = value;
@@ -1497,8 +1512,10 @@ pub struct LoadGovernorSettings {
     pub tick_ms: Option<std::num::NonZeroU32>,
     #[serde(default = "default_load_governor_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_heavy_classes")]
-    pub heavy_classes: Vec<String>,
+    /// kinds of process the governor may pause, each named by the first class
+    /// whose rule matches; empty governs no class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heavy_jobs: Vec<HeavyJobClass>,
     /// directories of generation-numbered shared locks (`NNN.owner`,
     /// `NNN.child.*`, `NNN.released`). a job holding one is never paused.
     #[serde(default)]
@@ -1511,6 +1528,20 @@ pub struct LoadGovernorSettings {
     /// governable (a CI runner, a transport carrier, an editor).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pass_through: Vec<ProcessRule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeavyJobClass {
+    pub class: String,
+    /// paused last: work whose own timers fail while frozen, such as tests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deadline_bound: bool,
+    /// processes running under a simulator runtime belong to this class and to no other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simulator: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<ProcessRule>,
 }
 
 /// one process match: every regex given must hold. `command` matches the
@@ -1551,11 +1582,6 @@ fn default_load_governor_enabled() -> bool {
     false
 }
 
-// empty configuration governs no class. a simulator stays governable only through its claim: pausing one freezes a device its holder is driving while that driver's deadlines keep running.
-fn default_heavy_classes() -> Vec<String> {
-    Vec::new()
-}
-
 impl LoadGovernorSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -1567,7 +1593,7 @@ impl Default for LoadGovernorSettings {
         Self {
             tick_ms: None,
             enabled: default_load_governor_enabled(),
-            heavy_classes: default_heavy_classes(),
+            heavy_jobs: Vec::new(),
             shared_lock_dirs: Vec::new(),
             protect: Vec::new(),
             pass_through: Vec::new(),
@@ -3835,7 +3861,7 @@ pub struct EffectiveConfigSnapshot {
     pub effective_agents: BTreeMap<String, String>,
     pub workflows: BTreeMap<String, Sourced<WorkflowRecord>>,
     pub effective_workflows: BTreeMap<String, String>,
-    pub(crate) widgets: BTreeMap<ConfigScope, Vec<crate::tree::Widget>>,
+    pub(crate) plugins: BTreeMap<ConfigScope, Vec<crate::tree::Plugin>>,
     pub hooks: Vec<Sourced<tm_policy::hooks::Hook>>,
     engine_explain: Option<EngineExplainSources>,
     shadowed_runner_variants: BTreeMap<String, String>,
@@ -6398,7 +6424,7 @@ struct Loader {
     effective_agents: BTreeMap<String, String>,
     workflows: BTreeMap<String, Sourced<WorkflowRecord>>,
     effective_workflows: BTreeMap<String, String>,
-    widgets: BTreeMap<ConfigScope, Vec<crate::tree::Widget>>,
+    plugins: BTreeMap<ConfigScope, Vec<crate::tree::Plugin>>,
     hooks: Vec<Sourced<tm_policy::hooks::Hook>>,
     engine_explain: Option<EngineExplainSources>,
     engine_overlay_paths: BTreeMap<String, EngineOverlaySource>,
@@ -6426,7 +6452,7 @@ impl Loader {
             effective_agents: BTreeMap::new(),
             workflows: BTreeMap::new(),
             effective_workflows: BTreeMap::new(),
-            widgets: BTreeMap::new(),
+            plugins: BTreeMap::new(),
             hooks: Vec::new(),
             engine_explain: None,
             engine_overlay_paths: BTreeMap::new(),
@@ -6594,7 +6620,7 @@ impl Loader {
             );
             self.effective_workflows.insert(id.clone(), qualified_id);
         }
-        self.widgets.insert(scope, document.widgets.clone());
+        self.plugins.insert(scope, document.plugins.clone());
         let hooks = serde_json::json!({ "hooks": document.hooks });
         match tm_policy::hooks::HookFile::from_value(&fleet, hooks) {
             Ok(file) => self.hooks.extend(file.hooks.into_iter().map(|hook| {
@@ -7004,10 +7030,19 @@ impl Loader {
                 &engine.value.accounts,
                 &engine.path,
             ));
+            let governor = &engine.value.load_governor;
+            let classes = governor
+                .heavy_jobs
+                .iter()
+                .enumerate()
+                .map(|(index, class)| (format!("heavy_jobs/{index}/processes"), &class.processes));
             for (list, rules) in [
-                ("protect", &engine.value.load_governor.protect),
-                ("pass_through", &engine.value.load_governor.pass_through),
-            ] {
+                ("protect".to_string(), &governor.protect),
+                ("pass_through".to_string(), &governor.pass_through),
+            ]
+            .into_iter()
+            .chain(classes)
+            {
                 for (index, rule) in rules.iter().enumerate() {
                     if let Err(message) = rule.compile() {
                         errors.push(ConfigError::new(
@@ -8933,7 +8968,7 @@ impl Loader {
             effective_agents: self.effective_agents,
             workflows: self.workflows,
             effective_workflows: self.effective_workflows,
-            widgets: self.widgets,
+            plugins: self.plugins,
             hooks: self.hooks,
             engine_explain: self.engine_explain,
             shadowed_runner_variants,
@@ -10083,7 +10118,7 @@ mod provider_capability_tests {
             effective_agents: BTreeMap::new(),
             workflows: BTreeMap::new(),
             effective_workflows: BTreeMap::new(),
-            widgets: BTreeMap::new(),
+            plugins: BTreeMap::new(),
             hooks: Vec::new(),
             engine_explain: None,
             shadowed_runner_variants: BTreeMap::new(),

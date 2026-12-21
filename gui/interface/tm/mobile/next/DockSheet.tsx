@@ -2,3 +2,5 @@
 export function DockSheet() {
   return null
 }
+
+export const openDockRoute = (_route: string) => false

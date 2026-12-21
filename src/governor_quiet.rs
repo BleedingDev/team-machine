@@ -7,13 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::process_classifier::{
-    ProcessClass, classify, comm_base, is_ci_runner, is_harness_base, is_tm_control_base,
-};
 use crate::process_env::{markers_owner, process_markers, proven_session_wrapper};
 use crate::process_hygiene::PsRow;
 use crate::session::SessionRecord;
 use crate::windows::{self, WindowKind, WindowState};
+
+use super::{comm_base, is_tm_control_base};
 
 // xnu's proc_info_private.h. unlike getpriority, this reports the target's
 // external bit independently of any self-imposed background policy.
@@ -263,7 +262,14 @@ pub(crate) fn apply(
     let uid = unsafe { libc::geteuid() };
     let processes = census(rows.iter().filter(|row| row.uid == uid).map(|row| row.pid));
     let machine = crate::machine::this_machine_id();
-    let candidates = owned_jobs(&processes, sessions, machine.as_deref(), measured, uid);
+    let protection = super::Protection::from_settings(&super::load_governor_settings());
+    let candidates = owned_jobs(
+        &processes,
+        sessions,
+        machine.as_deref(),
+        measured,
+        &protection,
+    );
     windows::with_gate(|state| -> Result<()> {
         let mut ledger = Ledger::read(&path, boot_ms)?;
         if let Some(previous) = &mut ledger
@@ -338,7 +344,7 @@ fn owned_jobs<'a>(
     records: &[SessionRecord],
     machine: Option<&str>,
     measured: &HashSet<u32>,
-    uid: u32,
+    protection: &super::Protection,
 ) -> Vec<&'a ProcessInfo> {
     let mut sessions = HashMap::new();
     let mut leaders = HashMap::new();
@@ -392,13 +398,12 @@ fn owned_jobs<'a>(
                 let base = comm_base(&exe);
                 !exe.starts_with("/System/")
                     && !exe.starts_with("/usr/libexec/")
-                    && !is_harness_base(&base)
                     && !is_tm_control_base(&base)
-                    && !is_ci_runner(&base)
-                    && !matches!(
-                        classify(&exe, "", uid, false, false, false, &[]).class,
-                        ProcessClass::System | ProcessClass::Nevertouch
+                    && matches!(
+                        crate::harness::Harness::detect(&[&base]),
+                        crate::harness::Harness::Shell | crate::harness::Harness::Other
                     )
+                    && !protection.keeps_runnable(&base)
             })
         })
         .collect()

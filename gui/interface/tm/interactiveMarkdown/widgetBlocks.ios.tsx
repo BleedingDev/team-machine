@@ -9,6 +9,7 @@ import { column, fill, row, singleLine } from '~/interface/layout'
 import { InsetListRow } from '../mobile/next/InsetListRow.native'
 import { OverviewChart, OverviewStat, OverviewStats } from '../mobile/next/OverviewStats.native'
 import { useWidgetInstance } from '../widgets/widgetData'
+import { openDockRoute } from '../mobile/next/DockSheet'
 import { rowTitleText, statusDetail, useWidgetAction, useWidgetOpen } from '../widgets/widgetTargets'
 
 const Swift = iOS
@@ -34,7 +35,7 @@ export function Widget({ size, title, symbol, to, children }: { size?: string; t
   const openTarget = useWidgetOpen()
   const target = instance?.definition.to
   const open = to
-    ? () => (to.startsWith('https:') ? void openExternalUrl(to) : router.navigate(to as Href))
+    ? () => (to.startsWith('https:') ? void openExternalUrl(to) : openDockRoute(to) || router.navigate(to as Href))
     : target ? () => openTarget(target) : undefined
   if (frame === 'ground') {
     // a page's own summary sits on its ground, a hairline between its parts
@@ -336,19 +337,13 @@ const heading = style(row, {
   opacity: { default: 1, active: 0.5 },
 })
 const headingTitle = style(singleLine, { flex: 1, minWidth: 0, textAlign: 'left', fontSize: 15, lineHeight: '20px', fontWeight: '600', color: systemColor.label })
-const titledCard = style(column, {
-  padding: '14px 16px',
-  borderRadius: 22,
-  backgroundColor: systemColor.secondarySystemGroupedBackground,
-  overflow: 'hidden',
-})
+// a placed widget sits on the page itself, under its title
+const titledCard = style(column, { paddingInline: 16 })
 const compactCard = style(column, {
   gap: 6,
   padding: '12px 16px',
   borderWidth: 0,
-  borderRadius: 22,
-  backgroundColor: systemColor.secondarySystemGroupedBackground,
-  overflow: 'hidden',
+  backgroundColor: 'transparent',
   textAlign: 'left',
 })
 const compactButton = style(compactCard, { opacity: { default: 1, active: 0.6 } })

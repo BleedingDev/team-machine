@@ -278,7 +278,10 @@ impl Request {
                 actor,
             } => {
                 let brief = source.brief.take();
-                let record = source.materialize(&body)?;
+                let record = source.materialize(
+                    &body,
+                    crate::events::ActionActor::from(&actor).speaks_for_a_person(),
+                )?;
                 let result = crate::commands::respawn::respawn_with_placement(
                     &record,
                     *body,

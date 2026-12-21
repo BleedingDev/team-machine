@@ -524,27 +524,35 @@ pub(super) struct EnabledWrite {
     enabled: bool,
 }
 
-pub(super) async fn tree_enabled_save_handler(
-    State(state): State<AppState>,
-    Extension(actor): Extension<crate::authorization::Actor>,
-    Path((folder, name)): Path<(String, String)>,
-    axum::Json(body): axum::Json<EnabledWrite>,
-) -> Result<axum::Json<serde_json::Value>, ApiError> {
+fn require_automation_operator(
+    state: &AppState,
+    actor: &crate::authorization::Actor,
+) -> Result<(), ApiError> {
     let resource = crate::authorization::Resource::machine(state.machine_id.as_ref());
-    if !crate::authorization::authorize(
-        &actor,
+    if crate::authorization::authorize(
+        actor,
         crate::authorization::Action::PolicyWrite,
         &resource,
         session::now_ms(),
     )
     .allowed
     {
-        require_actor(
-            &actor,
-            crate::authorization::Action::AutomationWrite,
-            &resource,
-        )?;
+        return Ok(());
     }
+    require_actor(
+        actor,
+        crate::authorization::Action::AutomationWrite,
+        &resource,
+    )
+}
+
+pub(super) async fn tree_enabled_save_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    Path((folder, name)): Path<(String, String)>,
+    axum::Json(body): axum::Json<EnabledWrite>,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
+    require_automation_operator(&state, &actor)?;
     let toggle = crate::tree::Toggle::parse(&folder)
         .ok_or_else(|| ApiError::not_found(format!("no {folder} setting")))?;
     let publish_required =
@@ -897,6 +905,39 @@ pub(super) async fn messenger_private_file_handler(
     Ok(([(header::CONTENT_TYPE, file.mime_type)], file.bytes).into_response())
 }
 
+pub(super) fn post_digest(
+    body: &crate::commands::messenger_ingress::MessengerPostRequest,
+) -> Result<String, ApiError> {
+    serde_json::to_vec(body)
+        .map(|bytes| federation::sha256_hex(&bytes))
+        .map_err(ApiError::from_serde)
+}
+
+#[derive(Deserialize)]
+pub(super) struct MessengerScheduleRun {
+    id: String,
+}
+
+pub(super) async fn messenger_schedule_run_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<crate::authorization::Actor>,
+    axum::Json(request): axum::Json<MessengerScheduleRun>,
+) -> Result<axum::Json<String>, ApiError> {
+    let machine = state.machine_id.to_string();
+    if actor.machine_id.as_deref() != Some(&machine) {
+        return Err(ApiError::forbidden("schedule runs require a local actor"));
+    }
+    require_automation_operator(&state, &actor)?;
+    let label = state.machine.label().to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::scheduled_commands::run_messenger_schedule(&request.id, &machine, &label)
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+    .map(axum::Json)
+    .map_err(|error| ApiError::bad_request(format!("{error:#}")))
+}
+
 #[utoipa::path(post, path = "/api/messenger/accounts/{id}/post", tag = "meta",
     params(("id" = String, Path)),
     request_body = crate::commands::messenger_ingress::MessengerPostRequest,
@@ -906,40 +947,155 @@ pub(super) async fn messenger_private_file_handler(
 pub(super) async fn messenger_account_post_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     axum::Json(body): axum::Json<crate::commands::messenger_ingress::MessengerPostRequest>,
 ) -> Result<axum::Json<crate::commands::messenger_ingress::MessengerPostResponse>, ApiError> {
-    let machine_id = state.machine_id.clone();
-    let account_id = id.clone();
-    let actor_clone = actor.clone();
-    let body_clone = body.clone();
-    let post = tokio::task::spawn_blocking(move || {
-        crate::commands::messenger_ingress::prepare_post(
-            &account_id,
-            &machine_id,
-            &actor_clone,
-            &body_clone,
+    use crate::authorization::{Action, ActorKind};
+    use crate::cloud_launch_authority::{CloudLaunchAuthority, LaunchOperation};
+    if let Some(token) = actor_header(&headers, crate::scheduled_commands::MESSENGER_GRANT_HEADER)?
+    {
+        let machine = state.machine_id.to_string();
+        if actor.kind != ActorKind::Service
+            || actor.id != format!("daemon-client@{machine}")
+            || actor.machine_id.as_deref() != Some(&machine)
+        {
+            return Err(ApiError::forbidden(
+                "schedule messenger grants require a local daemon client",
+            ));
+        }
+        let grant = crate::scheduled_commands::messenger_grant(token)
+            .ok_or_else(|| ApiError::forbidden("no active schedule messenger grant"))?;
+        let schedule_actor = crate::authorization::Actor::unprivileged(
+            ActorKind::Service,
+            format!("schedule:{}@{machine}", grant.schedule),
+            session::now_ms(),
+        );
+        let (post, id, body) = tokio::task::spawn_blocking(move || {
+            crate::commands::messenger_ingress::prepare_scheduled_post(&id, &machine, &grant, &body)
+                .map(|post| (post, id, body))
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("prepare scheduled post: {error}")))?
+        .map_err(|error| ApiError::forbidden(format!("{error:#}")))?;
+        return crate::commands::messenger_ingress::execute_slack_post(
+            &schedule_actor,
+            &id,
+            &body,
+            &post,
         )
+        .await
+        .map(axum::Json)
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")));
+    }
+    let operation = LaunchOperation::MessengerPost;
+    let origin = actor_header(&headers, "x-team-machine-messenger-origin")?;
+    let fleet_channel = state.participant
+        && body.route.is_none()
+        && !crate::commands::messenger::load_config()
+            .map_err(|error| ApiError::bad_request(error.to_string()))?
+            .is_some_and(|config| config.accounts.iter().any(|account| account.id() == id));
+    let host = if origin.is_some() || fleet_channel {
+        crate::cloud_fleet::network_host_machine_id()
+            .map_err(|error| ApiError::internal(error.to_string()))?
+            .ok_or_else(|| ApiError::bad_request("no verified messenger network host"))?
+    } else {
+        state.machine_id.to_string()
+    };
+    let actor = if let Some(proof) = origin {
+        require_cloud_sidecar(&headers)?;
+        let source = actor_header(&headers, "x-team-machine-cloud-device")?;
+        if host != state.machine_id.as_ref()
+            || actor.kind != ActorKind::Service
+            || source != Some(actor.id.as_str())
+            || actor.id == host
+            || body.route.is_some()
+        {
+            return Err(ApiError::forbidden("invalid messenger post carrier"));
+        }
+        let digest = post_digest(&body)?;
+        CloudLaunchAuthority::decode(proof)
+            .and_then(|proof| {
+                proof.verify_body(
+                    &state.machine,
+                    &actor.id,
+                    &id,
+                    operation,
+                    &digest,
+                    session::now_ms(),
+                )
+            })
+            .map_err(|_| ApiError::unauthorized("invalid messenger post origin"))?
+    } else if host != state.machine_id.as_ref() {
+        if actor.kind != ActorKind::AgentSession
+            || actor.machine_id.as_deref() != Some(state.machine_id.as_ref())
+        {
+            return Err(ApiError::forbidden(
+                "fleet posts require a verified local session",
+            ));
+        }
+        let machine = state.machine.clone();
+        let target = host.clone();
+        let account = id.clone();
+        let digest = post_digest(&body)?;
+        let proof = tokio::task::spawn_blocking(move || {
+            let now = session::now_ms();
+            let mut actor =
+                crate::authorization::current_owned_session_actor(&actor.id, machine.id(), now)?;
+            actor
+                .grants
+                .retain(|grant| grant.action == Action::SessionSend.as_str());
+            crate::authorization::enforce(
+                &actor,
+                Action::SessionSend,
+                &crate::authorization::Resource::session(&actor.id),
+                now,
+            )
+            .map_err(|decision| anyhow::anyhow!(decision.reason))?;
+            CloudLaunchAuthority::mint_body(
+                &machine, &target, &account, operation, &actor, digest, now,
+            )
+        })
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|error| ApiError::forbidden(format!("messenger post authority: {error:#}")))?;
+        let result = cloud_command(
+            &state,
+            host,
+            None,
+            crate::fleet::CommandKind::MessengerPost,
+            serde_json::json!({"account": id, "body": body, "origin": proof}),
+            None,
+        )
+        .await
+        .map_err(fleet_error_to_api)?;
+        return serde_json::from_value(result)
+            .map(axum::Json)
+            .map_err(ApiError::from_serde);
+    } else {
+        actor
+    };
+    let (post, actor, id, body) = tokio::task::spawn_blocking(move || {
+        crate::commands::messenger_ingress::prepare_post(&id, &host, &actor, &body)
+            .map(|post| (post, actor, id, body))
     })
     .await
     .map_err(|error| ApiError::internal(format!("prepare post join: {error}")))?
     .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
 
+    let session = post
+        .session_id()
+        .ok_or_else(|| ApiError::internal("missing messenger post binding"))?;
     require_actor(
         &actor,
         crate::authorization::Action::SessionSend,
-        &session_authorization_resource(&state, &post.session_id).await,
+        &session_authorization_resource(&state, session).await,
     )?;
 
-    let response = crate::commands::messenger_ingress::execute_slack_post(
-        &actor,
-        &id,
-        &body.route,
-        &post,
-        &body.text,
-    )
-    .await
-    .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    let response =
+        crate::commands::messenger_ingress::execute_slack_post(&actor, &id, &body, &post)
+            .await
+            .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
 
     Ok(axum::Json(response))
 }
@@ -1352,10 +1508,10 @@ pub(super) async fn permissions_grant_handler(
     Ok(axum::Json(status))
 }
 
-pub(super) async fn widget_rows_handler(
+pub(super) async fn plugin_rows_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,
-) -> Result<axum::Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<axum::Json<Vec<crate::sync::writer::PluginRow>>, ApiError> {
     require_actor(
         &actor,
         crate::authorization::Action::FleetObserve,
@@ -1363,16 +1519,16 @@ pub(super) async fn widget_rows_handler(
     )?;
     state
         .sync_writer
-        .widget_rows()
+        .plugin_rows()
         .await
         .map(axum::Json)
         .map_err(ApiError::from)
 }
 
-pub(super) async fn widget_publish_handler(
+pub(super) async fn plugin_publish_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,
-    axum::Json(request): axum::Json<crate::commands::widget::Publication>,
+    axum::Json(request): axum::Json<crate::commands::plugin::Publication>,
 ) -> Result<axum::Json<()>, ApiError> {
     require_actor(
         &actor,
@@ -1380,36 +1536,37 @@ pub(super) async fn widget_publish_handler(
         &crate::authorization::Resource::machine(state.machine_id.as_ref()),
     )?;
     let publication =
-        tokio::task::spawn_blocking(move || crate::commands::widget::validate(request))
+        tokio::task::spawn_blocking(move || crate::commands::plugin::validate(request))
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
     if !state
         .sync_writer
-        .publish_widget(
+        .publish_plugin(
             &state.machine_id,
             &publication.scope,
-            &publication.widget,
+            &publication.plugin,
+            publication.key.as_deref(),
             publication.result,
         )
         .await
     {
-        return Err(ApiError::internal("widget publish failed"));
+        return Err(ApiError::internal("plugin publish failed"));
     }
     Ok(axum::Json(()))
 }
 
-pub(super) async fn widget_action_handler(
+pub(super) async fn plugin_action_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,
-    axum::Json(request): axum::Json<crate::commands::widget::ActionRequest>,
+    axum::Json(request): axum::Json<crate::commands::plugin::ActionRequest>,
 ) -> Result<axum::Json<serde_json::Value>, ApiError> {
     require_actor(
         &actor,
         crate::authorization::Action::AutomationWrite,
         &crate::authorization::Resource::machine(state.machine_id.as_ref()),
     )?;
-    tokio::task::spawn_blocking(move || crate::commands::widget::start_action(request))
+    tokio::task::spawn_blocking(move || crate::commands::plugin::start_action(request))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;

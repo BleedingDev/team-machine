@@ -1,5 +1,5 @@
 import { useImperativeHandle, useRef } from 'react'
-import { WebView, type WebViewHandle } from 'one/ios/web-view'
+import { WebView, type WebViewHandle } from 'one/ui'
 import { openExternalUrl } from '~/interface/platform/siteActions'
 import {
   miniWebViewPageStyle,
@@ -12,14 +12,21 @@ const externalLinks = `document.addEventListener('click', (event) => {
   if (link.hash && link.href.split('#')[0] === location.href.split('#')[0]) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  window.ReactNativeWebView.postMessage(link.href);
+  window.oneWebView.postMessage(link.href);
 }, true);`
 
 function openLink(url: string) {
   if (/^(?:https?:|mailto:)/i.test(url)) void openExternalUrl(url)
 }
 
-export function MiniWebViewPage({ ref, url, inset, openLinksExternally, ...props }: MiniWebViewPageProps) {
+export function MiniWebViewPage({
+  ref,
+  url,
+  inset,
+  openLinksExternally,
+  onNavigationStateChange,
+  ...props
+}: MiniWebViewPageProps) {
   const webViewRef = useRef<WebViewHandle>(null)
   useImperativeHandle(
     ref,
@@ -34,13 +41,13 @@ export function MiniWebViewPage({ ref, url, inset, openLinksExternally, ...props
     <WebView
       {...props}
       ref={webViewRef}
-      source={{ uri: url }}
+      source={url}
       style={miniWebViewPageStyle}
-      contentInset={inset}
-      scrollIndicatorInsets={inset}
-      injectedJavaScript={openLinksExternally ? externalLinks : undefined}
+      inset={inset}
+      script={openLinksExternally ? externalLinks : undefined}
       onMessage={openLinksExternally ? openLink : undefined}
-      allowsBackForwardNavigationGestures
+      onNavigate={onNavigationStateChange}
+      swipeNavigation
     />
   )
 }

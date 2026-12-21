@@ -2626,7 +2626,7 @@ dependencies = [
 [[package]]
 name = "sync-core"
 version = "0.1.6"
-source = "git+https://github.com/natew/orez.git?rev=cb51f973b3cf4548e1b1cfc5e560e25704875202#cb51f973b3cf4548e1b1cfc5e560e25704875202"
+source = "git+https://github.com/natew/orez.git?rev=b1c93d9cbca53937b8f6c6031eb455d0960a0f53#b1c93d9cbca53937b8f6c6031eb455d0960a0f53"
 dependencies = [
  "serde",
  "serde_json",
@@ -2636,7 +2636,7 @@ dependencies = [
 [[package]]
 name = "sync-native"
 version = "0.1.6"
-source = "git+https://github.com/natew/orez.git?rev=cb51f973b3cf4548e1b1cfc5e560e25704875202#cb51f973b3cf4548e1b1cfc5e560e25704875202"
+source = "git+https://github.com/natew/orez.git?rev=b1c93d9cbca53937b8f6c6031eb455d0960a0f53#b1c93d9cbca53937b8f6c6031eb455d0960a0f53"
 dependencies = [
  "axum",
  "getrandom 0.3.4",

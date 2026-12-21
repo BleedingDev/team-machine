@@ -177,6 +177,13 @@ fn peer_window_admission_timeout(
     max_ms: Option<u64>,
     raw_timeout: Option<&str>,
 ) -> Option<String> {
+    // without its own limit a bounded heavy job queues for the default, so its deadline can add the whole `--max`.
+    if window == crate::windows::WindowKind::Heavy && raw_timeout.is_none() && max_ms.is_some() {
+        return Some(format!(
+            "{}s",
+            crate::commands::spawn::DEFAULT_EXEC_TIMEOUT.as_secs()
+        ));
+    }
     let raw = raw_timeout?;
     if window == crate::windows::WindowKind::Quiet
         && let (Some(total), Some(max_ms)) = (timeout, max_ms)
@@ -303,7 +310,8 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
             .get(name)
             .is_some_and(|profile| crate::windows::claims_screen_recording(&profile.scopes))
     };
-    let needs_agent_screen_recording = tm_policy::needs_agent_screen_recording(&script);
+    let needs_agent_screen_recording = tm_policy::command_requirements(&script)
+        .contains(&tm_policy::HostRequirement::ScreenRecording);
     let target = if needs_agent_screen_recording
         || explicit_profile.is_some_and(profile_records_screen)
         || engine
@@ -407,7 +415,7 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
     let (exec_window, exec_narrow) = if let Some((kind, narrow)) = declared {
         (Some(kind), narrow)
     } else if let Some(window) = default_window.filter(|_| !explicit_window) {
-        match tm_policy::window_command_placement(&script)? {
+        match tm_policy::window_command_placement(&script)?.target {
             tm_policy::WindowCommandPlacement::Exempt
                 if explicit_profile.is_none() && prepare.is_none() =>
             {
@@ -589,10 +597,13 @@ fn run_peer(request: &ExecRequest, machine: String, pool: Option<&str>) -> Resul
 
     // a bounded heavy command gets its own runtime after admission.
     let peer_timeout = match (exec_window, timeout, max_ms) {
-        (Some(WindowKind::Heavy), Some(admission), Some(max_ms))
+        (Some(WindowKind::Heavy), admission, Some(max_ms))
             if request.local_command_timeout.is_none() =>
         {
-            Some(admission + std::time::Duration::from_millis(max_ms))
+            Some(
+                admission.unwrap_or(crate::commands::spawn::DEFAULT_EXEC_TIMEOUT)
+                    + std::time::Duration::from_millis(max_ms),
+            )
         }
         _ => timeout,
     };
@@ -841,9 +852,10 @@ fn run_pooled(request: &ExecRequest, pool: &str) -> Result<i32> {
         needs_agent_screen_recording: profile
             .as_ref()
             .is_some_and(|profile| crate::windows::claims_screen_recording(&profile.scopes))
-            || tm_policy::needs_agent_screen_recording(&crate::commands::spawn::shell_words(
+            || tm_policy::command_requirements(&crate::commands::spawn::shell_words(
                 &request.command,
-            )),
+            ))
+            .contains(&tm_policy::HostRequirement::ScreenRecording),
         narrow: request.params.get("window").map(String::as_str) == Some("narrow"),
         ..Default::default()
     };

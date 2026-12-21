@@ -573,7 +573,14 @@ fn wait_for_remote_ready_using(
                          inspect `tm show tail --machine {machine} --full {session_id}`."
                     );
                 }
-                if candidate.record.state == crate::state::State::Idle {
+                // a resume that continues interrupted work is idle only for a moment, so a poll
+                // that sees it working relies on the recorded first readiness of this launch.
+                let record = &candidate.record;
+                if record.state == crate::state::State::Idle
+                    || record
+                        .input_ready_at_ms
+                        .is_some_and(|ready| ready >= record.started_at_ms)
+                {
                     return Ok(());
                 }
             }
@@ -1803,7 +1810,7 @@ pub(crate) fn interrupted_work_prompt(record: &SessionRecord) -> Option<String> 
         State::Running | State::Thinking | State::ToolCall
     );
     let mut prompt = String::from(
-        "[team-machine] this session's process was interrupted (reboot or crash) and resumed with its conversation; continue the work that was in progress.",
+        "[team-machine] this session's process was interrupted (reboot, crash or move) and resumed with its conversation; continue the work that was in progress.",
     );
     let turn_open = working
         || crate::events::read_all(&record.events_path).is_ok_and(|rows| {

@@ -1,7 +1,7 @@
 import { style, systemColor, useGlobalSearchParams, useSafeAreaInsets } from 'one'
 import { useState } from 'react'
 import { nowMs } from '~/features/tm/now'
-import type { WidgetDataRow } from '~/features/tm/zeroSchema'
+import type { PluginValueRow } from '~/features/tm/zeroSchema'
 import { publishedValues, widgetFreshness } from '~/features/widgets/widgetDisplay'
 import type { WidgetDefinition, WidgetSize } from '~/features/widgets/widgetModel'
 import releases from '~/features/widgets/releasesFixture.json'
@@ -49,10 +49,10 @@ const STATES: Case[] = [
 function boardValues(entry: Case, options: Record<string, string>, now: number): WidgetValues {
   const age = entry.published ?? 0
   const delta = now - age - releases.collected_at_ms
-  const values = shifted(releases.values, delta) as unknown as WidgetDataRow['values']
-  const row: WidgetDataRow | undefined = entry.published === undefined ? undefined : {
+  const values = shifted(releases.values, delta) as unknown as PluginValueRow['values']
+  const row: PluginValueRow | undefined = entry.published === undefined ? undefined : {
     id: 'contrast:releases',
-    widget: 'releases',
+    plugin: 'releases',
     scope: 'contrast',
     machine_id: 'studio-64',
     values,
@@ -73,7 +73,7 @@ function boardValues(entry: Case, options: Record<string, string>, now: number):
     machine: { label: 'studio-64', online: !entry.asleep },
     clock: clockTime,
   })
-  const own = row?.values ?? shifted(releases.values, now - releases.collected_at_ms) as unknown as WidgetDataRow['values']
+  const own = row?.values ?? shifted(releases.values, now - releases.collected_at_ms) as unknown as PluginValueRow['values']
   return {
     values: publishedValues(own, definition, options, now, { hour: hourLabel }),
     freshness,

@@ -87,12 +87,12 @@ export function validators(actions: Record<string, unknown>, kinds: Kinds = {}) 
   return {
     target,
     publish(input: unknown): WidgetPublish {
-      if (Buffer.byteLength(JSON.stringify(input)) > 32 * 1024) throw Error('widget publish exceeds 32 KB')
-      if (!envelope(input)) throw Error('expected widget values and optional sources')
+      if (Buffer.byteLength(JSON.stringify(input)) > 32 * 1024) throw Error('plugin values exceed 32 KB')
+      if (!envelope(input)) throw Error('expected plugin values and optional sources')
       const data = input as WidgetPublish
       for (const [key, value] of Object.entries(data.values)) {
         const valid = Object.hasOwn(kinds, key) ? checks[kinds[key]!](value) : Object.values(checks).some(check => check(value))
-        if (!valid) throw Error(`invalid widget value at ${key}`)
+        if (!valid) throw Error(`invalid plugin value at ${key}`)
       }
       return data
     },
@@ -102,7 +102,7 @@ export function validators(actions: Record<string, unknown>, kinds: Kinds = {}) 
 export type WidgetSize = 'tiny' | 'small' | 'medium' | 'large'
 export type WidgetAction = { title: string; script: string; symbol?: string; confirm?: string; destructive?: boolean }
 export type WidgetOption = { label: string; choices: Record<string, string>; default: string }
-export type WidgetSpec = {
+export type PluginSpec = {
   title: string
   symbol: string
   to?: WidgetTarget
@@ -138,12 +138,12 @@ const attributes: Record<string, string[]> = {
   List: ['data', 'title', 'collapsed', 'limit', 'empty'],
 }
 
-export function widgetDefinition(id: string, input: WidgetSpec, files: Map<string, string>, scripts: Set<string>) {
-  if (!spec(input) || !input.title.trim() || !input.symbol.trim()) throw Error('invalid widget definition')
+export function pluginDefinition(id: string, input: PluginSpec, files: Map<string, string>, scripts: Set<string>) {
+  if (!spec(input) || !input.title.trim() || !input.symbol.trim()) throw Error('invalid plugin definition')
   const { collect, ...metadata } = input
   const kinds: Kinds = Object.create(null)
   const checks = validators(input.actions ?? {}, kinds)
-  if (input.to && !checks.target(input.to)) throw Error('invalid widget target')
+  if (input.to && !checks.target(input.to)) throw Error('invalid plugin target')
   for (const action of Object.values(input.actions ?? {})) {
     if (!scripts.has(action.script)) throw Error(`missing script ${action.script}`)
   }
@@ -212,8 +212,8 @@ export default async function evaluate(input: {
 }) {
   const checks = validators(input.actions ?? {}, input.kinds)
   if (!input.file) return checks.publish(input.data)
-  const widget: WidgetSpec = (await import(input.file)).default
-  const collector = widget.collect!
+  const plugin: PluginSpec = (await import(input.file)).default
+  const collector = plugin.collect!
   for (const name of collector.secrets ?? []) {
     if (!process.env[name]) throw Error(`missing collector environment variable ${name}`)
   }

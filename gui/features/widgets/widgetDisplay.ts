@@ -1,8 +1,8 @@
 // published widget values as the blocks draw them. values carry numbers and
 // timestamps, so ages, threshold tones and in-flight progress are computed here
 // on every tick, the same way on iOS, macOS and web.
-import type { WidgetChart, WidgetMetric, WidgetRow, WidgetValue } from '../../../packages/team-machine/src/widgets'
-import type { WidgetDataRow } from '~/features/tm/zeroSchema'
+import type { WidgetChart, WidgetMetric, WidgetRow, WidgetValue } from '../../../packages/team-machine/src/plugins'
+import type { PluginValueRow } from '~/features/tm/zeroSchema'
 import type {
   WidgetChartData,
   WidgetDefinition,
@@ -135,7 +135,7 @@ export function rowDisplay(row: WidgetRow, definition: Pick<WidgetDefinition, 'a
     id: row.id,
     title: row.title,
     subtitle: row.subtitle,
-    trailing: row.at_ms === undefined ? row.trailing : ageLabel(now - row.at_ms),
+    trailing: row.at_ms === undefined ? row.trailing : row.tone ? ago(now - row.at_ms) : ageLabel(now - row.at_ms),
     tone: row.tone,
     color: row.color,
     progress: progress.value,
@@ -190,7 +190,7 @@ export type WidgetFreshness = {
 }
 
 export function widgetFreshness({ row, definition, connected, now, machine, clock }: {
-  row: Pick<WidgetDataRow, 'published_at_ms' | 'run_at_ms' | 'error' | 'sources'> | undefined
+  row: Pick<PluginValueRow, 'published_at_ms' | 'run_at_ms' | 'error' | 'sources'> | undefined
   definition: Pick<WidgetDefinition, 'every' | 'staleAfter'>
   connected: boolean
   now: number

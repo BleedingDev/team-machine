@@ -209,6 +209,7 @@ export function createDaemonMachineClient(options: {
     pendingSpawn?: boolean
     worktreeResult?: boolean
     daemonErrorResult?: boolean
+    messengerOrigin?: string
     respawnOrigin?: string
   }): Promise<CloudCommandJSON | void> => {
     let response: Response
@@ -217,6 +218,7 @@ export function createDaemonMachineClient(options: {
         method: callOptions.method ?? 'POST',
         headers: {
           ...daemonHeaders,
+          ...(callOptions.messengerOrigin ? { 'x-team-machine-messenger-origin': callOptions.messengerOrigin } : {}),
           ...(callOptions.respawnOrigin ? { 'x-team-machine-respawn-origin': callOptions.respawnOrigin } : {}),
           ...(callOptions.requestingDeviceID
             ? { 'x-team-machine-cloud-device': callOptions.requestingDeviceID }
@@ -392,6 +394,14 @@ export function createDaemonMachineClient(options: {
             if (!isRecord(response) || !isRecord(response.payload)) throw new RetryCloudCommandError('invalid landing check receipt; retain request id')
             return response.payload as CloudCommandJSON
           }
+          case 'messenger-post':
+            return call({
+              path: `/api/messenger/accounts/${encodeURIComponent(String(payload.account))}/post`,
+              requestingDeviceID,
+              messengerOrigin: String(payload.origin),
+              payload: payload.body,
+              result: true,
+            })
           case 'agent-stop': {
             // the host route wraps its result like every machine route; the
             // carrier carries only the stop result, so the origin wraps it once.
@@ -449,9 +459,9 @@ export function createDaemonMachineClient(options: {
               requestingDeviceID,
               result: true,
             })
-          case 'widget-action':
+          case 'plugin-action':
             return call({
-              path: '/api/widgets/actions',
+              path: '/api/plugins/actions',
               requestingDeviceID,
               payload,
             })
@@ -1055,6 +1065,14 @@ function parseLocalCommandPayload(kind: CloudCommandKind, value: CloudCommandJSO
         exactKeys(body, ['operation', 'project_id', 'request_id'])
       } else throw new Error('invalid landing check operation')
       return body
+    case 'messenger-post':
+      exactKeys(body, ['account', 'origin', 'body'])
+      if (typeof body.account !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(body.account) ||
+        typeof body.origin !== 'string' || !/^[A-Za-z0-9_-]{1,16384}$/.test(body.origin) || !isRecord(body.body)) {
+        throw new Error('invalid messenger-post payload')
+      }
+      exactKeys(body.body, ['channel', 'thread', 'text', 'reuseParent'])
+      return body
     case 'agent-stop':
     case 'agent-start':
       exactKeys(body, ['agent'])
@@ -1131,12 +1149,12 @@ function parseLocalCommandPayload(kind: CloudCommandKind, value: CloudCommandJSO
     case 'fleet-membership':
       exactKeys(body, [])
       return body
-    case 'widget-action':
-      exactKeys(body, ['scope', 'widget', 'action', 'args'])
+    case 'plugin-action':
+      exactKeys(body, ['scope', 'plugin', 'action', 'args'])
       if (
-        ['scope', 'widget', 'action'].some((key) => typeof body[key] !== 'string' || !body[key]) ||
+        ['scope', 'plugin', 'action'].some((key) => typeof body[key] !== 'string' || !body[key]) ||
         !isRecord(body.args) || Object.values(body.args).some((value) => typeof value !== 'string')
-      ) throw new Error('invalid widget action')
+      ) throw new Error('invalid plugin action')
       return body
     case 'fleet-membership-install':
       exactKeys(body, ['version', 'admin_identity_public_key', 'snapshot', 'signature'])

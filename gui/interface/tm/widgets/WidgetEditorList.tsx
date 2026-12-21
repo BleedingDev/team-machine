@@ -1,11 +1,12 @@
 import { style } from 'one'
+import { WIDGET_SURFACES } from '~/features/widgets/widgetModel'
 import * as UI from 'one/ui'
 import { useState } from 'react'
 import { WIDGET_SIZES, type WidgetSurface } from '~/features/widgets/widgetModel'
 import { Plus, Trash2 } from '~/interface/icons/lucide'
 import { column, row, singleLine, textSize } from '~/interface/layout'
 import { Segmented } from '../shellParts'
-import { SIZE_LABEL, SURFACE_TITLE, useWidgetEditor, WIDGET_SURFACES, widgetActions } from './widgetLayout'
+import { SIZE_LABEL, SURFACE_TITLE, useWidgetEditor, widgetActions } from './widgetLayout'
 
 const SURFACE_OPTIONS = WIDGET_SURFACES.map((value) => ({ value, label: SURFACE_TITLE[value] }))
 

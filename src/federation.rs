@@ -862,6 +862,10 @@ pub enum FedClientMsg {
         machine_id: String,
         shares: Vec<crate::share::ShareItem>,
     },
+    /// a plugin row this machine published. an old coordinator drops this frame.
+    PluginValue {
+        row: Box<crate::sync::writer::PluginRow>,
+    },
     /// the coordinator stores a replica under the same `item_id`; the origin waiter still polls its
     /// local row. an old coordinator drops this frame.
     InboxItem {
@@ -1037,6 +1041,10 @@ pub enum FedServerMsg {
     },
     FleetPolicies {
         summary: crate::fleet_policies::PolicySummary,
+    },
+    /// a plugin row another machine published. an old participant drops this frame.
+    PluginValue {
+        row: Box<crate::sync::writer::PluginRow>,
     },
     /// one terminal op from one coordinator-side `/ws` client, forwarded to the owner. the
     /// participant keeps a synthetic local client per `client_id`, so remote viewers get the local

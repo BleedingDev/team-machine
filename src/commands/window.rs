@@ -537,7 +537,7 @@ fn quiet_refusal(command: &[String]) -> Option<String> {
         Ok(placement) => placement,
         Err(error) => return Some(format!("cannot load command placement policy: {error:#}")),
     };
-    match placement {
+    match placement.target {
         tm_policy::WindowCommandPlacement::Local => None,
         tm_policy::WindowCommandPlacement::Remote => Some(format!(
             "a quiet window is for local timing measurement; this routes off this machine: rerun as `tm run --window heavy -- {words}` and let it route"
@@ -550,7 +550,9 @@ fn quiet_refusal(command: &[String]) -> Option<String> {
         tm_policy::WindowCommandPlacement::Mac => Some(format!(
             "a quiet window is for local timing measurement; this builds on any eligible Mac: rerun as `tm run --window heavy -- {words}` and let it route"
         )),
-        tm_policy::WindowCommandPlacement::Exempt => None,
+        tm_policy::WindowCommandPlacement::Exempt | tm_policy::WindowCommandPlacement::Server => {
+            None
+        }
         tm_policy::WindowCommandPlacement::Narrow => Some(format!(
             "a quiet window is for local timing measurement; this admits beside other heavy work on resource fit: rerun as `tm run --window heavy -- {words}`"
         )),
@@ -615,7 +617,9 @@ fn run_in_window_terms(
         1
     };
     let words = crate::commands::spawn::shell_words(command);
-    if windows::claims_screen_recording(&scopes) || tm_policy::needs_agent_screen_recording(&words)
+    let requires = tm_policy::command_requirements(&words);
+    if windows::claims_screen_recording(&scopes)
+        || requires.contains(&tm_policy::HostRequirement::ScreenRecording)
     {
         let grant = crate::commands::permissions::agent_screen_recording().or_else(|| {
             if cfg!(target_os = "macos") {
@@ -690,16 +694,18 @@ fn run_in_window_terms(
         bail!(
             "a window runs one bounded command; a bare shell holds it for as long as the shell \
              stays open, starving every queued request. Run the work itself: `tm run --window {} -- \
-             <command>`. Long-lived dev servers take no window.",
+             <command>`. Long-lived servers take no window.",
             match kind {
                 WindowKind::Heavy => "heavy",
                 WindowKind::Quiet => "quiet",
             }
         );
     }
-    if windows::is_dev_server_command(command) {
+    if tm_policy::window_command_placement(&crate::commands::spawn::shell_words(command))?.target
+        == tm_policy::WindowCommandPlacement::Server
+    {
         bail!(
-            "a window runs one bounded command; a dev server holds it until stopped, starving \
+            "a window runs one bounded command; a server holds it until stopped, starving \
              every queued request. Run setup in a window, then run the server directly without \
              one: `{}`",
             command.join(" ")
@@ -769,7 +775,9 @@ fn run_in_window_terms(
                 && !local
                 && tm_policy::window_command_placement(&crate::commands::spawn::shell_words(
                     command,
-                ))? == tm_policy::WindowCommandPlacement::Remote
+                ))?
+                .target
+                    == tm_policy::WindowCommandPlacement::Remote
             {
                 eprintln!(
                     "[tm window] remote work owns admission on its destination; no local window"
@@ -823,7 +831,10 @@ fn run_in_window_terms(
     let mut resource_sized = false;
     let mut movable = false;
     if kind == WindowKind::Heavy {
-        let placement = tm_policy::window_command_placement(&words)?;
+        let tm_policy::CommandPlacement {
+            target: placement,
+            reason: stays,
+        } = tm_policy::window_command_placement(&words)?;
         resource_sized = placement == tm_policy::WindowCommandPlacement::Narrow;
         movable = matches!(
             placement,
@@ -885,9 +896,9 @@ fn run_in_window_terms(
                         Err(reason) => eprintln!("[tm window] stays on this Mac: {reason}"),
                     }
                 }
-                tm_policy::WindowCommandPlacement::Local if cfg!(target_os = "macos") => {
-                    if let tm_policy::MacJob::ThisMac(reason) = tm_policy::mac_job(&words) {
-                        eprintln!("[tm window] stays on this Mac: {reason}");
+                tm_policy::WindowCommandPlacement::Local => {
+                    if let Some(reason) = stays {
+                        eprintln!("[tm window] stays on this machine: {reason}");
                     }
                 }
                 // narrow probes admit locally on resource fit below.
@@ -978,6 +989,8 @@ fn run_in_window_terms(
         return Ok(refusal_code);
     }
     let pid = std::process::id();
+    // the window rule sizes a heavy request that names no cores; it answers on each pass.
+    let policy_cores = kind == WindowKind::Heavy && cores == 0;
     let mut me = WindowEntry {
         id: format!("{pid}-{}", crate::events::now_ms()),
         kind,
@@ -1020,6 +1033,7 @@ fn run_in_window_terms(
         narrow,
         hold_cores: terms.hold_cores,
         resource_sized,
+        requires_console: requires.contains(&tm_policy::HostRequirement::Console),
         movable,
         service,
         priority: priority.unwrap_or(0),
@@ -1220,6 +1234,12 @@ fn run_in_window_terms(
             }
             Err(error) => return Err(error),
         };
+        if policy_cores {
+            me.cores = measured
+                .host
+                .admission
+                .default_cores(windows::light_heavy(&me) || me.service);
+        }
         if measured.host.admission.quiet_refusal().is_none() {
             quiet_admitted = true;
         } else if quiet_admitted {
@@ -1341,6 +1361,7 @@ fn run_in_window_terms(
             if !borrowing || lend_max.is_some() {
                 match state.pending.iter_mut().find(|entry| entry.id == me.id) {
                     Some(entry) => {
+                        entry.cores = me.cores;
                         entry.boost = boost;
                         entry.borrowed_quiet = borrowing;
                         entry.quiet_deferred = quiet_deferred;
@@ -1852,10 +1873,11 @@ fn run_in_window_terms(
     }
     if me.memory_mib == 0
         && let Some(budget) = policy.heavy_memory_mib
-        && windows::memory_reservation(&me, budget) > 0
+        && windows::memory_reservation(&me, budget, &policy) > 0
     {
         eprintln!(
-            "[tm window] default memory reservation: {budget} MiB; set the job's reservation with tm run --param memory_mib=MIB"
+            "[tm window] default memory reservation: {} MiB; set the job's reservation with tm run --param memory_mib=MIB",
+            windows::memory_reservation(&me, budget, &policy)
         );
     }
     if beside_idle {
@@ -3142,12 +3164,16 @@ fn rank_windows<'a>(
     quiet_ceiling_ms: u64,
 ) -> Vec<WindowVerdict> {
     let heavy = kind == WindowKind::Heavy;
-    let requested = (need.cores.ceil() as u32).max(1);
     let mut verdicts: Vec<_> = machines
         .iter()
         .map(|machine| {
             let local = machine.machine_id == local_id;
             let (policy, decision) = machine_terms(machine);
+            let requested = if need.cores > 0.0 {
+                (need.cores.ceil() as u32).max(1)
+            } else {
+                decision.default_cores(need.narrow)
+            };
             let minimum_free_disk_gib = policy.minimum_free_disk_gib.max(need.min_free_disk_gib);
             let minimum_home_free_disk_gib = policy
                 .minimum_home_free_disk_gib
@@ -3897,27 +3923,25 @@ mod tests {
             "fixture",
             "fixture",
         );
-        let rank_quiet = |machines: &[crate::commands::network::MachineInfo],
-                          decisions: &std::collections::BTreeMap<
-            String,
-            crate::window_policy::Decision,
-        >,
-                          now_ms,
-                          command| {
-            rank_windows(
-                machines,
-                WindowKind::Quiet,
-                "mc-pro",
-                &PlaceNeed {
-                    pooled: true,
-                    needs_agent_screen_recording: tm_policy::needs_agent_screen_recording(command),
-                    ..Default::default()
-                },
-                |machine| (&policy, &decisions[&machine.machine_id]),
-                now_ms,
-                crate::config_engine::WindowsSettings::default().quiet_max_ms,
-            )
-        };
+        let rank_quiet =
+            |machines: &[crate::commands::network::MachineInfo],
+             decisions: &std::collections::BTreeMap<String, crate::window_policy::Decision>,
+             now_ms,
+             needs_agent_screen_recording| {
+                rank_windows(
+                    machines,
+                    WindowKind::Quiet,
+                    "mc-pro",
+                    &PlaceNeed {
+                        pooled: true,
+                        needs_agent_screen_recording,
+                        ..Default::default()
+                    },
+                    |machine| (&policy, &decisions[&machine.machine_id]),
+                    now_ms,
+                    crate::config_engine::WindowsSettings::default().quiet_max_ms,
+                )
+            };
         {
             let mut machines = vec![
                 machine("mac-6", 95.0, 0, 0, true, false),
@@ -3943,7 +3967,7 @@ mod tests {
                     (machine.machine_id.clone(), decision)
                 })
                 .collect();
-            let verdicts = rank_quiet(&machines, &decisions, 2_000, "xcrun xctrace record");
+            let verdicts = rank_quiet(&machines, &decisions, 2_000, false);
             assert_eq!(verdicts[0].label, "mac-5");
             assert_eq!(verdicts[0].disposition, Disposition::Admit);
             assert_eq!(verdicts[0].tier, 0);
@@ -3955,12 +3979,7 @@ mod tests {
             assert_eq!(verdicts[3].label, "mac-8");
             assert_eq!(verdicts[3].disposition, Disposition::Never);
 
-            let captures = rank_quiet(
-                &machines,
-                &decisions,
-                2_000,
-                "sh -c '/usr/sbin/screencapture -x capture.png'",
-            );
+            let captures = rank_quiet(&machines, &decisions, 2_000, true);
             assert_eq!(captures[0].label, "mac-4");
             assert_eq!(captures[0].disposition, Disposition::Admit);
             let denied = captures.iter().find(|v| v.label == "mac-5").unwrap();
@@ -3993,12 +4012,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let verdicts = rank_quiet(
-                &machines,
-                &decisions,
-                5_000,
-                "cua-driver call get_window_state",
-            );
+            let verdicts = rank_quiet(&machines, &decisions, 5_000, false);
             // without --wait, all busy hosts refuse immediate admission
             assert!(pick_pool_verdict(&verdicts, WindowKind::Quiet, false).is_none());
             // with --wait, skip the wedged host (mac-9) and the already-waiting host (mac-1),
@@ -4065,6 +4079,30 @@ mod tests {
             assert!(impossible[0].reason.contains("over the 6"));
             let narrow = rank_heavy(true, 7.0);
             assert_eq!(narrow[0].disposition, Disposition::Admit);
+
+            let sized: crate::window_policy::Decision = serde_json::from_value(serde_json::json!({
+                "decision": "allow", "reason": "healthy",
+                "heavy_idle_percent": 25.0, "narrow_idle_percent": 0.0, "heavy_cores": 7
+            }))
+            .unwrap();
+            let rank_default = |narrow| {
+                rank_windows(
+                    &machines,
+                    WindowKind::Heavy,
+                    "mc-other",
+                    &PlaceNeed {
+                        named: true,
+                        narrow,
+                        ..Default::default()
+                    },
+                    |_| (&policy, &sized),
+                    2_000,
+                    0,
+                )
+                .remove(0)
+            };
+            assert!(rank_default(false).reason.contains("7 cores requested"));
+            assert_eq!(rank_default(true).disposition, Disposition::Admit);
         }
 
         {

@@ -463,7 +463,7 @@ const TaskTree = memo(function TaskTree({
       contentStyle={listContentStyle}
       header={(
         <div {...tasksHeader}>
-          {title ? <WidgetSurfaceView surface="tasks" frame="ground" active /> : null}
+          <WidgetSurfaceView surface="tasks" frame="ground" active={active} />
           <div {...tasksControls}>
             {title ? (
               <SegmentChoice

@@ -1,11 +1,10 @@
 import { createContext, useContext, useMemo } from 'react'
 import { useQuery } from '~/features/tm/zeroClient'
-import { widgetData } from '~/features/tm/data/machine/queries'
+import { pluginValues } from '~/features/tm/data/machine/queries'
 import type { WidgetDefinition, WidgetChartData, WidgetMetricData, WidgetOptions, WidgetRowData, WidgetSize } from '~/features/widgets/widgetModel'
 import { publishedValues, widgetFreshness, type WidgetFreshness } from '~/features/widgets/widgetDisplay'
 import { useConformanceScenario } from '~/features/tm/conformanceScenarioContext'
 import { useTeamMachineBoardMetaRows, useTeamMachineConnected, useTeamMachineConnectionValue, useTeamMachineMachineRows } from '~/features/tm/store'
-import { accountLabel, STATUS, usage, useAccounts } from '~/features/dashboard/dashboardModel'
 import { finishedOverview } from '~/features/tasks/taskView'
 import { useTasksByStatus } from '~/features/tasks/useTasks'
 import { nowMs } from '~/features/tm/now'
@@ -14,8 +13,6 @@ import { stackedPaceSummary, type PaceSeries, type PaceWindow } from '../codePac
 import { clockTime, hourLabel } from '../textUtils'
 import { useNowTick } from '../useNowTick'
 import { useTaskCounts } from '../useTaskCounts'
-import { useFleetMachineSessions } from '../fleetSessions'
-import { overviewMachines } from '../overviewModel'
 
 // how a surface draws a widget: on the page's ground under its title, in an
 // inset card, or titled with its own heading (Dashboard and shares)
@@ -166,38 +163,9 @@ function useCodeData(options: WidgetOptions, active: boolean) {
   }, [at, fixtureNow, overview, repositories, repository, rows, window])
 }
 
-const ACCOUNT_LIMIT = 6
-
-function useFleetData(_options: WidgetOptions, active: boolean) {
-  const sessions = useFleetMachineSessions(active)
-  const machineRows = useTeamMachineMachineRows(active)
-  const { groups } = useAccounts(active)
-  return useMemo(() => {
-    const machines = overviewMachines(sessions, machineRows ?? [])
-    const accounts = groups.flatMap((group) => group.accounts)
-    if (!machines.length && !accounts.length) return {}
-    const online = machines.filter((machine) => machine.online)
-    const loads = online.flatMap((machine) => (machine.cpuIdlePercent == null ? [] : [100 - machine.cpuIdlePercent]))
-    const load = loads.length ? loads.reduce((total, value) => total + value, 0) / loads.length : null
-    const usable = accounts.filter((account) => STATUS[account.status]?.usable).length
-    const stats: WidgetMetricData[] = [
-      { value: `${online.length}/${machines.length}`, label: 'Online', tone: online.length < machines.length ? 'warning' : undefined },
-      { value: load == null ? '–' : `${Math.round(load)}%`, label: 'Avg CPU', tone: load != null && load >= 85 ? 'danger' : undefined },
-      { value: `${usable}/${accounts.length}`, label: 'Accounts', tone: accounts.length && !usable ? 'danger' : undefined },
-    ]
-    const usageRows: WidgetRowData[] = accounts.flatMap((account) => {
-      const quota = usage(account)
-      if (!quota) return []
-      return [{ id: `${account.provider}:${account.account}`, title: accountLabel(account), trailing: `${Math.round(quota.left)}%`, progress: quota.left / 100 }]
-    })
-    return { 'fleet.stats': stats, 'fleet.accounts': usageRows.slice(0, ACCOUNT_LIMIT) }
-  }, [groups, machineRows, sessions])
-}
-
 const PROVIDERS: Readonly<Record<string, Provider>> = {
   tasks: useTasksData,
   code: useCodeData,
-  fleet: useFleetData,
 }
 
 // a widget's namespaces are fixed by its definition, so the hook calls stay in one order
@@ -206,14 +174,15 @@ export function useWidgetValues(definition: WidgetDefinition, options: WidgetOpt
   const parts = providers.map(useProvider => useProvider(options, active))
   const published = providers.length < definition.data.length
   const id = `${definition.scope}:${definition.id}`
-  const [row, result] = useQuery(widgetData, { id }, { enabled: active && published })
+  const [row, result] = useQuery(pluginValues, { id }, { enabled: active && published })
   const connected = useTeamMachineConnected()
   const machine = useTeamMachineMachineRows(active && published)?.find((entry) => entry.machine_id === row?.machine_id)
   const now = useNowTick(60_000, active && published)
   return useMemo(() => {
     const own = row?.values ?? (published ? definition.preview : undefined)
     const values = Object.assign(own ? publishedValues(own, definition, options, now, { hour: hourLabel }) : {}, ...parts) as Record<string, unknown>
-    if (!published) return { values, redacted: false }
+    // a plugin with no collector and nothing set (a guide) shows its preview as its content
+    if (!published || (!row && !definition.every)) return { values, redacted: false }
     // until the first run, the preview holds the widget's box with its figures redacted
     const freshness = row || result.type === 'complete'
       ? widgetFreshness({ row, definition, connected, now, machine: { label: machine?.label || row?.machine_id || 'its machine', online: machine?.online ?? false }, clock: clockTime })

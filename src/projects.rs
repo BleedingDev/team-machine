@@ -549,6 +549,11 @@ fn diagnostic_fact(value: &str) -> serde_json::Value {
     serde_json::json!({ "value": &value[..end], "truncated": end != value.len() })
 }
 
+/// one id for a project across every machine's checkout, for project data the fleet shares (widgets).
+pub fn fleet_project_id(project: &ProjectRecord) -> String {
+    project_id(project.root_commit.as_deref(), &project.cwd, None)
+}
+
 /// the stable project id: root commit + machine in a repo (rename-stable), else canonical cwd + machine. the machine dimension keeps clones on different machines distinct.
 fn project_id(root_commit: Option<&str>, canonical_cwd: &str, machine_id: Option<&str>) -> String {
     let machine = machine_id.unwrap_or("local");

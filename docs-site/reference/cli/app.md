@@ -74,7 +74,7 @@ Usage: tm app messenger <COMMAND>
 Commands:
   bind    Change the Team Machine target for a configured bot
   list    List configured messenger identities without secrets
-  post    Post a message through a configured messenger account
+  post    Post through the network host for a fleet channel, or reply to a local route
   remove  Remove a configured messenger identity
   status  Show bridge and account connection state
   help    Print this message or the help of the given subcommand(s)
@@ -95,8 +95,11 @@ Arguments:
   <SESSION>
 
 Options:
-      --channel <CHANNEL>  Bind only this Slack channel to SESSION; other channels keep the account's binding
-  -h, --help               Print help
+      --channel <CHANNEL>    Bind only this Slack channel to SESSION; other channels keep the account's binding
+      --mention <HANDLE>     Receive @handle mentions and thread replies in this channel
+      --allow-channel-posts  Allow this binding to post in this channel
+      --post-only            Grant a live fleet session posting only, without routing inbound messages
+  -h, --help                 Print help
 ```
 
 ## tm app messenger list
@@ -114,7 +117,7 @@ Options:
 ## tm app messenger post
 
 ```text
-Post a message through a configured messenger account
+Post through the network host for a fleet channel, or reply to a local route
 
 Usage: tm app messenger post [OPTIONS] <ID> [TEXT]...
 
@@ -124,8 +127,9 @@ Arguments:
 
 Options:
       --route <MESSAGE_ID>    Accepted inbound route to reply to in its own channel thread
-      --channel <CHANNEL_ID>  Channel for a top-level post (needs allowChannelPosts)
+      --channel <CHANNEL_ID>  Slack channel where this binding may post
       --thread <TS>           Reply in the thread whose parent message has this ts (with --channel)
+      --reuse-parent          Reuse a recent parent with this exact text or create it on the host
       --text-stdin            Read post text from stdin
   -h, --help                  Print help
 ```
@@ -135,13 +139,16 @@ Options:
 ```text
 Remove a configured messenger identity
 
-Usage: tm app messenger remove <ID>
+Usage: tm app messenger remove [OPTIONS] <ID>
 
 Arguments:
   <ID>
 
 Options:
-  -h, --help  Print help
+      --channel <CHANNEL>  Remove a mention or post-only binding from this channel
+      --mention <HANDLE>
+      --poster <SESSION>   Revoke a post-only binding by session ID
+  -h, --help               Print help
 ```
 
 ## tm app messenger status

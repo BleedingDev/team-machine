@@ -527,6 +527,7 @@ fn ensure_at(request: EnsureAtRequest<'_>) -> Result<EnsuredWorktree> {
         root,
         directory: None,
         force: false,
+        person: false,
     })?;
     if !matches!(
         receipt.state,

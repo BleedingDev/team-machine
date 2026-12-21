@@ -1,7 +1,7 @@
 // widgets: markdown blocks that render from data, placed on a surface at a size.
 // built-in and extension widgets share this one model.
 
-import type { WidgetAction, WidgetOption, WidgetPublish, WidgetTarget } from '../../../packages/team-machine/src/widgets'
+import type { WidgetAction, WidgetOption, WidgetPublish, WidgetTarget } from '../../../packages/team-machine/src/plugins'
 
 export type { WidgetAction, WidgetOption, WidgetTarget }
 
@@ -10,6 +10,7 @@ export const WIDGET_SIZES: readonly WidgetSize[] = ['tiny', 'small', 'medium', '
 
 // where a widget can sit: the top of a built-in page, or the Dashboard
 export type WidgetSurface = 'dashboard' | 'tasks' | 'code'
+export const WIDGET_SURFACES: readonly WidgetSurface[] = ['dashboard', 'tasks', 'code']
 
 export type WidgetOptions = Readonly<Record<string, string>>
 
@@ -39,6 +40,8 @@ export type WidgetDefinition = {
   // a collector's cadence and stale target as "5m" or "900s"; built-ins have none
   every?: string
   staleAfter?: string
+  // where each device adds it the first time it sees it; the person's arrangement wins after that
+  place?: Partial<Record<WidgetSurface, WidgetSize>>
 }
 
 // the values a widget's tags read
@@ -88,11 +91,26 @@ export type WidgetRowData = {
 export const DEFAULT_WIDGET_LAYOUTS: WidgetLayouts = {
   tasks: [{ id: 'tasks-summary', widget: 'tasks-summary', size: 'medium' }],
   code: [{ id: 'code-commits', widget: 'code-commits', size: 'medium' }],
-  dashboard: [
-    { id: 'fleet-summary', widget: 'fleet-summary', size: 'medium' },
-    { id: 'tasks-summary', widget: 'tasks-summary', size: 'medium' },
-    { id: 'code-commits', widget: 'code-commits', size: 'medium' },
-  ],
+  dashboard: [{ id: 'make-a-widget', widget: 'make-a-widget', size: 'medium' }],
+}
+
+// places each catalog widget that names a surface the first time this device sees it, above what is already there
+export function placeNewWidgets(
+  layouts: WidgetLayouts,
+  seen: readonly string[],
+  catalog: ReadonlyMap<string, WidgetDefinition>,
+  now: number,
+): { layouts: WidgetLayouts; seen: string[] } | undefined {
+  const fresh = [...catalog].filter(([id, definition]) => definition.place && !seen.includes(id))
+  if (!fresh.length) return undefined
+  let next = layouts
+  for (const [id, definition] of fresh.reverse()) {
+    for (const surface of WIDGET_SURFACES) {
+      const size = definition.place?.[surface]
+      if (size) next = { ...next, [surface]: [{ id: `${id}:${now.toString(36)}`, widget: id, size }, ...next[surface]] }
+    }
+  }
+  return { layouts: next, seen: [...seen, ...fresh.map(([id]) => id)] }
 }
 
 export function removePlacement(layouts: WidgetLayouts, surface: WidgetSurface, id: string): WidgetLayouts {

@@ -102,7 +102,7 @@ pub struct AgentCatalogContext {
     pub catalog: AgentCatalog,
     pub workflow_catalog: crate::config_engine::WorkflowCatalog,
     #[serde(default)]
-    pub widget_catalog: Vec<serde_json::Value>,
+    pub plugin_catalog: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1382,11 +1382,17 @@ pub fn catalogs_for_projects(
     )?;
     let now = Instant::now();
     let global_root = crate::paths::state_dir()?;
-    let mut statics = vec![static_catalog(None, &global_root, now)?];
+    let mut statics = vec![static_catalog(None, None, &global_root, now)?];
     for project in projects {
         let cwd = project.git_root.as_deref().unwrap_or(&project.cwd);
         // one unreadable checkout (a stalled external volume) must not blind the machine's whole catalog: that project falls back to the global catalog and the target still validates at launch. the next call retries.
-        match static_catalog(Some(&project.project_id), Path::new(cwd), now) {
+        let plugin_scope = crate::projects::fleet_project_id(project);
+        match static_catalog(
+            Some(&project.project_id),
+            Some(&plugin_scope),
+            Path::new(cwd),
+            now,
+        ) {
             Ok(catalog) => statics.push(catalog),
             Err(error) => tracing::warn!(
                 "agent catalog skipped unreadable project {}: {error:#}",
@@ -1411,6 +1417,7 @@ pub fn catalogs_for_projects(
 
 fn static_catalog(
     project_id: Option<&str>,
+    plugin_scope: Option<&str>,
     cwd: &Path,
     now: Instant,
 ) -> Result<StaticAgentCatalog> {
@@ -1436,8 +1443,8 @@ fn static_catalog(
             project_id: key.clone(),
             catalog,
             workflow_catalog: snapshot.workflow_catalog(),
-            widget_catalog: snapshot
-                .widgets
+            plugin_catalog: snapshot
+                .plugins
                 .get(&if project_id.is_some() {
                     crate::config_engine::ConfigScope::Project
                 } else {
@@ -1445,9 +1452,9 @@ fn static_catalog(
                 })
                 .into_iter()
                 .flatten()
-                .map(|widget| {
-                    let mut definition = widget.definition.clone();
-                    definition["scope"] = project_id.unwrap_or("global").into();
+                .map(|plugin| {
+                    let mut definition = plugin.definition.clone();
+                    definition["scope"] = plugin_scope.unwrap_or("global").into();
                     definition
                 })
                 .collect(),

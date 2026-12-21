@@ -112,6 +112,9 @@ pub struct WindowEntry {
     /// policy-classified narrow probe; like a `narrow` grant it skips the governor-pause barrier and the heavy queue, but still obeys active quiet windows, queue order and resource fit.
     #[serde(default)]
     pub resource_sized: bool,
+    /// the command's placement rule needs a logged-in macOS console.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_console: bool,
     /// policy-classified movable heavy work (`remote` or `portable`): must not consume a queued quiet request's noise-yield turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub movable: bool,
@@ -132,7 +135,7 @@ pub struct WindowEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     pub command: String,
-    /// the argument vector, the only input to dev-server classification (`command` is its space-joined display form, which cannot tell `--cwd '/tmp/a b'` from two words). `Some(empty)` for a label that is not a launched command (maintenance windows). [`read_state`] fills `None` from a whitespace split of `command`, so no consumer sees it.
+    /// the argument vector (`command` is its space-joined display form). `Some(empty)` for a label that is not a launched command (maintenance windows). [`read_state`] fills `None` from a whitespace split of `command`, so no consumer sees it.
     #[serde(default)]
     pub argv: Option<Vec<String>>,
     /// when the request arrived, for queue age; held age reads [`WindowEntry::granted_ms`] so queued time never counts as held time.
@@ -626,282 +629,11 @@ pub enum Decision {
     Unavailable(String),
 }
 
-/// a long-lived development server holds no window: a grant for one never drains and would starve every queued request. setup (install, build) runs in a window; the server runs directly, as unenrolled work. the process is the selected script or subcommand, so `bun run test -- dev` and `bun run --cwd dev build` stay bounded work.
-pub fn is_dev_server_command(argv: &[String]) -> bool {
-    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
-    is_dev_server_words(&words)
-}
-
-const PACKAGE_VALUE_FLAGS: &[&str] = &[
-    "--cwd",
-    "--prefix",
-    "--dir",
-    "-C",
-    "--config",
-    "-c",
-    "--filter",
-    "-F",
-    "--workspace",
-    "-w",
-    "--preload",
-    "-r",
-    "--require",
-    "--import",
-    "--shell",
-    "--script-shell",
-    "--conditions",
-    "--env-file",
-    "--port",
-    "--userconfig",
-    "--cache",
-    "--cache-folder",
-    "--registry",
-    "--tsconfig-override",
-    "--store-dir",
-    "--state-dir",
-    "--npmrc-auth-file",
-    "--use-yarnrc",
-    "--watch-kill-signal",
-    "--elide-lines",
-];
-
-const CLI_VALUE_FLAGS: &[&str] = &[
-    "--cwd",
-    "--config",
-    "-c",
-    "--port",
-    "-p",
-    "--hostname",
-    "-H",
-    "--host",
-    "--filter",
-    "-F",
-    "--dir",
-    "-C",
-    "--prefix",
-    "--base",
-    "--logLevel",
-    "-l",
-    "--configLoader",
-    "--mode",
-    "-m",
-];
-
-const DEV_SCRIPTS: &[&str] = &["dev", "develop", "serve", "preview", "start"];
-
-pub(crate) fn is_dev_server_words(words: &[&str]) -> bool {
-    if invocation_is_dev_server(words) {
-        return true;
-    }
-    if let Some(index) = words.iter().position(|word| *word == "--") {
-        return is_dev_server_words(&words[index + 1..]);
-    }
-    false
-}
-
-fn invocation_is_dev_server(words: &[&str]) -> bool {
-    let Some((program, args)) = command_program(words) else {
-        return false;
-    };
-    match program {
-        "bun" | "npm" | "yarn" | "pnpm" | "npx" | "bunx" | "yarnpkg" | "node" | "deno" => {
-            package_script(program, args).is_some_and(script_is_dev_server)
-        }
-        "vite" => vite_is_server(args),
-        "next" => matches!(
-            selected_positional(args, CLI_VALUE_FLAGS),
-            Some("dev" | "start")
-        ),
-        "nuxt" | "astro" | "remix" | "one" => {
-            selected_positional(args, CLI_VALUE_FLAGS) == Some("dev")
-        }
-        "expo" => selected_positional(args, CLI_VALUE_FLAGS) == Some("start"),
-        "webpack" => selected_positional(args, CLI_VALUE_FLAGS) == Some("serve"),
-        "hugo" => selected_positional(args, CLI_VALUE_FLAGS) == Some("server"),
-        "jekyll" => {
-            matches!(
-                selected_positional(args, CLI_VALUE_FLAGS),
-                Some("serve" | "server")
-            )
-        }
-        "gatsby" => {
-            matches!(
-                selected_positional(args, CLI_VALUE_FLAGS),
-                Some("develop" | "serve")
-            )
-        }
-        "python" | "python3" => python_http_server(args),
-        "serve" | "http-server" | "caddy" => !is_help_or_version(args, false),
-        _ => false,
-    }
-}
-
-fn script_is_dev_server(script: &str) -> bool {
-    let base = script.rsplit('/').next().unwrap_or(script);
-    let stem = script_stem(base);
-    if DEV_SCRIPTS.contains(&stem) {
-        return true;
-    }
-    if let Some(rest) = stem.strip_prefix("dev-") {
-        return !matches!(rest, "prepare" | "prereqs" | "hygiene");
-    }
-    stem.ends_with("-dev")
-}
-
-fn script_stem(base: &str) -> &str {
-    let base = base.split(['?', '#']).next().unwrap_or(base);
-    match base.rsplit_once('.') {
-        Some((stem, "ts" | "js" | "mjs" | "cjs" | "mts" | "cts" | "tsx" | "jsx")) => stem,
-        _ => base,
-    }
-}
-
-fn command_program<'a>(words: &'a [&'a str]) -> Option<(&'a str, &'a [&'a str])> {
-    let mut i = 0;
-    while i < words.len() {
-        let word = words[i];
-        if matches!(word, "env" | "sudo" | "nice" | "nohup") {
-            i += 1;
-            continue;
-        }
-        if let Some((key, _)) = word.split_once('=')
-            && !word.starts_with('-')
-            && !key.is_empty()
-            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            i += 1;
-            continue;
-        }
-        break;
-    }
-    let program = words.get(i)?;
-    let name = program.rsplit('/').next().unwrap_or(program);
-    Some((name, &words[i + 1..]))
-}
-
-/// `run` selects the following positional; bun/yarn/pnpm shorthand selects the first. words after it, including everything past `--`, are its arguments.
-fn package_script<'a>(program: &str, args: &'a [&'a str]) -> Option<&'a str> {
-    let mut index = 0;
-    let first = next_positional(args, &mut index, PACKAGE_VALUE_FLAGS)?;
-    if first == "run" || first == "run-script" {
-        return next_positional(args, &mut index, PACKAGE_VALUE_FLAGS);
-    }
-    if matches!(program, "bun" | "yarn" | "pnpm" | "yarnpkg") {
-        return Some(first);
-    }
-    None
-}
-
-fn vite_is_server(args: &[&str]) -> bool {
-    if is_help_or_version(args, true) {
-        return false;
-    }
-    // skip required option operands and stop at the separator so a filename named --watch cannot turn a build into a server.
-    if selected_positional(args, CLI_VALUE_FLAGS) != Some("build") {
-        return true;
-    }
-    let mut watch = false;
-    let mut index = 0;
-    while index < args.len() {
-        let word = args[index];
-        if word == "--" {
-            break;
-        }
-        index += 1;
-        if CLI_VALUE_FLAGS.contains(&word)
-            || matches!(
-                word,
-                "-f" | "--target" | "--outDir" | "--assetsDir" | "--assetsInlineLimit"
-            )
-        {
-            index += usize::from(index < args.len());
-        } else if matches!(word, "--watch" | "-w" | "--watch=true" | "-w=true") {
-            watch = true;
-        } else if matches!(word, "--watch=false" | "-w=false" | "--no-watch") {
-            watch = false;
-        }
-    }
-    watch
-}
-
-fn python_http_server(args: &[&str]) -> bool {
-    if is_help_or_version(args, false) {
-        return false;
-    }
-    let mut index = 0;
-    while index < args.len() {
-        let word = args[index];
-        if word == "--" || word == "-c" || word.starts_with("-c=") {
-            return false;
-        }
-        if word == "-m" || word == "--module" {
-            return matches!(
-                args.get(index + 1).copied(),
-                Some("http.server" | "SimpleHTTPServer")
-            );
-        }
-        if let Some(module) = word.strip_prefix("--module=") {
-            return module == "http.server" || module == "SimpleHTTPServer";
-        }
-        index += 1;
-    }
-    false
-}
-
-/// `--help` / `--version` before `--` exits; `-v` is vite's version flag, but other tools use it for something that can still be a server.
-fn is_help_or_version(args: &[&str], short_v: bool) -> bool {
-    for arg in args {
-        if *arg == "--" {
-            break;
-        }
-        if matches!(*arg, "--help" | "-h" | "--version" | "-V") || (short_v && *arg == "-v") {
-            return true;
-        }
-    }
-    false
-}
-
-fn selected_positional<'a>(args: &'a [&'a str], value_flags: &[&str]) -> Option<&'a str> {
-    next_positional(args, &mut 0, value_flags)
-}
-
-fn next_positional<'a>(
-    args: &'a [&'a str],
-    index: &mut usize,
-    value_flags: &[&str],
-) -> Option<&'a str> {
-    while *index < args.len() {
-        let word = args[*index];
-        if word == "--" {
-            *index += 1;
-            let selected = args.get(*index).copied();
-            *index = args.len();
-            return selected;
-        }
-        if word.starts_with('-') && word != "-" {
-            let equals = word
-                .split_once('=')
-                .is_some_and(|(flag, _)| !flag.is_empty());
-            *index += 1;
-            if !equals && value_flags.contains(&word) && *index < args.len() && args[*index] != "--"
-            {
-                *index += 1;
-            }
-            continue;
-        }
-        let selected = word;
-        *index += 1;
-        return Some(selected);
-    }
-    None
-}
-
-/// heavy grants that count toward slots, cores and quiet drains: a held dev server never drains, so admission ignores it while the cpu floor and caller thresholds still gate beside it.
+/// heavy grants that count toward slots, cores and quiet drains.
 fn counted_heavy(grants: &[WindowEntry]) -> impl Iterator<Item = &WindowEntry> {
-    grants.iter().filter(|grant| {
-        grant.kind == WindowKind::Heavy
-            && !is_dev_server_command(grant.argv.as_deref().unwrap_or_default())
-    })
+    grants
+        .iter()
+        .filter(|grant| grant.kind == WindowKind::Heavy)
 }
 
 pub(crate) fn heavy_admission_counts(
@@ -1253,6 +985,7 @@ impl BackgroundWindow {
             kind: WindowKind::Heavy,
             cores: 1,
             resource_sized: false,
+            requires_console: false,
             movable: false,
             priority: 0,
             boost: None,
@@ -1482,14 +1215,8 @@ pub fn decide(
     if crate::daemon_restart::launches_closed() {
         return Decision::Wait("waiting for daemon restart".into());
     }
-    if is_dev_server_command(me.argv.as_deref().unwrap_or_default()) {
-        return Decision::Refuse(
-            "a dev server holds its window until stopped; run setup in a window, then run the server directly without one"
-                .into(),
-        );
-    }
     if let Some(budget) = policy.heavy_memory_mib {
-        let requested = memory_reservation(me, budget);
+        let requested = memory_reservation(me, budget, policy);
         if requested > budget {
             return Decision::Refuse(format!(
                 "{requested} MiB requested, over the machine's {budget} MiB reservation budget"
@@ -1513,7 +1240,9 @@ pub fn decide(
         return Decision::Wait(reason);
     }
     // quiet work drains heavy work instead of holding a cpu floor; memory and disk hold both kinds.
-    if let Some(reason) = console_aqua_blocker(&me.command, measured.host.console_aqua) {
+    if let Some(reason) =
+        crate::placement::console_aqua_refusal(me.requires_console, measured.host.console_aqua)
+    {
         return Decision::Unavailable(reason);
     }
     let reading = crate::admission::Reading {
@@ -1771,8 +1500,29 @@ pub fn decide(
     if let Some(reason) = memory_wait(state, me, policy) {
         return Decision::Wait(reason);
     }
+    // commands that never queued can keep a host busy forever; an overdue request then starts once its cores fit the held reservations, and memory and disk still gate it.
+    let overdue = policy.heavy_backfill_secs > 0
+        && measured.now_ms
+            >= me
+                .since_ms
+                .saturating_add(backfill_patience_ms(policy).saturating_mul(2));
     let blocker = match me.kind {
         WindowKind::Quiet => crate::admission::blocker(reading, floors),
+        WindowKind::Heavy if overdue => crate::admission::heavy_blocker(
+            crate::admission::Reading {
+                cpu_idle_percent: Some(100.0),
+                ..reading
+            },
+            crate::admission::Floors {
+                idle_percent: 0.0,
+                ..floors
+            },
+            crate::admission::Capacity {
+                total_cores: measured.cores,
+                held_cores: held_cores.saturating_add(ahead_cores),
+                requested_cores: me.cores,
+            },
+        ),
         WindowKind::Heavy => crate::admission::heavy_blocker(
             reading,
             floors,
@@ -2062,25 +1812,32 @@ fn browser_wait(me: &WindowEntry, policy: &MachinePolicy) -> Option<String> {
     (live >= limit).then(|| format!("{live} of {limit} browser lanes are held on this host"))
 }
 
-pub(crate) fn memory_reservation(entry: &WindowEntry, budget: u64) -> u64 {
+pub(crate) fn memory_reservation(entry: &WindowEntry, budget: u64, policy: &MachinePolicy) -> u64 {
     if entry.memory_exempt {
         0
     } else if entry.kind == WindowKind::Heavy && !light_heavy(entry) && entry.memory_mib == 0 {
-        budget
+        policy
+            .heavy_unsized_memory_mib_per_core
+            .map_or(budget, |per_core| {
+                per_core
+                    .saturating_mul(u64::from(entry.cores.max(1)))
+                    .min(budget)
+            })
     } else {
         entry.memory_mib
     }
 }
 
-/// an unsized heavy request takes the whole memory budget, so any memory a non-service grant holds makes it wait; placement reads this to pass over a builder whose idle cores it could not use.
+/// without a per-core default an unsized heavy request takes the whole memory budget, so any memory a non-service grant holds makes it wait; placement reads this to pass over a builder whose idle cores it could not use.
 pub fn heavy_memory_full(state: &WindowState, policy: &MachinePolicy) -> bool {
-    policy.heavy_memory_mib.is_some_and(|budget| {
-        state
-            .grants
-            .iter()
-            .filter(|grant| !grant.service)
-            .any(|grant| memory_reservation(grant, budget) > 0)
-    })
+    policy.heavy_unsized_memory_mib_per_core.is_none()
+        && policy.heavy_memory_mib.is_some_and(|budget| {
+            state
+                .grants
+                .iter()
+                .filter(|grant| !grant.service)
+                .any(|grant| memory_reservation(grant, budget, policy) > 0)
+        })
 }
 
 fn available_memory_floor(me: &WindowEntry, policy: &MachinePolicy) -> u64 {
@@ -2098,12 +1855,14 @@ fn available_memory_floor(me: &WindowEntry, policy: &MachinePolicy) -> u64 {
 
 fn memory_wait(state: &WindowState, me: &WindowEntry, policy: &MachinePolicy) -> Option<String> {
     let budget = policy.heavy_memory_mib?;
-    let reservation = |entry: &WindowEntry| memory_reservation(entry, budget);
+    let reservation = |entry: &WindowEntry| memory_reservation(entry, budget, policy);
     let requested = reservation(me);
     if requested == 0 {
         return None;
     }
-    let exclusive = me.kind == WindowKind::Heavy && me.memory_mib == 0;
+    let exclusive = me.kind == WindowKind::Heavy
+        && me.memory_mib == 0
+        && policy.heavy_unsized_memory_mib_per_core.is_none();
     let held: u64 = state
         .grants
         .iter()
@@ -2782,11 +2541,6 @@ pub fn process_started_ms(pid: u32) -> Option<u64> {
     after_comm.split_whitespace().nth(19)?.parse().ok()
 }
 
-pub(crate) fn console_aqua_blocker(command: &str, aqua: Option<bool>) -> Option<String> {
-    (aqua == Some(false) && tm_policy::needs_console_aqua(command))
-        .then(|| "console has no live Aqua session; restoring it needs a console login".into())
-}
-
 pub(crate) fn screen_recording_refusal(grant: Option<bool>) -> Option<&'static str> {
     match grant {
         Some(true) => None,
@@ -2902,14 +2656,31 @@ pub(crate) struct WorktreeDiskGuard {
 
 impl WorktreeDiskGuard {
     pub(crate) fn resolve(target: &Path) -> Result<Self> {
+        Self::resolve_for(target, false)
+    }
+
+    /// a person's own request is held to the launch floors their admission rule sets.
+    pub(crate) fn resolve_for(target: &Path, person: bool) -> Result<Self> {
         let policy = local_policy()?;
+        let rule = person
+            .then(|| crate::placement::LaunchRole::Human.rule(&policy))
+            .flatten()
+            .filter(|rule| rule.mode != crate::config_engine::LaunchAdmissionMode::Deny);
         tm_machine::storage::ensure_destination_mounts(target, &policy.storage_mounts)?;
         Ok(Self {
             target: target.to_path_buf(),
             home: crate::paths::login_home_dir()?,
-            target_floor: policy.minimum_free_disk_gib,
-            home_floor: policy.minimum_home_free_disk_gib,
-            external_cap: policy.maximum_external_disk_used_percent,
+            target_floor: rule
+                .and_then(|rule| rule.minimum_free_disk_gib)
+                .unwrap_or(policy.minimum_free_disk_gib),
+            home_floor: rule
+                .and_then(|rule| rule.minimum_home_free_disk_gib)
+                .unwrap_or(policy.minimum_home_free_disk_gib),
+            external_cap: if rule.is_some() {
+                0.0
+            } else {
+                policy.maximum_external_disk_used_percent
+            },
         })
     }
 
@@ -3065,16 +2836,6 @@ mod tests {
 
     #[test]
     fn work_windows_check_console_admission_and_recover_owned_grants() {
-        {
-            assert_eq!(
-                console_aqua_blocker("xcrun simctl boot x", Some(false)).as_deref(),
-                Some("console has no live Aqua session; restoring it needs a console login")
-            );
-            assert!(console_aqua_blocker("xcrun simctl boot x", Some(true)).is_none());
-            assert!(console_aqua_blocker("bun check:types", Some(false)).is_none());
-            assert!(console_aqua_blocker("x", Some(false)).is_none());
-        }
-
         {
             crate::test_env::with_temp_team_machine_home(|_| {
                 let pid = std::process::id();
@@ -3655,6 +3416,55 @@ mod tests {
                 Decision::Grant
             );
         }
+
+        // outside work keeps this host busy, so only the wait itself can start the request.
+        {
+            let engine: crate::config_engine::EngineFile =
+                serde_yaml::from_str("schema: 1\n").unwrap();
+            let policy = crate::config_engine::machine_policy(
+                &engine.placement,
+                &engine.machines,
+                "test",
+                "test",
+            );
+            let mut measured = Measured {
+                cores: 16,
+                host: MeasuredHost::default(),
+                governor_paused_jobs: 0,
+                recovery_idle_percent: 10.0,
+                cpu_idle_percent: Some(3.0),
+                gpu_busy_percent: None,
+                free_disk_gib: Some(100.0),
+                home_free_disk_gib: Some(100.0),
+                memory_pressure: Some(MemoryPressureLevel::Normal),
+                memory_available_bytes: Some(8 * 1024 * 1024 * 1024),
+                load_1m: None,
+                io_stalled_processes: None,
+                now_ms: backfill_patience_ms(&policy) + 20,
+            };
+            let mut holder = entry("holder", WindowKind::Heavy);
+            holder.cores = 6;
+            holder.granted_ms = Some(10);
+            let mut waiting = entry("waiting", WindowKind::Heavy);
+            waiting.cores = 8;
+            let mut state = WindowState::default();
+            state.grants.push(holder);
+            state.pending = vec![waiting.clone()];
+            assert!(matches!(
+                decide(&state, &waiting, &policy, &measured),
+                Decision::Wait(_)
+            ));
+            measured.now_ms = waiting.since_ms + 2 * backfill_patience_ms(&policy);
+            assert_eq!(
+                decide(&state, &waiting, &policy, &measured),
+                Decision::Grant
+            );
+            waiting.cores = 12;
+            assert!(matches!(
+                decide(&state, &waiting, &policy, &measured),
+                Decision::Wait(_)
+            ));
+        }
     }
 
     // admission reads the real daemon-restart marker; a deploy restarting the daemon mid-run would close launches under every pure decision test.
@@ -3697,6 +3507,7 @@ mod tests {
             max_load_1m: None,
             narrow: false,
             resource_sized: false,
+            requires_console: false,
             movable: false,
             priority: 0,
             boost: None,

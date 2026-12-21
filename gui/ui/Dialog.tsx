@@ -24,6 +24,7 @@ const panelStyle = IS_MACOS
 export function Dialog({
   open,
   onOpenChange,
+  onClosed,
   title,
   subtitle,
   icon,
@@ -63,7 +64,7 @@ export function Dialog({
   const hasFooter = !!(primary || secondary || leading)
 
   return (
-    <DialogSurface open={open} onOpenChange={handleOpenChange} size={size} width={width} role={role} shaking={shaking} closeLabel={closeLabel}>
+    <DialogSurface open={open} onOpenChange={handleOpenChange} onOpenChangeComplete={(next) => { if (!next) onClosed?.() }} size={size} width={width} role={role} shaking={shaking} closeLabel={closeLabel}>
       <div className="tm-dialog-header">
         <div className="tm-dialog-title-row">
           {icon}

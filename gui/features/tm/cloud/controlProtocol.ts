@@ -43,13 +43,14 @@ export type CloudCommandKind =
   | "speech-config-save"
   | "fleet-policy-append"
   | "account-credential-save"
+  | "messenger-post"
   | "agent-stop"
   | "agent-start"
   | "landing-check"
   | "accounts"
   | "account-status"
   | "local-servers-scan"
-  | "widget-action"
+  | "plugin-action"
   | "capability-request"
   | "machine-capability-request"
   | "fleet-membership"
@@ -544,13 +545,14 @@ function cloudCommandKind(value: unknown): value is CloudCommandKind {
     "speech-config-save",
     "fleet-policy-append",
     "account-credential-save",
+    "messenger-post",
     "agent-stop",
     "agent-start",
     "landing-check",
     "accounts",
     "account-status",
     "local-servers-scan",
-    "widget-action",
+    "plugin-action",
     "capability-request",
     "machine-capability-request",
     "fleet-membership",
@@ -640,6 +642,7 @@ export function cloudCommandReturnsResult(kind: CloudCommandKind): boolean {
     "speech-config-save",
     "fleet-policy-append",
     "account-credential-save",
+    "messenger-post",
     "agent-stop",
     "agent-start",
     "landing-check",

@@ -145,6 +145,11 @@ pub(super) async fn dispatch_fed_server_frame(
             });
             FrameAction::Continue
         }
+        FedServerMsg::PluginValue { row } => {
+            let writer = Arc::clone(&state.sync_writer);
+            tokio::spawn(async move { writer.copy_plugin(*row).await });
+            FrameAction::Continue
+        }
         FedServerMsg::ShareSnapshot { machine_id, shares } => {
             // the coordinator forwards its whole fleet view: file each item under its owning
             // machine rather than the sender (unstamped items belong to the sender), through the
@@ -3027,7 +3032,7 @@ pub(super) fn machine_config_catalog_projection(
         project_id: context.project_id.clone(),
         agent_catalog: context.catalog.clone(),
         workflow_catalog: context.workflow_catalog.clone(),
-        widget_catalog: context.widget_catalog.clone(),
+        plugin_catalog: context.plugin_catalog.clone(),
         fleet_configuration: None,
     }
 }

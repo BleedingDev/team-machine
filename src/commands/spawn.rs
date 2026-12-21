@@ -929,6 +929,7 @@ fn spawn_detached_inner(
 
     let mut cmd = Command::new(current_exe());
     cmd.env_remove(crate::scheduled_commands::COMMAND_ID_ENV);
+    cmd.env_remove(crate::scheduled_commands::MESSENGER_GRANT_ENV);
     cmd.env_remove(crate::commands::respawn::SUMMARY_RESUME_ENV);
     cmd.args(session_wrapper_args(
         &launch_request,
@@ -7726,6 +7727,14 @@ pub(crate) fn placement_request(
         allow_signed_out_login: request.allows_signed_out_login()
             || request.is_person_launch(&crate::events::ActionActor::current_or_local()),
         requires_console_aqua: spawn_requires_console_aqua(request),
+        requires_simulators: crate::execution_target::repo_name(cwd).is_some_and(|repo| {
+            crate::config_engine::runtime_snapshot(cwd).is_ok_and(|snapshot| {
+                snapshot
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.value.launch.simulator_repos.contains(&repo))
+            })
+        }),
         requires_local_shell,
     })
 }

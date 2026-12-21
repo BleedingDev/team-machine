@@ -2609,7 +2609,7 @@ fn choose_series_shell(
                 machine.load.as_ref(),
                 machine.last_seen_ms,
                 &state.policies[&machine.machine_id].machine,
-                request.requires_console_aqua,
+                request.needs(),
                 state.observed_at_ms,
             );
             match eligible

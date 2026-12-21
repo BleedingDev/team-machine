@@ -1,10 +1,14 @@
 {
   "definition": {
     "id": "releases",
+    "scope": "contrast",
     "title": "Releases",
     "symbol": "shippingbox",
     "to": {
-      "url": "https://github.com/sootbean/soot/actions"
+      "url": "https://github.com/sootbean/soot/actions/workflows/deploy-queue.yml"
+    },
+    "place": {
+      "dashboard": "large"
     },
     "options": {
       "window": {
@@ -24,324 +28,289 @@
       }
     },
     "sources": {
-      "small": "<Widget size=\"small\" title=\"Releases\" symbol=\"shippingbox\">\n  <List data=\"releases.channels\" limit=\"3\" />\n</Widget>",
-      "large": "<Widget size=\"large\" title=\"Releases\" symbol=\"shippingbox\">\n  <Chart data=\"releases.cadence\" range=\"window\" legend />\n  <MetricGrid data=\"releases.health\" />\n  <List data=\"releases.channels\" />\n  <List data=\"releases.blocking\" title=\"Blocking now\" empty=\"Nothing blocking\" />\n</Widget>",
-      "tiny": "<Widget size=\"tiny\" title=\"Releases\" symbol=\"shippingbox\">\n  <Metric data=\"releases.headline\" size=\"hero\" />\n</Widget>",
-      "medium": "<Widget size=\"medium\" title=\"Releases\" symbol=\"shippingbox\">\n  <Chart data=\"releases.cadence\" range=\"window\" legend />\n  <MetricGrid data=\"releases.health\" />\n</Widget>"
+      "tiny": "<Widget size=\"tiny\" title=\"Releases\" symbol=\"shippingbox\">\n  <Metric data=\"releases.health#runtime-lag\" size=\"hero\" />\n</Widget>",
+      "small": "<Widget size=\"small\" title=\"Releases\" symbol=\"shippingbox\">\n  <List data=\"releases.pipeline\" limit=\"3\" />\n</Widget>",
+      "medium": "<Widget size=\"medium\" title=\"Releases\" symbol=\"shippingbox\">\n  <MetricGrid data=\"releases.health\" />\n  <List data=\"releases.pipeline\" limit=\"5\" />\n</Widget>",
+      "large": "<Widget size=\"large\" title=\"Releases\" symbol=\"shippingbox\">\n  <MetricGrid data=\"releases.health\" />\n  <List data=\"releases.pipeline\" />\n  <List data=\"releases.blocking\" title=\"Blocking now\" empty=\"Nothing blocking\" />\n  <Chart data=\"releases.flow\" range=\"window\" legend />\n</Widget>"
     },
     "data": [
       "releases"
     ],
-    "scope": "contrast",
     "every": "5m",
     "staleAfter": "900s"
   },
-  "collected_at_ms": 1797771908445,
-  "values": {
-    "releases.cadence": {
-      "kind": "chart",
-      "caption": "Releases in",
-      "unit": "releases",
-      "series": [
-        {
-          "label": "Stable",
-          "color": 0
-        },
-        {
-          "label": "Canary",
-          "color": 1
-        },
-        {
-          "label": "Reports",
-          "color": 3
-        },
-        {
-          "label": "CLI",
-          "color": 2
-        },
-        {
-          "label": "Website",
-          "color": 4
-        }
-      ],
-      "ranges": {
-        "day": {
-          "start_ms": 1797688800000,
-          "bin_ms": 3600000,
-          "counts": [
-            [
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0
-            ],
-            [
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              1,
-              1,
-              2,
-              1,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              2,
-              0
-            ],
-            [
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              1,
-              1,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0
-            ],
-            [
-              0,
-              2,
-              1,
-              3,
-              4,
-              1,
-              2,
-              2,
-              1,
-              1,
-              2,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0
-            ],
-            [
-              1,
-              2,
-              3,
-              3,
-              2,
-              2,
-              1,
-              1,
-              0,
-              2,
-              4,
-              3,
-              1,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              4,
-              2,
-              4,
-              0
-            ]
-          ]
-        },
-        "week": {
-          "start_ms": 1797242400000,
-          "bin_ms": 86400000,
-          "counts": [
-            [
-              0,
-              0,
-              0,
-              0,
-              0,
-              0,
-              0
-            ],
-            [
-              0,
-              0,
-              0,
-              0,
-              0,
-              5,
-              2
-            ],
-            [
-              0,
-              0,
-              0,
-              0,
-              0,
-              2,
-              0
-            ],
-            [
-              0,
-              0,
-              0,
-              69,
-              44,
-              26,
-              0
-            ],
-            [
-              0,
-              0,
-              0,
-              14,
-              76,
-              32,
-              10
-            ]
-          ]
-        }
-      }
+  "collected_at_ms": 1797878964035,
+  "sources": [
+    {
+      "id": "landing",
+      "label": "Landing and main",
+      "ok": true,
+      "checked_at_ms": 1797878964035
     },
-    "releases.health": [
+    {
+      "id": "lag",
+      "label": "Release lag",
+      "ok": true,
+      "checked_at_ms": 1797878964035
+    },
+    {
+      "id": "live",
+      "label": "Live surfaces",
+      "ok": true,
+      "checked_at_ms": 1797878964035
+    },
+    {
+      "id": "queue",
+      "label": "Deploy queue",
+      "ok": true,
+      "checked_at_ms": 1797878964035
+    },
+    {
+      "id": "github",
+      "label": "GitHub runs",
+      "ok": true,
+      "checked_at_ms": 1797878964035
+    },
+    {
+      "id": "reports",
+      "label": "Peach reports",
+      "ok": true,
+      "checked_at_ms": 1797878964035
+    }
+  ],
+  "values": {
+    "releases.pipeline": [
       {
-        "label": "Fixes waiting",
-        "value": 15,
-        "unit": "count",
-        "target": 0,
-        "danger": 10
-      },
-      {
-        "label": "Canary p50",
-        "value": 2957250,
-        "unit": "duration",
-        "target": 1800000
-      },
-      {
-        "label": "Stable p50",
-        "value": null,
-        "unit": "duration",
-        "target": 3600000
-      },
-      {
-        "label": "Longest wait",
-        "value": 139105428,
-        "unit": "duration",
-        "target": 86400000,
-        "danger": 172800000
-      }
-    ],
-    "releases.headline": [
-      {
-        "label": "Stable",
-        "value": null,
-        "unit": "age",
-        "at_ms": 1797696975117,
-        "target": 86400000
-      }
-    ],
-    "releases.channels": [
-      {
-        "id": "stable",
-        "title": "Stable",
-        "subtitle": "0.1.2305",
-        "at_ms": 1797696975117,
-        "color": 0,
+        "id": "landing",
+        "title": "Landing",
+        "subtitle": "49 waiting · oldest 56m",
+        "at_ms": 1797878910000,
         "open": {
-          "url": "https://www.peachsim.com/runtimes/manifest.json"
+          "url": "https://github.com/sootbean/soot/compare/main...landing"
         }
       },
       {
-        "id": "canary",
-        "title": "Canary",
-        "subtitle": "0.1.2327",
-        "at_ms": 1797771283832,
-        "color": 1,
+        "id": "runtime",
+        "title": "Runtime",
+        "subtitle": "0.1.2366 · 108 unreleased · canary 0.1.2373",
+        "at_ms": 1797862807308,
         "open": {
-          "url": "https://github.com/sootbean/soot/actions/workflows/runtime-validation.yml"
+          "url": "https://github.com/sootbean/soot/actions/runs/50847790356"
         }
       },
       {
         "id": "cli",
         "title": "CLI",
-        "subtitle": "0.1.3996",
-        "at_ms": 1797727195000,
-        "color": 2,
+        "subtitle": "0.1.4064 · 32 unreleased",
+        "at_ms": 1797873325000,
+        "progress": {
+          "started_ms": 1797878904000,
+          "eta_ms": 1797879731000,
+          "step": "Queued 5ccfb74"
+        },
         "open": {
-          "url": "https://github.com/sootbean/soot/actions/workflows/sootsim-cli-release.yml"
+          "url": "https://github.com/sootbean/soot/actions/runs/50873244799"
         }
       },
       {
-        "id": "website",
-        "title": "Website",
-        "subtitle": "main 23b55dc",
-        "at_ms": 1797770075000,
-        "color": 4,
+        "id": "contrast",
+        "title": "contrast.dev",
+        "subtitle": "ad31d12 · 19 unreleased",
+        "at_ms": 1797877141000,
+        "open": {
+          "url": "https://github.com/sootbean/soot/actions/runs/50865334251"
+        }
+      },
+      {
+        "id": "peach",
+        "title": "peachsim.com",
+        "subtitle": "ad31d12 · 2 unreleased",
+        "at_ms": 1797878051000,
+        "open": {
+          "url": "https://github.com/sootbean/soot/actions/runs/50867796902"
+        }
+      },
+      {
+        "id": "peach-cloud",
+        "title": "Peach Cloud",
+        "subtitle": "ad31d12 · 19 commits since",
+        "at_ms": 1797876712000,
+        "open": {
+          "url": "https://github.com/sootbean/soot/actions/runs/50865342755"
+        }
+      },
+      {
+        "id": "compile-cdn",
+        "title": "Compile catalog",
+        "subtitle": "ad31d12 · 19 commits since",
+        "at_ms": 1797877022000,
         "progress": {
-          "started_ms": 1797771493000,
-          "eta_ms": 1797772100000,
-          "step": "Delivering 8991aa6"
+          "started_ms": 1797877126000,
+          "eta_ms": 1797877250000,
+          "step": "Releasing 1382e0e"
         },
         "open": {
-          "url": "https://github.com/sootbean/soot/actions/workflows/website-delivery.yml"
+          "url": "https://github.com/sootbean/soot/actions/runs/50867697692"
+        }
+      },
+      {
+        "id": "containers",
+        "title": "Containers",
+        "subtitle": "ad31d12 · 19 commits since",
+        "at_ms": 1797877495000,
+        "open": {
+          "url": "https://github.com/sootbean/soot/actions/runs/50865349373"
+        }
+      },
+      {
+        "id": "mobile",
+        "title": "Mobile",
+        "subtitle": "08fce99 · 2375 commits since",
+        "at_ms": 1797780937403,
+        "progress": {
+          "started_ms": 1797878231000,
+          "eta_ms": 1797882032000,
+          "step": "Releasing ad31d12"
+        },
+        "open": {
+          "url": "https://github.com/sootbean/soot/actions/runs/50871169512"
         }
       }
     ],
+    "releases.health": [
+      {
+        "label": "On landing",
+        "value": 49,
+        "unit": "count",
+        "target": 25,
+        "danger": 100
+      },
+      {
+        "label": "Landing wait",
+        "value": 5591000,
+        "unit": "duration",
+        "target": 600000,
+        "danger": 3600000
+      },
+      {
+        "label": "Runtime lag",
+        "value": null,
+        "unit": "age",
+        "at_ms": 1797862807308,
+        "target": 3600000,
+        "danger": 14400000
+      },
+      {
+        "label": "Fixes waiting",
+        "value": 12,
+        "unit": "count",
+        "target": 0,
+        "danger": 10
+      }
+    ],
+    "releases.flow": {
+      "kind": "chart",
+      "caption": "Commits",
+      "unit": "commits",
+      "series": [
+        {
+          "label": "Landed",
+          "color": 1
+        },
+        {
+          "label": "On main",
+          "color": 0
+        }
+      ],
+      "ranges": {
+        "day": {
+          "start_ms": 1797793200000,
+          "bin_ms": 3600000,
+          "counts": [
+            [
+              154,
+              118,
+              117,
+              115,
+              116,
+              95,
+              122,
+              89,
+              96,
+              79,
+              100,
+              72,
+              120,
+              59,
+              59,
+              74,
+              76,
+              58,
+              51,
+              61,
+              54,
+              91,
+              68,
+              41
+            ],
+            [
+              0,
+              0,
+              449,
+              132,
+              25,
+              96,
+              37,
+              118,
+              7,
+              325,
+              17,
+              115,
+              0,
+              0,
+              0,
+              303,
+              59,
+              114,
+              52,
+              17,
+              42,
+              60,
+              102,
+              40
+            ]
+          ]
+        },
+        "week": {
+          "start_ms": 1797328800000,
+          "bin_ms": 86400000,
+          "counts": [
+            [
+              2200,
+              1463,
+              1307,
+              1115,
+              1762,
+              2298,
+              574
+            ],
+            [
+              2216,
+              1412,
+              1298,
+              928,
+              1843,
+              1975,
+              789
+            ]
+          ]
+        }
+      }
+    },
     "releases.blocking": [
       {
         "id": "run-50531779948",
-        "title": "Runtime Validation failed",
+        "title": "Runtime failed 5 times in a row",
         "subtitle": "At 5c5c10a",
         "at_ms": 1797715332000,
         "tone": "danger",
@@ -353,72 +322,33 @@
         ]
       },
       {
-        "id": "run-50623048648",
-        "title": "CLI release failed",
-        "subtitle": "At 4d74af4",
-        "at_ms": 1797768855000,
+        "id": "run-50859490880",
+        "title": "Mobile failed 14 times in a row",
+        "subtitle": "At 100001f, retrying",
+        "at_ms": 1797877826000,
         "tone": "danger",
         "open": {
-          "url": "https://github.com/sootbean/soot/actions/runs/50623048648"
-        },
-        "actions": [
-          "rerun"
-        ]
-      },
-      {
-        "id": "run-50608695617",
-        "title": "Expo native prebuilt failed",
-        "at_ms": 1797760554000,
-        "tone": "danger",
-        "open": {
-          "url": "https://github.com/sootbean/soot/actions/runs/50608695617"
-        },
-        "actions": [
-          "rerun"
-        ]
-      },
-      {
-        "id": "fixes",
-        "title": "15 fixes waiting on stable",
-        "subtitle": "Oldest 38h, peach-report-handler",
-        "tone": "warning",
-        "open": {
-          "session": "p357945"
+          "url": "https://github.com/sootbean/soot/actions/runs/50859490880"
         }
       },
       {
-        "id": "canary",
-        "title": "Canary 0.1.2327 passed",
-        "subtitle": "Stable is 0.1.2305",
-        "tone": "accent",
-        "at_ms": 1797771283832
+        "id": "held-runtime",
+        "title": "Runtime held, 108 unreleased",
+        "subtitle": "waiting for homepage demo bundle (xyz.blueskyweb.app) on Swift pin ce71c68b4396f4b5 (not yet in runtime package slice)",
+        "at_ms": 1797862807308,
+        "tone": "warning",
+        "open": {
+          "url": "https://github.com/sootbean/soot/actions/workflows/deploy-queue.yml"
+        }
+      },
+      {
+        "id": "fixes",
+        "title": "12 reported fixes waiting on stable",
+        "tone": "warning",
+        "open": {
+          "session": "p359249"
+        }
       }
     ]
-  },
-  "sources": [
-    {
-      "id": "manifest",
-      "label": "Runtime manifest",
-      "ok": true,
-      "checked_at_ms": 1797771908445
-    },
-    {
-      "id": "cli",
-      "label": "CLI channel",
-      "ok": true,
-      "checked_at_ms": 1797771908445
-    },
-    {
-      "id": "github",
-      "label": "GitHub",
-      "ok": true,
-      "checked_at_ms": 1797771908445
-    },
-    {
-      "id": "reports",
-      "label": "Report status",
-      "ok": true,
-      "checked_at_ms": 1797771908445
-    }
-  ]
+  }
 }

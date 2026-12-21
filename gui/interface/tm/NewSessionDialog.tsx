@@ -203,6 +203,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   selectedExecutionTargetId,
   onExecutionTargetChange,
   onOpenChange,
+  onClosed,
   onAgentChange,
   onModelChange,
   onEffortChange,
@@ -275,6 +276,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
   selectedExecutionTargetId?: string;
   onExecutionTargetChange?: (id: string | undefined) => void;
   onOpenChange: (open: boolean) => void;
+  onClosed?: () => void;
   onAgentChange: (agent: AgentSpawnKind) => void;
   // a model of another provider names that provider
   onModelChange: (model: string | undefined, provider?: AgentSpawnKind) => void;
@@ -1112,6 +1114,7 @@ const NewSessionDialogView = memo(function NewSessionDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      onClosed={onClosed}
       title={workspaceLabel ? `${isHandoffSheet ? "Handoff: " : ""}${workspaceLabel}` : sheetTitle}
       subtitle={sheetSubtitle}
       width={480}

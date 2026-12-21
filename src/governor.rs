@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config_engine::LoadGovernorSettings;
-use crate::process_classifier::{comm_base, is_heavy_job};
 use crate::session::{ScopeFilter, SessionRecord};
 
 #[path = "placement_metrics.rs"]
@@ -414,14 +413,16 @@ impl ProcessMatcher {
     }
 
     fn matches(&self, proc: &ProcessRawEntry) -> bool {
-        self.command
-            .as_ref()
-            .is_none_or(|re| re.is_match(&proc.comm_base))
-            && self.args.as_ref().is_none_or(|re| re.is_match(&proc.args))
+        self.matches_parts(&proc.comm_base, &proc.args)
+    }
+
+    fn matches_parts(&self, base: &str, args: &str) -> bool {
+        self.command.as_ref().is_none_or(|re| re.is_match(base))
+            && self.args.as_ref().is_none_or(|re| re.is_match(args))
             && !self
                 .unless_command
                 .as_ref()
-                .is_some_and(|re| re.is_match(&proc.comm_base))
+                .is_some_and(|re| re.is_match(base))
     }
 }
 
@@ -451,6 +452,67 @@ impl Protection {
 
     fn passes(&self, proc: &ProcessRawEntry) -> bool {
         self.pass_through.iter().any(|rule| rule.matches(proc))
+    }
+
+    /// an executable known only by name that a protect or pass-through rule keeps runnable.
+    #[cfg(target_os = "macos")]
+    fn keeps_runnable(&self, base: &str) -> bool {
+        self.protect
+            .iter()
+            .chain(&self.pass_through)
+            .any(|rule| rule.matches_parts(base, ""))
+    }
+}
+
+fn comm_base(comm: &str) -> String {
+    let raw = comm.trim();
+    raw.rsplit('/').next().unwrap_or(raw).to_lowercase()
+}
+
+/// the engine's own binaries are wrappers, never jobs; their children classify on their own.
+fn is_tm_control_base(base: &str) -> bool {
+    matches!(base, "tm" | "tm-agent" | "team-machine")
+}
+
+struct HeavyClass {
+    class: String,
+    deadline_bound: bool,
+    simulator: bool,
+    processes: Vec<ProcessMatcher>,
+}
+
+/// the configured heavy job classes; the first whose rule matches names a process.
+struct HeavyClasses(Vec<HeavyClass>);
+
+impl HeavyClasses {
+    fn from_settings(settings: &LoadGovernorSettings) -> Self {
+        Self(
+            settings
+                .heavy_jobs
+                .iter()
+                .map(|class| HeavyClass {
+                    class: class.class.clone(),
+                    deadline_bound: class.deadline_bound,
+                    simulator: class.simulator,
+                    processes: class
+                        .processes
+                        .iter()
+                        .filter_map(|rule| ProcessMatcher::new(rule).ok())
+                        .collect(),
+                })
+                .collect(),
+        )
+    }
+
+    // simulator ancestry is exclusive: an app inside a simulator keeps an ordinary name.
+    fn classify(&self, proc: &ProcessRawEntry, sim_ancestor: bool) -> Option<&HeavyClass> {
+        self.0.iter().find(|class| {
+            if sim_ancestor {
+                class.simulator
+            } else {
+                class.processes.iter().any(|rule| rule.matches(proc))
+            }
+        })
     }
 }
 
@@ -867,7 +929,11 @@ impl LoadGovernor {
                 idle_alert_threshold_percent: inner.idle_thresholds.idle_alert_threshold_percent,
                 idle_alert_window_seconds: inner.idle_thresholds.idle_alert_window_seconds,
                 idle_alert_cooldown_seconds: inner.idle_thresholds.idle_alert_cooldown_seconds,
-                heavy_classes: settings.heavy_classes,
+                heavy_classes: settings
+                    .heavy_jobs
+                    .iter()
+                    .map(|class| class.class.clone())
+                    .collect(),
                 sustained_start_ms: inner.clocks.sustained_start_ms,
                 last_action_ms: inner.clocks.last_action_ms,
                 last_cleared_ms: inner.clocks.last_cleared_ms,
@@ -1218,7 +1284,7 @@ impl LoadGovernor {
         }
         // a job pauses for the heavy work inside it; once none is left, holding the rest frees no
         // cpu.
-        let heavy_jobs = attribution.heavy_jobs(&settings.heavy_classes);
+        let heavy_jobs = attribution.heavy_jobs(&HeavyClasses::from_settings(&settings));
         let hollow: Vec<u32> = inner
             .jobs
             .values()
@@ -1492,7 +1558,7 @@ fn governed(target: &HeavyJobCandidate, now_ms: u64) -> GovernedJob {
         comm: target.comm.clone(),
         session_id: target.session_id.clone(),
         session_slug: target.session_slug.clone(),
-        heavy_kind: target.heavy_kind.to_string(),
+        heavy_kind: target.heavy_kind.clone(),
         deadline_bound: target.deadline_bound,
         warned_at_ms: now_ms,
         paused_at_ms: None,
@@ -1553,7 +1619,7 @@ struct HeavyJobCandidate {
     comm: String,
     session_id: String,
     session_slug: Option<String>,
-    heavy_kind: &'static str,
+    heavy_kind: String,
     deadline_bound: bool,
 }
 
@@ -1646,13 +1712,7 @@ fn snapshot_system_processes(
             row.sim_owner = Some(claim.session.clone());
         }
     }
-    for row in rows.iter_mut().filter(|row| {
-        row.comm_base == "git"
-            || (row.uid == own_uid
-                && crate::windows::is_dev_server_words(
-                    &row.args.split_whitespace().collect::<Vec<_>>(),
-                ))
-    }) {
+    for row in rows.iter_mut().filter(|row| row.comm_base == "git") {
         if let Ok(argv) = crate::process_env::process_arguments(row.pid) {
             row.argv = Some(
                 argv.iter()
@@ -1796,14 +1856,10 @@ impl<'a> Attribution<'a> {
             .collect();
         let mut protected_roots = HashSet::new();
         let mut protected_ancestors = HashSet::new();
-        for proc in processes.iter().filter(|proc| {
-            is_quiet_work(proc)
-                || protection.protects(proc)
-                || proc
-                    .argv
-                    .as_deref()
-                    .is_some_and(crate::windows::is_dev_server_command)
-        }) {
+        for proc in processes
+            .iter()
+            .filter(|proc| is_quiet_work(proc) || protection.protects(proc))
+        {
             protected_roots.insert(proc.pid);
             let mut current = proc.ppid;
             for _ in 0..40 {
@@ -1884,20 +1940,7 @@ impl<'a> Attribution<'a> {
             {
                 sim_ancestor = true;
             }
-            if matches!(
-                pbase,
-                "terminal"
-                    | "iterm2"
-                    | "ghostty"
-                    | "alacritty"
-                    | "kitty"
-                    | "wezterm"
-                    | "tmux"
-                    | "screen"
-                    | "mosh"
-                    | "login"
-            ) || user_owned_process(parent)
-            {
+            if user_owned_process(parent) {
                 return None;
             }
             // a heavy hook check under a push pauses as its own job below the innermost transport
@@ -1971,34 +2014,26 @@ impl<'a> Attribution<'a> {
         Some(self.lineage(proc, false)?.session)
     }
 
-    fn heavy_jobs(&self, heavy_classes: &[String]) -> HashMap<u32, HeavyJobCandidate> {
+    fn heavy_jobs(&self, classes: &HeavyClasses) -> HashMap<u32, HeavyJobCandidate> {
         let mut jobs = HashMap::<_, HeavyJobCandidate>::new();
         let order = |proc: &ProcessRawEntry| (proc.etime_secs, std::cmp::Reverse(proc.pid));
         for proc in self.proc_map.values().filter(|proc| proc.uid != 0) {
             let Some(lineage) = self.lineage(proc, true).filter(|l| !l.protected) else {
                 continue;
             };
+            // tm control wrappers are not jobs; spawned children classify on their own comm
+            if is_tm_control_base(&proc.comm_base) {
+                continue;
+            }
             let command = crate::commands::spawn::shell_script_runs_from_argv(lineage.session);
-            let heavy_kind = is_heavy_job(
-                &proc.comm_base,
-                &proc.args,
-                lineage.sim_ancestor,
-                heavy_classes,
-            );
-            let heavy_kind = match heavy_kind {
-                Some(kind) => kind,
-                None if command
-                    && proc.pid == lineage.job_root
-                    && !lineage.sim_ancestor
-                    && !crate::process_classifier::is_emulator_base(&proc.comm_base)
-                    && !crate::process_classifier::is_tm_control_base(&proc.comm_base) =>
-                {
-                    "exec"
-                }
-                None => continue,
-            };
-            let mut deadline_bound =
-                matches!(heavy_kind, "playwright" | "test_runner" | "simulator");
+            let (heavy_kind, mut deadline_bound) =
+                match classes.classify(proc, lineage.sim_ancestor) {
+                    Some(class) => (class.class.as_str(), class.deadline_bound),
+                    None if command && proc.pid == lineage.job_root && !lineage.sim_ancestor => {
+                        ("exec", false)
+                    }
+                    None => continue,
+                };
             if let Some(current) = jobs.get_mut(&lineage.job_root) {
                 deadline_bound |= current.deadline_bound;
                 if heavy_kind == "exec"
@@ -2019,7 +2054,7 @@ impl<'a> Attribution<'a> {
                     comm: proc.comm_base.clone(),
                     session_id: lineage.session.id.clone(),
                     session_slug: lineage.session.slug.clone(),
-                    heavy_kind,
+                    heavy_kind: heavy_kind.into(),
                     deadline_bound,
                 },
             );
@@ -2077,6 +2112,11 @@ mod tests {
                 rule(
                     None,
                     Some(r"(?:^|\s)drive\s+_playwright-tab-host(?:\s|$)"),
+                    None,
+                ),
+                rule(
+                    js,
+                    Some(r"^\S+\s+(?:run\s+)?(?:\S*/)?dev(?:-inner)?(?:\.ts)?(?:\s|$)"),
                     None,
                 ),
             ],
@@ -2426,9 +2466,21 @@ mod tests {
         .unwrap()
     }
 
+    fn fleet_classes() -> HeavyClasses {
+        HeavyClasses::from_settings(&serde_json::from_str(FLEET_CLASSES).unwrap())
+    }
+
+    const FLEET_CLASSES: &str = r#"{"heavy_jobs": [
+        {"class": "xcodebuild", "processes": [{"command": "^(?:xcodebuild|ibtool|actool|agvtool)$|^xctest"}]},
+        {"class": "test_runner", "deadline_bound": true, "processes": [{"command": "^(?:vitest|jest|pytest|mocha|ava|playwright|ctest)$"}, {"command": "^(?:node|bun|npx|pnpm|yarn|npm)$", "args": "^\\S+(?:\\s+-\\S+)*\\s+(?:--test(?:\\s|$)|(?:(?:run|exec|x)(?:\\s+-\\S+)*\\s+)?(?:(?:vitest|jest|mocha|ava|playwright|pytest|ctest|test|check)(?:\\s|$)|(?:test|check)[:-]|\\S*/(?:vitest|jest|mocha)(?:\\.m?js)?(?:\\s|$)|\\S*/node_modules/(?:vitest|jest)/))"}, {"command": "^deno$", "args": "^\\S+(?:\\s+-\\S+)*\\s+(?:test|check)(?:\\s|$)"}, {"command": "^(?:python3?|pypy3?|python3\\.\\d+)$", "args": "\\s(?:pytest|unittest)(?:\\s|$)|\\s-m\\s*(?:pytest|unittest|test)(?:\\s|$)"}, {"command": "^cargo$", "args": "^\\S+(?:\\s+[-+]\\S+)*\\s+(?:test|nextest|bench)(?:\\s|$)"}, {"command": "^go$", "args": "^\\S+(?:\\s+-\\S+)*\\s+test(?:\\s|$)"}]},
+        {"class": "compiler", "processes": [{"command": "^(?:rustc|cargo|clang|clang\\+\\+|swiftc|swift-frontend|swift|rustdoc|go|gcc|g\\+\\+|cc1|cc1plus|ld|lld|cmake|ninja|wasm-opt|esbuild|tsc|make|gmake|bazel|buck2|sccache|ccache)$|^ld64"}]},
+        {"class": "playwright", "deadline_bound": true, "processes": [{"command": "^(?:google chrome|chrome|chromium|headless_shell|brave)|^(?:safari|firefox|arc|edge|microsoft edge|opera|vivaldi)$", "args": "playwright|puppeteer"}, {"command": "^(?:node|bun|deno|npx|pnpm|yarn|npm|python3?|pypy3?|python3\\.\\d+)$", "args": "playwright test"}, {"command": "^electron"}]},
+        {"class": "ffmpeg", "processes": [{"command": "^(?:ffmpeg|ffprobe|handbrakecli)$"}]}
+    ]}"#;
+
     fn newest(ps: &str, sessions: &[SessionRecord]) -> Option<HeavyJobCandidate> {
         Attribution::new(&parse_ps_output(ps), sessions, &FLEET)
-            .heavy_jobs(&[])
+            .heavy_jobs(&fleet_classes())
             .into_values()
             .next()
     }
@@ -2437,7 +2489,7 @@ mod tests {
     fn governor_pauses_only_owned_eligible_jobs() {
         {
             let sessions = [session("s1", 1000, 1000, true)];
-            let mut processes = parse_ps_output(
+            let processes = parse_ps_output(
                 "
  1000 1 501 10:00 0.0 tm _session
  1001 1000 501 53:00 1.0 zsh -c start_stack_and_run_build
@@ -2448,9 +2500,8 @@ mod tests {
  1006 1005 501 00:01 95.0 rustc big.rs
 ",
             );
-            processes[2].argv = Some(["/path/to/bun", "run", "dev"].map(str::to_string).to_vec());
             let attribution = Attribution::new(&processes, &sessions, &FLEET);
-            let jobs = attribution.heavy_jobs(&[]);
+            let jobs = attribution.heavy_jobs(&fleet_classes());
             assert_eq!(jobs.keys().copied().collect::<Vec<_>>(), vec![1005]);
             let members: Vec<_> = attribution.members(1005).map(|proc| proc.pid).collect();
             assert_eq!(members, vec![1005, 1006]);
@@ -2458,7 +2509,7 @@ mod tests {
 
         {
             let sessions = [session("s1", 1000, 1000, true)];
-            let mut processes = parse_ps_output(
+            let processes = parse_ps_output(
                 "
  1000 1 501 10:00 0.0 tm _session
  1001 1000 501 53:00 1.0 zsh -c start_stack
@@ -2469,24 +2520,7 @@ mod tests {
  1006 1001 501 00:10 90.0 cargo build
 ",
             );
-            processes[2].argv = Some(
-                [
-                    "bun",
-                    "src/env.ts",
-                    "--",
-                    "bun",
-                    "scripts/dev/dev-supervised.ts",
-                    "dev:factory:inner",
-                ]
-                .map(str::to_string)
-                .to_vec(),
-            );
-            processes[3].argv = Some(
-                ["bun", "scripts/dev/dev-inner.ts"]
-                    .map(str::to_string)
-                    .to_vec(),
-            );
-            let jobs = Attribution::new(&processes, &sessions, &FLEET).heavy_jobs(&[]);
+            let jobs = Attribution::new(&processes, &sessions, &FLEET).heavy_jobs(&fleet_classes());
             assert_eq!(jobs.keys().copied().collect::<Vec<_>>(), vec![1006]);
         }
 
@@ -2541,10 +2575,9 @@ mod tests {
             let ps = "1000 1 501 10:00 0.0 tm _session\n1001 1000 501 09:50 0.0 claude\n2000 1 501 00:20 100.0 Electron\n";
             let mut processes = parse_ps_output(ps);
             processes[2].owner_session = Some("ses-1".into());
-            let classes = vec!["browser_test".into()];
             let select = |processes: &[ProcessRawEntry]| {
                 Attribution::new(processes, &sessions, &FLEET)
-                    .heavy_jobs(&classes)
+                    .heavy_jobs(&fleet_classes())
                     .into_values()
                     .next()
             };
@@ -2618,7 +2651,7 @@ mod tests {
         );
             processes[2].responsible = Some(1001);
             let attribution = Attribution::new(&processes, &sessions, &FLEET);
-            let jobs = attribution.heavy_jobs(&[]);
+            let jobs = attribution.heavy_jobs(&fleet_classes());
             assert_eq!(jobs.keys().copied().collect::<Vec<_>>(), vec![3000]);
             assert!(attribution.members(2000).next().is_none());
 
@@ -2648,7 +2681,7 @@ mod tests {
                 .to_vec(),
             );
             let attribution = Attribution::new(&standalone, &sessions, &FLEET);
-            let jobs = attribution.heavy_jobs(&[]);
+            let jobs = attribution.heavy_jobs(&fleet_classes());
             assert_eq!(jobs.keys().copied().collect::<Vec<_>>(), vec![3000]);
             assert!(attribution.members(2000).next().is_none());
             assert!(attribution.members(2100).next().is_none());
@@ -2750,7 +2783,7 @@ mod tests {
             }
             let find = |processes: &[ProcessRawEntry]| {
                 Attribution::new(processes, &sessions, &FLEET)
-                    .heavy_jobs(&[])
+                    .heavy_jobs(&fleet_classes())
                     .into_values()
                     .next()
             };
