@@ -30,7 +30,7 @@ import { connectionScopeWarning } from '~/features/tm/connectionProfile'
 import { platformDefaultTeamMachineUrl } from '~/features/tm/connectionDefaultUrl'
 import { resetLocalState } from '~/features/tm/zero/resetLocalState'
 import { reloadApp } from '~/interface/platform/reloadApp'
-import type { ShellMenu } from './next/shellMenu'
+import { shellHeaderMenu, type ShellMenu } from './next/shellMenu'
 import type { ShellSelectionActions } from './next/shellSelectionActions'
 import { Alert } from '~/interface/platform/alert'
 import { ChatsTabActive } from './next/shellListMargin'
@@ -133,7 +133,7 @@ import {
   type MobileChatOpenRequest,
 } from './mobileChatOpenIntent'
 import { openMobileChat } from './openMobileChat'
-import { useFoldable } from './coverDisplay'
+import { useCoverDisplay, useFoldable } from './coverDisplay'
 import { showFeedPanel } from './next/feedPanelState'
 import { isFocusedShellWide, openFocusedChat, selectFocusedChat, setListOverChat, useFocusedChat } from './next/openFocusedChat'
 import { clearMobileNewChatRequest, useMobileNewChatRequest, type MobileNewChatRequest } from './mobileNewChatRequest'
@@ -2156,6 +2156,9 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   const statusLabel = standingStatusCount > 0 ? `Status notes, ${standingStatusCount}` : 'Status notes'
   const statusSymbol = standingStatusCount > 0 ? 'megaphone.fill' : 'megaphone'
   const showNativeHeader = compactHeader && !isChrome
+  // the cover display's side rail holds the native header items, so new chat and more
+  // stand there and leave the bottom bar to the recent chats
+  const coverRail = useCoverDisplay()
   const headerOptions = useMemo<StackScreenOptions>(() => ({
     ...OVERVIEW_HEADER_OPTIONS,
     headerShown: showNativeHeader,
@@ -2168,6 +2171,23 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
       headerKeyItem(<HeaderKey skin="retro" symbol="magnifyingglass" label="Search" onPress={() => setKeyedSearchOpen(true)} />),
       headerKeyItem(<HeaderKey skin="retro" symbol="square.and.pencil" label="New chat" prominent onPress={handleCreateSessionShortcut} />),
     ] : showNativeHeader ? () => [
+      ...(coverRail ? [
+        {
+          type: 'button' as const,
+          identifier: 'shell-new-chat',
+          label: 'New Chat',
+          icon: { type: 'sfSymbol' as const, name: 'plus' as const },
+          tintColor: systemColor.systemBlue,
+          onClick: handleCreateSessionShortcut,
+        },
+        {
+          type: 'menu' as const,
+          identifier: 'shell-more',
+          label: 'More',
+          icon: { type: 'sfSymbol' as const, name: 'ellipsis' as const },
+          menu: shellHeaderMenu(shellMenu),
+        },
+      ] : []),
       {
         type: 'button',
         identifier: 'overview-owner-status-button',
@@ -2206,7 +2226,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
       onBlur: handleHeaderSearchEnd,
       onClose: closeHeaderSearch,
     } : undefined,
-  }), [closeHeaderSearch, handleCreateSessionShortcut, handleHeaderSearchEnd, handleHeaderSearchFocus, keyedHeader, keyedSearchOpen, openOwnerStatus, openSaved, retroHeader, retroLogoMenu, setSearchText, showNativeHeader, statusLabel, statusSymbol, workspaceFilter])
+  }), [closeHeaderSearch, coverRail, handleCreateSessionShortcut, handleHeaderSearchEnd, handleHeaderSearchFocus, keyedHeader, keyedSearchOpen, openOwnerStatus, openSaved, retroHeader, retroLogoMenu, setSearchText, shellMenu, showNativeHeader, statusLabel, statusSymbol, workspaceFilter])
 
   const listToolbar = useMemo(
     () => detailShown ? (

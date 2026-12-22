@@ -14,6 +14,8 @@ import { join } from 'node:path'
 
 interface IoWatchState {
   samples: Record<string, Array<[number, number]>>
+  // the pid:start of every process above each sampled one, nearest first
+  ancestors: Record<string, string[]>
   alerted: Record<string, number>
 }
 
@@ -23,6 +25,19 @@ function readText(path: string): string | null {
   } catch {
     return null
   }
+}
+
+function procStat(pid: string): { parent: string; start: string } | null {
+  const stat = readText(`/proc/${pid}/stat`)
+  const fields = stat?.slice(stat.lastIndexOf(')') + 2).split(' ')
+  const parent = fields?.[1]
+  const start = fields?.[19]
+  return parent && start ? { parent, start } : null
+}
+
+function alive(key: string): boolean {
+  const [pid, start] = key.split(':')
+  return procStat(pid!)?.start === start
 }
 
 /**
@@ -43,13 +58,14 @@ export default (({ args, ctx }) => {
   const now = Date.now()
   const uid = process.getuid?.() ?? -1
 
-  let previous: IoWatchState = { samples: {}, alerted: {} }
+  let previous: IoWatchState = { samples: {}, ancestors: {}, alerted: {} }
   const existing = readText(stateFile)
   if (existing) {
-    previous = JSON.parse(existing) as IoWatchState
+    previous = { ...previous, ...(JSON.parse(existing) as IoWatchState) }
   }
 
   const samples: Record<string, Array<[number, number]>> = {}
+  const ancestors: IoWatchState['ancestors'] = {}
   const current: Record<string, string> = {}
   for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
     let owner: number
@@ -60,18 +76,32 @@ export default (({ args, ctx }) => {
     }
     if (owner !== uid) continue
     const io = readText(`/proc/${pid}/io`)
-    const stat = readText(`/proc/${pid}/stat`)
+    const stat = procStat(pid)
     if (!io || !stat) continue
     const written = Number(io.match(/^write_bytes: (\d+)$/m)?.[1] ?? 0)
     if (written < 2 ** 30) continue
-    const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
-    if (!start) continue
-    // a runner listener's counter sums every job it ever reaped; a job that writes too much is sampled as its own pid.
-    if (readText(`/proc/${pid}/cmdline`)?.includes('Runner.Listener')) continue
-    const key = `${pid}:${start}`
+    const key = `${pid}:${stat.start}`
     const kept = (previous.samples[key] ?? []).filter(([at]) => now - at <= windowMs + 1_800_000)
     samples[key] = [...kept, [now, written]]
     current[key] = pid
+    const chain: string[] = []
+    for (let parent = stat.parent; parent !== '0'; ) {
+      const above = procStat(parent)
+      if (!above) break
+      chain.push(`${parent}:${above.start}`)
+      parent = above.parent
+    }
+    ancestors[key] = chain
+  }
+
+  // reaping adds a child's whole counter to its parent in one step. move what each
+  // exited process had written into the earlier samples of whoever absorbed it.
+  for (const [key, series] of Object.entries(previous.samples)) {
+    if (alive(key)) continue
+    const heir = previous.ancestors[key]?.find(alive)
+    const gone = series.at(-1)
+    if (!heir || !gone) continue
+    for (const point of samples[heir]?.slice(0, -1) ?? []) point[1] += gone[1]
   }
 
   const alerted: Record<string, number> = Object.fromEntries(
@@ -118,6 +148,6 @@ export default (({ args, ctx }) => {
   }
 
   const staged = `${stateFile}.${process.pid}`
-  writeFileSync(staged, JSON.stringify({ samples, alerted }))
+  writeFileSync(staged, JSON.stringify({ samples, ancestors, alerted }))
   renameSync(staged, stateFile)
 }) satisfies HookScript

@@ -1,3 +1,4 @@
+import { One } from 'one'
 import { recordToDeviceLog } from './deviceLog'
 import { installRollingProfiler } from './rollingProfiler'
 
@@ -184,7 +185,10 @@ function takeSample() {
   window = { lagMaxMs: 0, over100: 0, over500: 0 }
   samples.push(sample)
   if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES)
-  emit('perf.sample', sample)
+  if (One.platform !== 'ios') return emit('perf.sample', sample)
+  void One.Battery.getPowerState().then(({ batteryLevel, batteryState }) =>
+    emit('perf.sample', { ...sample, battery: Math.round(batteryLevel * 100), batteryState })
+  )
 }
 
 function measureOpenLag(now: number) {

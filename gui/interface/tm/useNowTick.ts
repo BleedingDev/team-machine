@@ -56,17 +56,20 @@ function createClock(intervalMs: number) {
 
 export function useClockTick(notify: Listener, intervalMs = 30_000, enabled = true) {
   const scope = useContext(ClockScope)
-  const wasEnabled = useRef(enabled)
+  const lastTick = useRef(0)
   useEffect(() => {
-    const resuming = enabled && !wasEnabled.current
-    wasEnabled.current = enabled
+    // the reader took the time when it mounted
+    lastTick.current ||= nowMs()
     if (!enabled) return
-    if (resuming) {
-      startTransition(() => notify(nowMs()))
+    const tick = (now: number) => {
+      lastTick.current = now
+      notify(now)
     }
+    // back from a short pause the time is no older than between two ticks
+    if (nowMs() - lastTick.current >= intervalMs) startTransition(() => tick(nowMs()))
     let clock = clocks.get(intervalMs)
     if (!clock) clocks.set(intervalMs, (clock = createClock(intervalMs)))
-    return clock.subscribe(notify, scope)
+    return clock.subscribe(tick, scope)
   }, [enabled, intervalMs, notify, scope])
 }
 

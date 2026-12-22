@@ -2174,11 +2174,6 @@ pub(super) fn task_metadata_fingerprint(meta: &fs::Metadata) -> Option<(u64, u12
     Some((hash.finish(), modified))
 }
 
-// hash the exact file name without walking path components on every cache hit.
-// alternate spellings can miss, but a hit still requires the live fingerprint.
-pub(super) type TaskFileCache<T> =
-    Mutex<std::collections::HashMap<std::ffi::OsString, ((u64, u128), T)>>;
-
 // the cap must hold every task file the daemon rescans each tick: past it the map drops whole and every scan reparses the yaml (the lanes held about 20k files against the old 16_384 cap).
 pub(super) const PARSED_TASK_CACHE_MAX: usize = 131_072;
 

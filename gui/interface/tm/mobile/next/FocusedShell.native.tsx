@@ -193,6 +193,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const { top: windowTopInset, bottom: windowBottomInset } = useSafeAreaInsets()
   const chatsStartup = useContext(ChatsStartup)
   const coverDisplay = useCoverDisplay()
+  const sides = useSideInsets()
   // a regular-width window (the Duo unfolded) shows the chat beside the list.
   const detailShown = useSizeClass().horizontal === 'regular' && !coverDisplay
   const isFocused = useIsFocused()
@@ -233,8 +234,11 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const hasBottomAccessory = (
     accessoryShown || (isChrome && hasAccessoryRoom) || (quickDictationActive && !onboardingVisible)
   )
-  // the recent-chats bar floats on its own glass above the dock sheet
-  const dockAccessory = sheetDock && chatsSelected && accessoryShown && !hideTabBar
+  // uikit keeps its own accessory narrow beside the cover display's side rail
+  const coverBar = coverDisplay && !barSkin && !isChrome
+  // the recent-chats bar floats on its own glass, above the dock sheet or beside the rail
+  const floatingAccessory = chatsSelected && accessoryShown && !hideTabBar
+  const dockAccessory = sheetDock && floatingAccessory
   const bottomOffset = sheetDock
     ? DOCK_MIN_HEIGHT + (dockAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
     : (coverDisplay ? 0 : BOTTOM_CONTROL_ROW_HEIGHT) + (hasBottomAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
@@ -264,10 +268,11 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
         menu={shellMenu}
         onNewChat={openNewChat}
         selectionActions={selectionActions}
-        showNewChat={!isRetro || detailShown}
+        showNewChat={!coverBar && (!isRetro || detailShown)}
+        besideRail={coverBar ? sides.right : undefined}
       />
     ),
-    [detailShown, isRetro, shellMenu, openNewChat, selectionActions],
+    [coverBar, detailShown, isRetro, sides.right, shellMenu, openNewChat, selectionActions],
   )
 
   const shared = useMemo<FocusedShellShared>(
@@ -326,7 +331,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
             ...tabLabel('Chats'),
             headerShown: !detailShown && !isChrome && !onboardingVisible,
             tabBarHidden: sheetDock || hideTabBar || restoringChat ? true : undefined,
-            tabBarBottomAccessory: accessoryShown && !barSkin && !sheetDock ? renderAccessory : undefined,
+            tabBarBottomAccessory: accessoryShown && !barSkin && !sheetDock && !coverBar ? renderAccessory : undefined,
           },
           feed: {
             ...TAB_STACK_HEADER_OPTIONS,
@@ -384,6 +389,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
           <Glass radius={999} interactive style={DOCK_ACCESSORY_GLASS}>{renderAccessory()}</Glass>
         </div>
       ) : null}
+      {coverBar && floatingAccessory && shellVisible && !restoringChat ? renderAccessory() : null}
       {sheetDock && shellVisible && !restoringChat && !onboardingVisible ? <HomeDockSheet current={DOCK_ID_BY_GROUP[group ?? ''] ?? 'home'} raise={dockRaise} /> : null}
     </FocusedShellContext.Provider>
   )
@@ -723,11 +729,15 @@ const ShellAccessory = memo(function ShellAccessory({
   onNewChat,
   selectionActions,
   showNewChat,
+  besideRail,
 }: {
   menu: ShellMenu | undefined
   onNewChat: () => void
   selectionActions?: ShellSelectionActions
   showNewChat: boolean
+  // the cover display's rail holds new chat and more: the bar keeps the chats, on its own
+  // glass clear of the rail's width, and shows only while it has some
+  besideRail?: number
 }) {
   const selected = useMultipleSessions()
   const [chips, setChips] = useState(selected)
@@ -756,7 +766,7 @@ const ShellAccessory = memo(function ShellAccessory({
       }),
     [titles, recentIds],
   )
-  return (
+  const body = (
     <ShellAccessoryBody
       menu={menu}
       onNewChat={onNewChat}
@@ -766,7 +776,15 @@ const ShellAccessory = memo(function ShellAccessory({
       titles={titles}
       recent={recent}
       showNewChat={showNewChat}
+      showMore={besideRail === undefined}
     />
+  )
+  if (besideRail === undefined) return body
+  if (!recent.length && !selected.length) return null
+  return (
+    <div {...dockAccessoryFrame} style={{ bottom: COVER_BAR_BOTTOM, left: COVER_BAR_LEFT, right: besideRail }}>
+      <Glass radius={999} interactive style={DOCK_ACCESSORY_GLASS}>{body}</Glass>
+    </div>
   )
 })
 
@@ -818,6 +836,7 @@ const ShellAccessoryBody = memo(function ShellAccessoryBody({
   titles,
   recent,
   showNewChat,
+  showMore,
 }: {
   menu: ShellMenu | undefined
   onNewChat: () => void
@@ -827,6 +846,7 @@ const ShellAccessoryBody = memo(function ShellAccessoryBody({
   titles: Readonly<Record<string, string>>
   recent: readonly { sessionId: string; title: string }[]
   showNewChat: boolean
+  showMore: boolean
 }) {
   const onSelectionAction = useCallback((id: string) => {
     if (!selectionActions) return
@@ -884,15 +904,17 @@ const ShellAccessoryBody = memo(function ShellAccessoryBody({
         ) : null}
       </div>
       <div className="tm-shell-accessory" data-open={selected.length ? undefined : ''}>
-        <Swift.Menu
-          testID="shell-more"
-          accessibilityLabel="More"
-          items={menu?.items ?? EMPTY_SHELL_MENU_ITEMS}
-          onAction={onMoreAction}
-          style={styles.accessoryLead}
-        >
-          {moreLabel}
-        </Swift.Menu>
+        {showMore ? (
+          <Swift.Menu
+            testID="shell-more"
+            accessibilityLabel="More"
+            items={menu?.items ?? EMPTY_SHELL_MENU_ITEMS}
+            onAction={onMoreAction}
+            style={styles.accessoryLead}
+          >
+            {moreLabel}
+          </Swift.Menu>
+        ) : null}
         <AccessoryChips empty={recent.length === 0}>
           <ChipStrip leading={STRIP_LEADING} trailing={STRIP_TRAILING}>
             {recent.map((chat) => (
@@ -935,6 +957,10 @@ function AccessoryChips({ empty, children }: { empty: boolean; children: ReactNo
 const ACCESSORY_HEIGHT = 52
 const ACCESSORY_BUTTON_WIDTH = 44
 const ACCESSORY_GAP = 8
+// level with the foot of the cover display's side rail
+const COVER_BAR_BOTTOM = 24
+// on the list's text edge
+const COVER_BAR_LEFT = 16
 
 const LEAD_SYMBOL = {
   fontSize: 17,

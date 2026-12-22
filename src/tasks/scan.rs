@@ -22,109 +22,24 @@ pub(crate) fn scan_shared(dir: &Path) -> Vec<Arc<TaskRecord>> {
     out
 }
 
-/// the frontmatter fields a [`TaskFilter`] reads; `id` and `title` stay required as in [`parse`] so the same files are skipped.
-#[derive(Deserialize, Clone)]
-pub(super) struct FilterFields {
-    pub(super) id: String,
-    // presence is the check; the value is unused.
-    #[allow(dead_code)]
-    pub(super) title: serde::de::IgnoredAny,
-    #[serde(default)]
-    pub(super) status: TaskStatus,
-    #[serde(default)]
-    pub(super) assignees: Vec<String>,
-    #[serde(default)]
-    pub(super) claimed_by: Option<String>,
-    #[serde(default)]
-    pub(super) sessions: Vec<String>,
-    #[serde(default)]
-    pub(super) labels: Vec<String>,
-    #[serde(default)]
-    pub(super) parent_id: Option<String>,
-}
-
-/// how many tasks in `dir`'s cache `filter` keeps, parsing only filter fields and sharding wide lanes across threads (a full [`scan`] parses and sorts everything). a file corrupt outside the filter fields may count here while a full scan skips it.
+/// how many tasks in `dir`'s cache `filter` keeps. reuses the warm in-memory
+/// task cache in the daemon and the sqlite read index in cold one-shot CLIs
+/// instead of keeping a second full-lane frontmatter cache.
 pub(crate) fn count_matching(dir: &Path, filter: &TaskFilter) -> usize {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return 0,
-    };
-    let mut paths = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
-            continue;
-        }
-        if path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| matches!(name, "INDEX.md" | "TASKS.md"))
-        {
-            continue;
-        }
-        paths.push(path);
-    }
-    if paths.is_empty() {
-        return 0;
-    }
-    // one worker per few hundred files so wide lanes stop serializing behind one yaml parser.
-    let workers = paths.len().div_ceil(500).clamp(1, 8);
-    let chunk = paths.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        paths
-            .chunks(chunk)
-            .map(|paths| {
-                scope.spawn(move || {
-                    let mut count = 0;
-                    for path in paths {
-                        let Some(fields) = filter_fields(path) else {
-                            continue;
-                        };
-                        if filter.keep_fields(
-                            fields.status,
-                            &fields.assignees,
-                            fields.claimed_by.as_deref(),
-                            &fields.labels,
-                            fields.parent_id.as_deref(),
-                            &fields.sessions,
-                        ) {
-                            count += 1;
-                        }
-                    }
-                    count
-                })
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|handle| handle.join().unwrap_or(0))
-            .sum()
-    })
-}
-
-/// parsed once per file version: every empty listing counts every other lane, and those files rarely change.
-pub(super) fn filter_fields(path: &Path) -> Option<FilterFields> {
-    static CACHE: std::sync::LazyLock<TaskFileCache<Option<FilterFields>>> =
-        std::sync::LazyLock::new(Default::default);
-    let stamp = crate::session::file_fingerprint(path)?;
-    if let Some((seen, fields)) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(path.as_os_str())
-        && *seen == stamp
+    if has_warm_task_cache(dir)
+        && let Ok(listing) = md_listing_stamped(dir)
+        && let Ok(entries) = scan_task_listing_cached(&listing, false, &Cell::new(false))
     {
-        return fields.clone();
+        return entries
+            .into_iter()
+            .filter(|(_, _, cached)| cached.keep_filter(filter))
+            .count();
     }
-    let content = fs::read_to_string(path).ok()?;
-    let fields = split_frontmatter(&content)
-        .ok()
-        .and_then(|(yaml, _)| serde_yaml::from_str::<FilterFields>(&yaml).ok())
-        .filter(|fields| !fields.id.trim().is_empty());
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= PARSED_TASK_CACHE_MAX {
-        cache.clear();
-    }
-    cache.insert(path.as_os_str().to_owned(), (stamp, fields.clone()));
-    fields
+    let no_bodies = TaskFilter {
+        bodies: false,
+        ..filter.clone()
+    };
+    scan_dir_indexed(dir, None, &no_bodies).map_or(0, |records| records.len())
 }
 
 pub(crate) fn scan_complete(dir: &Path, project: Option<&str>) -> Result<Vec<TaskRecord>> {
@@ -1682,5 +1597,7 @@ mod read_index_tests {
         .unwrap();
         assert_eq!(reloaded.len(), 2);
         assert!(reloaded["t-open"].record.is_some());
+        assert_eq!(count_matching(&tasks_dir, &filter), 1);
+        assert_eq!(count_matching(&tasks_dir, &TaskFilter::everything()), 2);
     }
 }
