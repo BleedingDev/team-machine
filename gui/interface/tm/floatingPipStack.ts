@@ -78,14 +78,15 @@ export function deckExpandedFrame(screen: Screen, insets: Insets, beside?: CardS
     }
   }
   // the Duo's cover display keeps its status and tabs in a side rail, with no
-  // bar above or below, so its card takes the whole height beside the rail.
+  // bar above or below, so its card takes the height beside the rail, down to the
+  // bottom safe area: the system takes touches there from the last row of buttons.
   if (screen.w < screen.h && (insets.left > 0 || insets.right > 0)) {
     const y = COVER_MARGIN + deckHeaderHeight(screen)
     return {
       x: insets.left + COVER_MARGIN,
       y,
       w: screen.w - insets.left - insets.right - COVER_MARGIN * 2,
-      h: screen.h - y - deckActionsHeight(screen) - deckSheetFoot(screen) - COVER_MARGIN,
+      h: screen.h - y - deckActionsHeight(screen) - deckSheetFoot(screen) - Math.max(bottom, COVER_MARGIN),
     }
   }
   const full = expandedFrame(screen, { ...insets, top: insets.safeTop ?? insets.top, bottom }, EXP_MARGIN)

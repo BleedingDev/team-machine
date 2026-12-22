@@ -201,7 +201,7 @@ export const PipControlBand = memo(function PipControlBand({
   onArchive,
   archiveLabel,
   onMinimize,
-  minimizeLabel = 'Hide',
+  minimizeLabel = 'Minimize',
   onRestoreLast,
   onCopy,
   onOpen,
@@ -221,7 +221,7 @@ export const PipControlBand = memo(function PipControlBand({
   onClearAll?: () => void
   onMinimize?: () => void
   minimizeLabel?: string
-  // press and hold Hide to bring back the most recently closed card.
+  // press and hold Minimize to bring back the most recently closed card.
   onRestoreLast?: () => void
   onCopy?: () => void
   // open the content outside the deck: a site in the browser, a file in Quick Look.
