@@ -989,6 +989,56 @@ mod transcript_federation_skew_tests {
     }
 }
 
+type CleanedTranscriptKey = (
+    usize,
+    [u8; 32],
+    std::mem::Discriminant<crate::harness::Harness>,
+);
+
+struct CleanedTranscriptCache {
+    order: std::collections::VecDeque<CleanedTranscriptKey>,
+    entries: std::collections::HashMap<CleanedTranscriptKey, Arc<Vec<String>>>,
+}
+
+const CLEANED_TRANSCRIPT_CACHE_MAX: usize = 16;
+
+fn clean_transcript_cached(bytes: &[u8], harness: crate::harness::Harness) -> Arc<Vec<String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<CleanedTranscriptCache>> =
+        std::sync::OnceLock::new();
+    let digest: [u8; 32] = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .expect("SHA256 digest is 32 bytes");
+    let key = (bytes.len(), digest, std::mem::discriminant(&harness));
+    let cache = CACHE.get_or_init(|| {
+        std::sync::Mutex::new(CleanedTranscriptCache {
+            order: std::collections::VecDeque::new(),
+            entries: std::collections::HashMap::new(),
+        })
+    });
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .get(&key)
+        .cloned()
+    {
+        return hit;
+    }
+    let cleaned = Arc::new(chunks::clean_transcript(bytes, harness));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.entries.contains_key(&key) {
+        if guard.order.len() >= CLEANED_TRANSCRIPT_CACHE_MAX
+            && let Some(oldest) = guard.order.pop_front()
+        {
+            guard.entries.remove(&oldest);
+        }
+        guard.order.push_back(key);
+        guard.entries.insert(key, Arc::clone(&cleaned));
+    }
+    cleaned
+}
+
 pub(super) fn build_transcript_response(
     id: &str,
     query: TranscriptQuery,
@@ -1027,7 +1077,7 @@ pub(super) fn build_transcript_response(
     } else {
         crate::transcript::read_retained(&record.pty_log_path)?
     };
-    let lines = chunks::clean_transcript(&range.bytes, record.harness);
+    let lines = clean_transcript_cached(&range.bytes, record.harness);
     let total = lines.len() as u64;
     let start = if let Some(count) = tail {
         lines.len().saturating_sub(count)

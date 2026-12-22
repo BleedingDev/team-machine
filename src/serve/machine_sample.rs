@@ -9,6 +9,7 @@ use crate::fleet_state::{AccountQuotas, FleetMachinePolicy, FleetState};
 use crate::machine::MachineLoad;
 
 pub(super) const INTERVAL: Duration = Duration::from_secs(15);
+const STALE_WHILE_REVALIDATE: Duration = Duration::from_secs(60);
 pub(super) const WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(super) type LocalMachineSamples =
@@ -19,13 +20,21 @@ pub(super) type FleetSamples =
     Samples<Option<crate::windows::StateStamp>, Result<FleetState, super::ApiError>>;
 
 pub(super) struct Samples<K, T> {
-    latest: Mutex<Option<Sample<K, T>>>,
+    latest: Mutex<SampleSlot<K, T>>,
+}
+
+struct SampleSlot<K, T> {
+    current: Option<Sample<K, T>>,
+    refreshing: Option<Sample<K, T>>,
 }
 
 impl<K, T> Default for Samples<K, T> {
     fn default() -> Self {
         Self {
-            latest: Mutex::new(None),
+            latest: Mutex::new(SampleSlot {
+                current: None,
+                refreshing: None,
+            }),
         }
     }
 }
@@ -41,35 +50,92 @@ impl<K: PartialEq, T: Clone + Send + Sync + 'static> Samples<K, T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let read = {
-            let mut latest = self
+        self.get_with_stale(key, false, start).await
+    }
+
+    /// Serve a completed sample up to `STALE_WHILE_REVALIDATE` old immediately while
+    /// refreshing in the background once `INTERVAL` has elapsed, avoiding periodic
+    /// ~1s stalls on `/api/machines` when local load and remote capacity re-sample.
+    pub(super) async fn get_stale_while_revalidate<F>(&self, key: K, start: impl FnOnce() -> F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        self.get_with_stale(key, true, start).await
+    }
+
+    async fn get_with_stale<F>(&self, key: K, allow_stale: bool, start: impl FnOnce() -> F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        let (read, bg_refresh) = {
+            let mut slot = self
                 .latest
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            if let Some(sample) = latest.as_ref()
-                && sample.key == key
-                && (sample.read.peek().is_none() || sample.started_at.elapsed() < INTERVAL)
+            if let Some(refreshing) = slot.refreshing.as_ref()
+                && refreshing.read.peek().is_some()
             {
-                sample.read.clone()
+                slot.current = slot.refreshing.take();
+            }
+            if let Some(sample) = slot.current.as_ref()
+                && sample.key == key
+            {
+                let elapsed = sample.started_at.elapsed();
+                if sample.read.peek().is_none() || elapsed < INTERVAL {
+                    (sample.read.clone(), None)
+                } else if allow_stale && elapsed < STALE_WHILE_REVALIDATE {
+                    let current_read = sample.read.clone();
+                    let bg =
+                        if slot.refreshing.as_ref().is_some_and(|pending| {
+                            pending.key == key && pending.read.peek().is_none()
+                        }) {
+                            None
+                        } else {
+                            let refresh = start().boxed().shared();
+                            slot.refreshing = Some(Sample {
+                                started_at: Instant::now(),
+                                key,
+                                read: refresh.clone(),
+                            });
+                            Some(refresh)
+                        };
+                    (current_read, bg)
+                } else {
+                    let read = start().boxed().shared();
+                    slot.current = Some(Sample {
+                        started_at: Instant::now(),
+                        key,
+                        read: read.clone(),
+                    });
+                    slot.refreshing = None;
+                    (read, None)
+                }
             } else {
                 let read = start().boxed().shared();
-                *latest = Some(Sample {
+                slot.current = Some(Sample {
                     started_at: Instant::now(),
                     key,
                     read: read.clone(),
                 });
-                read
+                slot.refreshing = None;
+                (read, None)
             }
         };
+        if let Some(bg) = bg_refresh {
+            tokio::spawn(async move {
+                let _ = bg.await;
+            });
+        }
         read.await
     }
 
     pub(super) fn invalidate(&self) {
-        let mut latest = self
+        let mut slot = self
             .latest
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        *latest = None;
+        slot.current = None;
+        slot.refreshing = None;
     }
 }
 

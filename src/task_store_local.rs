@@ -199,10 +199,13 @@ impl LocalTaskStore {
             version == 1,
             "local task store has not been initialized (format {version})"
         );
-        // reject skipped rows from the index without reading their task bodies.
+        // reject skipped rows from the index without reading their task bodies,
+        // and index open tasks so custody scans skip 98%+ terminal history rows.
         db.execute_batch(
             "CREATE INDEX IF NOT EXISTS fleet_task_project_list
                  ON fleet_task (project, id, updated_at, status);
+             CREATE INDEX IF NOT EXISTS fleet_task_open_status
+                 ON fleet_task (id) WHERE status NOT IN ('done', 'canceled');
              DROP INDEX IF EXISTS fleet_task_project_id;",
         )?;
         Ok(Self {

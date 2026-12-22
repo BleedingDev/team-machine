@@ -901,7 +901,7 @@ pub(crate) async fn current_machine_load(state: &AppState) -> Option<crate::mach
     let machine = state.machine.clone();
     let (sampled_stamp, mut load) = state
         .local_machine_samples
-        .get(mock_idle, || {
+        .get_stale_while_revalidate(mock_idle, || {
             let read = tokio::task::spawn_blocking(move || {
                 let stamp = crate::windows::current_state_stamp();
                 sample_machine_load_for(&machine, mock_idle).map(|load| (stamp, load))

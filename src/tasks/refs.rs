@@ -1667,7 +1667,7 @@ pub(super) fn scan_fingerprinted_files_shared<'a>(
 ) -> Result<Vec<Arc<TaskRecord>>> {
     let mut records = Vec::new();
     let mut misses = Vec::new();
-    if let Ok(cache) = PARSED_TASKS.lock() {
+    if let Ok(cache) = PARSED_TASKS.read() {
         for (path, fingerprint) in candidates {
             if let Some(at) = fingerprint
                 && let Some((seen, record)) = cache.get(path.as_os_str())
@@ -1715,7 +1715,7 @@ pub(super) fn read_task_file_shared(
     keep: &dyn Fn(&TaskRecord) -> bool,
 ) -> Result<Option<Arc<TaskRecord>>> {
     if let Some(at) = fingerprint
-        && let Ok(cache) = PARSED_TASKS.lock()
+        && let Ok(cache) = PARSED_TASKS.read()
         && let Some((seen, record)) = cache.get(path.as_os_str())
         && *seen == at
     {
@@ -1794,7 +1794,10 @@ pub(super) type TaskFileCache<T> =
 // the cap must hold every task file the daemon rescans each tick: past it the map drops whole and every scan reparses the yaml (the lanes held about 20k files against the old 16_384 cap).
 pub(super) const PARSED_TASK_CACHE_MAX: usize = 131_072;
 
-static PARSED_TASKS: std::sync::LazyLock<TaskFileCache<Arc<TaskRecord>>> =
+type ParsedTaskMap = std::collections::HashMap<std::ffi::OsString, ((u64, u128), Arc<TaskRecord>)>;
+type ParsedTaskCache = std::sync::RwLock<ParsedTaskMap>;
+
+static PARSED_TASKS: std::sync::LazyLock<ParsedTaskCache> =
     std::sync::LazyLock::new(Default::default);
 
 pub(super) fn remember_parsed_task(
@@ -1815,7 +1818,7 @@ pub(super) fn remember_parsed_task(
         return Ok(());
     }
     if let Some(fingerprint) = fingerprint
-        && let Ok(mut cache) = PARSED_TASKS.lock()
+        && let Ok(mut cache) = PARSED_TASKS.write()
     {
         if cache.len() >= PARSED_TASK_CACHE_MAX {
             cache.clear();

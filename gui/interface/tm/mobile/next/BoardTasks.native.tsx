@@ -40,6 +40,7 @@ import { queueMobileNewChatRequest } from '../mobileNewChatRequest'
 import { sessionDisplayTitle } from '../../workspaceModel'
 import { openFocusedChat, showShellChats } from './openFocusedChat'
 import { ROW_TITLE_INSET, RowButton, RowLabel, SYMBOL_WIDTH, type RowSymbolColor } from './RowButton.native'
+import { EmptyState } from '../../EmptyState'
 import { HostedSymbol } from '../../HostedSymbol.native'
 import { SlotsSheet } from './SlotsSheet.native'
 import { useTaskSlotPreviews } from '../../useTaskSlotPreviews'
@@ -242,18 +243,21 @@ function useOpenTask(preferPush = false) {
 // returns to wherever it was opened from. it reads the live task list.
 export function TaskScreen({ taskId }: { taskId: string }) {
   const openTask = useOpenTask(true)
-  const { task } = useTask(taskId)
+  const { task, result } = useTask(taskId)
   const transitionName = useActiveViewTransition(taskTransitionName(taskId))
   // the bar names nothing: the title runs to four lines in the body, as a
   // message's subject does in Mail.
   return (
     <div {...taskScreenHost} style={transitionName ? { viewTransitionName: transitionName } : undefined}>
-      <TaskDetailView key={taskId} task={task} onOpenTask={openTask} />
+      {!task && result?.type === 'complete'
+        ? <div {...taskMissing}><EmptyState art="search" title="Task not found" message="This task is no longer available." /></div>
+        : <TaskDetailView key={taskId} task={task} onOpenTask={openTask} />}
     </div>
   )
 }
 
 const taskScreenHost = style(column, fill)
+const taskMissing = style(column, fill, { alignItems: 'center', justifyContent: 'center' })
 
 // the task's detail, on its own screen or inside a floating card (onLeaveCard).
 export function TaskDetailView({
