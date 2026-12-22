@@ -5,6 +5,3 @@ export function FocusedShell(_props: { renderTabs(config: WorkspaceTabConfig): R
   return null
 }
 
-export function useFocusedShellDetailShown() {
-  return false
-}

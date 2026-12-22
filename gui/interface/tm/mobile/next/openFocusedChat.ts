@@ -83,10 +83,21 @@ export function useListOverChat() {
 // a chat picked from the list starts a fresh history.
 export function selectFocusedChat(sessionId: string) {
   if (!wide) return openFocusedChat(sessionId)
+  selectBesideList(sessionId)
+}
+
+function selectBesideList(sessionId: string) {
   closeFeedPanel()
   markChatTap(sessionId)
   setHistory([])
   setMobileOverviewSelectedSessionId(sessionId)
+}
+
+// the folded Duo pushes its chat as a page. unfolded, or restored unfolded, that chat
+// belongs beside the list, so it becomes the split's selection.
+export function unfoldFocusedChat(sessionId: string) {
+  selectBesideList(sessionId)
+  void showShellChats()
 }
 
 // a chat opened from a chat (a parent, a restart), another tab, a notification

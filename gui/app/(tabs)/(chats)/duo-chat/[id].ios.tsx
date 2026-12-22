@@ -6,5 +6,5 @@ export default function NativeDuoCoverChatRoute() {
   const { id, inspectShare } = useParams<{ id: string; inspectShare?: string }>()
   const focused = useIsFocused()
   usePipHidden(focused && inspectShare === '1')
-  return id ? <FocusedChatScreen routeId={id} /> : null
+  return id ? <FocusedChatScreen routeId={id} cover /> : null
 }

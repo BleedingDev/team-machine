@@ -1777,10 +1777,11 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   // closes the list over the chat, and the overlay closing returns to automatic.
   const restingVisibility: SplitVisibility = wide ? 'all' : 'automatic'
   const [columnVisibility, setColumnVisibility] = useState<SplitVisibility>(restingVisibility)
-  const handleColumnVisibility = useStableCallback((next: SplitVisibility) =>
-    setColumnVisibility(next === 'detailOnly' && !wide ? 'automatic' : next),
-  )
-  useLayoutEffect(() => setColumnVisibility(restingVisibility), [restingVisibility, wideChatSessionId])
+  const handleColumnVisibility = useStableCallback((next: SplitVisibility) => {
+    // folded, the split shows one column and reports the other as hidden
+    if (detailShown) setColumnVisibility(next === 'detailOnly' && !wide ? 'automatic' : next)
+  })
+  useLayoutEffect(() => setColumnVisibility(restingVisibility), [detailShown, restingVisibility, wideChatSessionId])
   // upright, anything but automatic is the list open over the chat.
   const listOverChat = !wide && detailShown && columnVisibility !== 'automatic'
   useLayoutEffect(() => {
@@ -2364,11 +2365,15 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   const detailActive = isFocused && wideChatController !== undefined
   // held: the split view wrapper re-renders its native view on each new element,
   // so a tick must not hand it one unless its own props moved.
+  // the Duo keeps the split while folded, collapsed to its list, so folding and
+  // unfolding resize the list instead of rebuilding it.
+  const splitHeld = detailShown || foldable
   const shellSplit = useMemo(
-    () => detailShown ? (
+    () => splitHeld ? (
       <Swift.NavigationSplitView
         style={SHELL_SPLIT}
-        columnVisibility={columnVisibility}
+        // the system hides the list as it folds; a value that moves on opening brings it back
+        columnVisibility={detailShown ? columnVisibility : 'detailOnly'}
         onColumnVisibilityChange={handleColumnVisibility}
         preferredCompactColumn="sidebar"
       >
@@ -2381,7 +2386,9 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
             // the field's focus stays native: echoing it through react raced the
             // system's own focus changes (a menu taking first responder) and
             // opened and closed the field over and over.
-            searchable: { value: searchText, onChange: setSearchText },
+            ...(detailShown
+              ? { searchable: { value: searchText, onChange: setSearchText } }
+              : { toolbarVisibility: { visibility: 'hidden', bars: 'navigationBar' } }),
             // the bar and the search field were two rows. the
             // system's minimized search is one button in the bar that opens the
             // field in place.
@@ -2405,7 +2412,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         </Swift.NavigationSplitView.Detail>
       </Swift.NavigationSplitView>
     ) : null,
-    [boardColumn, columnVisibility, detailActive, detailShown, foldable, handleColumnVisibility, listToolbar, searchText, setSearchText, wide, wideChatController]
+    [boardColumn, columnVisibility, detailActive, detailShown, foldable, handleColumnVisibility, listToolbar, searchText, setSearchText, splitHeld, wide, wideChatController]
   )
 
   return (
@@ -2424,7 +2431,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
           />
         ) : (
           <>
-            {detailShown ? shellSplit : boardColumn}
+            {splitHeld ? shellSplit : boardColumn}
 
             {/* the dictation bar hangs over the composer, so it lives on the screen
                 itself: inside the board pane it would be clipped at the seam, which

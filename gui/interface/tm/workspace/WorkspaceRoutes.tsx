@@ -14,7 +14,7 @@ import { useFeedCleared } from '~/features/tm/feed/cleared'
 import { IS_MACOS, IS_MOBILE, IS_NON_MAC_DESKTOP, IS_WEB } from '~/features/tm/platform'
 import { column, fill, row, tabBarClearance, wideOnly } from '~/interface/layout'
 import { useMacToolbarActions } from '../macToolbarActions'
-import { FocusedShell, useFocusedShellDetailShown } from '../mobile/next/FocusedShell'
+import { FocusedShell } from '../mobile/next/FocusedShell'
 import { DesktopLaunchSheet } from '../DesktopLaunchSheet'
 import { openSearch, WorkspaceCommandPalette } from '../commandPalette/CommandPalette'
 import { useOwnerStatusSheet } from '../OwnerStatusAction'
@@ -475,21 +475,20 @@ export function WorkspaceRouteLayout({ section }: { section: WorkspaceSection })
   const retro = IS_MOBILE && skinId === 'retro'
   const retroBars = useRetroNavigationAppearance(retro)
   const mobileHeader = retro ? RETRO_MOBILE_SECTION_HEADER : MOBILE_SECTION_HEADER
-  // a regular-width phone window has no section detail to set beside the list, so the
-  // section takes the whole window and pushes its pages over it
-  const fullWidth = useFocusedShellDetailShown()
   const overviewRoute = `(overview)/${tab}`
-  const mobileScreens = IS_MOBILE && (
+  const mobileScreens = (
     tab === 'code' ? <>
-      <Split.Screen name="code/folder/[projectId]/[path]" options={mobileCodeOptions} />
-      <Split.Screen name="code/file/[projectId]/[path]" options={mobileCodeOptions} />
-      <Split.Screen name="commit/[sha]" options={reducedMotion ? undefined : MOBILE_COMMIT_ANIMATION} />
+      <Stack.Screen name="code/folder/[projectId]/[path]" options={mobileCodeOptions} />
+      <Stack.Screen name="code/file/[projectId]/[path]" options={mobileCodeOptions} />
+      <Stack.Screen name="commit/[sha]" options={reducedMotion ? undefined : MOBILE_COMMIT_ANIMATION} />
     </> : tab === 'tasks' ? <>
-      <Split.Screen name="tasks/new" options={{ headerShown: false }} />
-      <Split.Screen name="tasks/[taskId]" options={{ headerShown: false }} />
+      <Stack.Screen name="tasks/new" options={{ headerShown: false }} />
+      <Stack.Screen name="tasks/[taskId]" options={{ headerShown: false }} />
     </> : false
   )
-  if (fullWidth) {
+  // a phone has no section detail to set beside the list, so the section takes the whole
+  // window and pushes its pages over it, in one stack at every width
+  if (IS_MOBILE) {
     return (
       <Stack initialRouteName={overviewRoute} screenOptions={mobileHeader}>
         <Stack.Screen name={overviewRoute} options={{ title: label }} onNativeHandle={retroBars} />
@@ -499,12 +498,12 @@ export function WorkspaceRouteLayout({ section }: { section: WorkspaceSection })
   }
   const split = (
     <Split
-      sidebar={`(${IS_MOBILE ? 'overview' : 'sidebar'})/${tab}`}
+      sidebar={`(sidebar)/${tab}`}
       initialRouteName={overviewRoute}
       sidebarWidth={resolveDesktopSidebarWidth(width, IS_NON_MAC_DESKTOP)}
       columnVisibility={sidebar?.collapsed ? 'detailOnly' : 'all'}
       onColumnVisibilityChange={(value) => sidebar?.set(value === 'detailOnly')}
-      screenOptions={IS_MOBILE ? mobileHeader : { title: label, headerShown: IS_MACOS }}
+      screenOptions={{ title: label, headerShown: IS_MACOS }}
     >
       {IS_MACOS && (
         <Stack.Toolbar placement="right">
@@ -519,14 +518,11 @@ export function WorkspaceRouteLayout({ section }: { section: WorkspaceSection })
           )}
         </Stack.Toolbar>
       )}
-      {mobileScreens}
-      {IS_MOBILE && <Split.Screen name={overviewRoute} options={{ title: label }} onNativeHandle={retroBars} />}
       <Split.Screen name={`(sidebar)/${tab}`}>
         {sidebarToolbar(shell)}
       </Split.Screen>
     </Split>
   )
-  if (IS_MOBILE) return split
   const body = (
     <>
       {State && <SectionStateMount State={State} wide={wide} />}

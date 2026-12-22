@@ -1315,17 +1315,48 @@ pub fn decide(
             if let Some(reason) = browser_wait(me, policy) {
                 return Decision::Wait(reason);
             }
+            let mut ahead_memory = 0u64;
             // the shared core budget admits another window whenever its cores fit above the idle floor and held reservations; a fixed holder count would refuse idle hosts. a larger earlier request that cannot fit does not block a smaller later one that does (for a bounded time); every floor still gates the smaller one.
             let fits_beside_blocked = |ahead: &WindowEntry| {
-                if policy.heavy_backfill_secs == 0
-                    || memory_wait(state, me, policy).is_some()
-                    || memory_wait(state, ahead, policy).is_some()
-                {
+                if policy.heavy_backfill_secs == 0 || memory_wait(state, me, policy).is_some() {
                     return false;
                 }
                 let drain_since = ahead.since_ms.saturating_add(backfill_patience_ms(policy));
                 let patient = measured.now_ms >= drain_since;
                 let quiet_allows = quiet_blocker.is_none();
+                // memory passes on the same terms as cores: freely until the drain, then only while the earlier request still fits once the largest reservation ends.
+                let mut memory_beside = true;
+                if let Some(budget) = policy.heavy_memory_mib {
+                    let reserved = |entry: &WindowEntry| memory_reservation(entry, budget, policy);
+                    let held_by = |service: bool| {
+                        state
+                            .grants
+                            .iter()
+                            .filter(move |grant| grant.service == service)
+                            .map(reserved)
+                    };
+                    let services = held_by(true).fold(0, u64::saturating_add);
+                    let held = held_by(false).fold(services, u64::saturating_add);
+                    let drained = held.saturating_sub(held_by(false).max().unwrap_or(0));
+                    let (mine, theirs) = (reserved(me), reserved(ahead));
+                    let fits = |held: u64, beside: u64| {
+                        held.saturating_add(beside).saturating_add(theirs) <= budget
+                    };
+                    let together = ahead_memory.saturating_add(mine);
+                    if mine > 0 && !fits(held, together) {
+                        // a request that can start now keeps its memory; taking it would send that request back to waiting.
+                        memory_beside = !(fits(held, 0) && fits(drained, ahead_memory));
+                        let still_fits = fits(drained, together)
+                            || !fits(services, 0)
+                            || (ahead_memory > 0
+                                && !fits(drained, ahead_memory)
+                                && fits(drained, mine));
+                        if patient && !(quiet_allows && still_fits) {
+                            return false;
+                        }
+                    }
+                    ahead_memory = ahead_memory.saturating_add(theirs);
+                }
                 let fits_under = |cores| {
                     crate::admission::heavy_blocker(
                         reading,
@@ -1421,6 +1452,7 @@ pub fn decide(
                 }
                 // both fit beside the held reservations at once, so granting this one cannot starve the earlier one: each grant consumes the shared budget before the next check.
                 let beside = (!patient || quiet_allows)
+                    && memory_beside
                     && me_fits
                     && ahead_fits
                     && fits_under(ahead.cores.saturating_add(me.cores));

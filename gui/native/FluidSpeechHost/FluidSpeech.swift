@@ -121,12 +121,12 @@ private actor FluidSpeechEngine {
   private let buffer: SampleBuffer
   private var loaded: (model: String, manager: AsrManager)?
   // one load serves the warm-up and the first pass that needs it
-  private var loading: (model: String, task: Task<AsrManager, Error>)?
+  private var loading: (model: String, task: Task<Void, Never>)?
   // after an install ios can take minutes to prepare the model for the neural engine
-  // again. the cpu is ready in seconds, so it transcribes until then.
+  // again. the cpu transcribes until then. core ml runs one load at a time, so the cpu
+  // has to load first: behind the neural engine it waits just as long.
   private var interim: (model: String, manager: AsrManager)?
   private var loadError: Error?
-  private static let interimDelay: UInt64 = 5_000_000_000
   private var samples: [Float] = []
   private var committedText = ""
   private var lastPartialCount = 0
@@ -162,11 +162,13 @@ private actor FluidSpeechEngine {
     guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
     else { throw FluidSpeechError.notDownloaded }
     loadError = nil
-    let task = Task(priority: .utility) { try await Self.open(version, on: .cpuAndNeuralEngine) }
-    loading = (id, task)
-    Task {
-      let result = await task.result
-      guard loading?.task == task else { return }
+    loading?.task.cancel()
+    loading = (id, Task(priority: .userInitiated) {
+      let cpu = try? await Self.open(version, on: .cpuOnly)
+      if Task.isCancelled { return }
+      interim = cpu.map { (id, $0) }
+      let result = await Task.detached(priority: .utility) { try await Self.open(version, on: .cpuAndNeuralEngine) }.result
+      if Task.isCancelled { return }
       loading = nil
       switch result {
       case .success(let manager):
@@ -174,13 +176,7 @@ private actor FluidSpeechEngine {
         interim = nil
       case .failure(let error): loadError = error
       }
-    }
-    Task(priority: .userInitiated) {
-      try await Task.sleep(nanoseconds: Self.interimDelay)
-      guard loading?.task == task else { return }
-      let manager = try await Self.open(version, on: .cpuOnly)
-      if loading?.task == task { interim = (id, manager) }
-    }
+    })
   }
 
   private static func open(_ version: AsrModelVersion, on units: MLComputeUnits) async throws -> AsrManager {

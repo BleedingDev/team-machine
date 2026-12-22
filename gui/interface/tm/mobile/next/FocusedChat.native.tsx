@@ -27,14 +27,14 @@ import { markChatMilestone } from '~/features/tm/perfProbe'
 import { hideLaunchSplash } from '~/features/tm/launchSplash'
 import { useSize } from '~/interface/useSize'
 import { ChatsStartup } from './ChatsStartup'
-import { useCoverDisplay } from '../coverDisplay'
-import { openChat as openChatState, openFocusedChat } from './openFocusedChat'
+import { useCoverDisplay, useFoldable } from '../coverDisplay'
+import { openChat as openChatState, openFocusedChat, unfoldFocusedChat } from './openFocusedChat'
 import { preparePhoneChatCard, usePhoneChatRead } from '../mobileChatOpenIntent'
 import { uiState } from '../../uiState'
 import { Activity, createContext, forwardRef, memo, type ReactNode, type RefObject, startTransition, useCallback, useContext, useDeferredValue, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { column, cover, fill, row, textSize } from '~/interface/layout'
 import '../../floating-pip.css'
-import { useWindowSize } from 'one'
+import { useSizeClass, useWindowSize } from 'one'
 import { Portal, PortalHost } from '~/interface/platform/overlayPortals'
 import { overlayAbsoluteFill } from '~/interface/platform/overlayAbsoluteFill'
 import { useSafeAreaInsets } from 'one'
@@ -260,7 +260,9 @@ function useFocusedChatSession(id: string) {
 // in a native sheet. switching chats from the sheet swaps this screen in place
 // instead of pushing another one.
 
-export function FocusedChatScreen({ routeId }: { routeId: string }) {
+// `cover` is the folded Duo's page. opening the Duo widens it for a moment before
+// the shell shows the same chat beside its own list, so it never builds a second one.
+export function FocusedChatScreen({ routeId, cover = false }: { routeId: string; cover?: boolean }) {
   const router = useRouter()
   const isFocused = useIsFocused()
   const startup = useContext(ChatsStartup) !== 'ready'
@@ -288,10 +290,16 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
     startTransition(() => setFeedFilterState(next))
   }, [])
   const window = useWindowSize()
-  const wantsSidebar = window.width >= SIDEBAR_MIN_WINDOW
+  const wantsSidebar = !cover && window.width >= SIDEBAR_MIN_WINDOW
   const [sidebar, setSidebar] = useState(isFocused && wantsSidebar)
   // keep covered routes at their last visible layout during rotation.
   if (isFocused && sidebar !== wantsSidebar) setSidebar(wantsSidebar)
+  const regularWidth = useSizeClass().horizontal === 'regular'
+  const folded = useCoverDisplay()
+  const unfolded = useFoldable() && regularWidth && !folded
+  useLayoutEffect(() => {
+    if (unfolded && isFocused) unfoldFocusedChat(openId)
+  }, [isFocused, openId, unfolded])
   const [dockReady, setDockReady] = useState(One.platform !== 'ios')
   useEffect(() => {
     markChatMilestone(routeId, 'mounted')
@@ -1047,7 +1055,8 @@ const NextChat = memo(function NextChat({
   const hasBranch = !!headerTreeLabel
   const capsuleHeight = CAPSULE_CHROME + (hasBranch ? SESSION_TITLE_LINES_HEIGHT.withBranch : SESSION_TITLE_LINES_HEIGHT.withoutBranch)
   // a retro conversation sets its author strip flush under the bar
-  const capsuleTop = retro ? Math.max(insets.top, headerHeight ?? 0) : insets.top
+  // the folded Duo has no safe area at its top: its status bar runs down the side
+  const capsuleTop = retro ? Math.max(insets.top, headerHeight ?? 0) : Math.max(insets.top, 12)
   // the lcd grows by the branch line and its gap.
   const lcdBranchRoom = hasBranch ? 16 : 0
   const lcdHeight = insets.top + 54 + lcdBranchRoom
@@ -1072,7 +1081,8 @@ const NextChat = memo(function NextChat({
   )
   const pendingLaunch = usePendingSessionLaunch(sessionId)
   const starting = !!pendingLaunch && !pendingLaunch.projected
-  // beside a sidebar the composer rests just above the home indicator.
+  // with no dock under it the composer rests low like Messages, over the home
+  // indicator's inset, as it does in the open Duo's column.
   // over the minimized sheet it rests exactly on the sheet's top: the
   // edge-attached detent excludes the bottom safe area, so the top sits
   // detent + inset above the window bottom. there is no bottom stand-off
@@ -1081,9 +1091,9 @@ const NextChat = memo(function NextChat({
   const barSkin = barSkinOf(skinId)
   const dockHeight = barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT - (hardwareSkin ? 3 : 0)
   const hasBottomDock = sidebarWidth === undefined && !coverDisplay
-  const lift = hasBottomDock ? dockHeight + insets.bottom : insets.bottom + 10
+  const lift = hasBottomDock ? dockHeight + insets.bottom : Math.max(insets.bottom - 14, 10)
   useMiniToastBottomOffset(
-    (hasBottomDock ? dockHeight : 10) + composerOccupiedHeight,
+    lift - insets.bottom + composerOccupiedHeight,
     isFocused,
   )
 
@@ -1159,6 +1169,9 @@ const NextChat = memo(function NextChat({
   const terminalShown = terminalAvailable && (terminalOnly || preferredSurface === 'terminal')
   const [terminalMounted, setTerminalMounted] = useState(false)
   if (terminalShown && !terminalMounted) setTerminalMounted(true)
+  // a chat that opens on its terminal builds its feed when it is first shown
+  const [feedMounted, setFeedMounted] = useState(!terminalShown)
+  if (!terminalShown && !feedMounted) setFeedMounted(true)
   const openTerminal = useCallback(() => {
     void One.Haptics.selection()
     if (!terminalShown) markTerminalFlip(sessionId)
@@ -1427,7 +1440,7 @@ const NextChat = memo(function NextChat({
   const readEdgeBounds = useStableCallback(() => ({
     windowWidth: window.width,
     surfaceWidth: chatSurfaceWidth,
-    topSafeY: insets.top + capsuleHeight + 8,
+    topSafeY: capsuleTop + capsuleHeight + 8,
     bottomSafeY: window.height - Math.max(lift + composerOccupiedHeight, lift + 72),
     nextId: peekedNextChatRef.current?.sessionId,
   }))
@@ -1498,36 +1511,38 @@ const NextChat = memo(function NextChat({
     <div ref={rightEdgeRef} {...page} data-testid={`focused-chat:${sessionId}`} style={{ position: 'relative', backgroundColor: ground, overflow: 'hidden' }}>
       {hardwareSkin ? <Skinned skin="app.ground" state={{ dark }} style={overlayAbsoluteFill} /> : null}
       <div {...page} motion={chatMotion} style={{ position: 'relative', zIndex: 1, backgroundColor: hardwareSkin ? 'transparent' : ground }}>
-      <Activity mode={terminalShown ? 'hidden' : 'visible'}>
-      <ConnectedSessionFeed
-        active={isFocused && !terminalShown}
-        onOpenBoard={onOpenBoard}
-        key={sessionId}
-        sessionId={sessionId}
-        groundColor={hardwareSkin ? 'transparent' : ground}
-        awaiting={!!session?.awaiting_answer && !request}
-        showEmpty={!session}
-        sessionLive={!!session && isLive(session) && session.state !== SESSION_STOPPING}
-        sessionWorking={!!session && sessionStatus(session) === 'working'}
-        onAnswer={handleAnswer}
-        topInset={hardwareSkin ? 80 + lcdBranchRoom : capsuleHeight + capsuleTop - insets.top}
-        // the feed's tail clears the composer and the board under it. the
-        // occupied height already holds every line the composer grows by, so
-        // it is the whole reserve: the feed's occupied extra would count
-        // growth past its 118pt baseline a second time. the keyboard docks
-        // the composer without the lift.
-        composerHeight={composerOccupiedHeight + lift}
-        composerClearance={0}
-        keyboardRestingLift={lift}
-        keyboardDockedComposerHeight={composerOccupiedHeight + lift}
-        // the occupied height in the reserve already follows the composer's
-        // growth; translating by it too lifted the tail twice as far.
-        followComposerGrowth={false}
-        quickReplies={session?.latest_summary_suggested_replies ?? undefined}
-        tail={feedTail}
-        request={request}
-      />
-      </Activity>
+      {feedMounted ? (
+        <Activity mode={terminalShown ? 'hidden' : 'visible'}>
+        <ConnectedSessionFeed
+          active={isFocused && !terminalShown}
+          onOpenBoard={onOpenBoard}
+          key={sessionId}
+          sessionId={sessionId}
+          groundColor={hardwareSkin ? 'transparent' : ground}
+          awaiting={!!session?.awaiting_answer && !request}
+          showEmpty={!session}
+          sessionLive={!!session && isLive(session) && session.state !== SESSION_STOPPING}
+          sessionWorking={!!session && sessionStatus(session) === 'working'}
+          onAnswer={handleAnswer}
+          topInset={hardwareSkin ? 80 + lcdBranchRoom : capsuleHeight + capsuleTop - insets.top}
+          // the feed's tail clears the composer and the board under it. the
+          // occupied height already holds every line the composer grows by, so
+          // it is the whole reserve: the feed's occupied extra would count
+          // growth past its 118pt baseline a second time. the keyboard docks
+          // the composer without the lift.
+          composerHeight={composerOccupiedHeight + lift}
+          composerClearance={0}
+          keyboardRestingLift={lift}
+          keyboardDockedComposerHeight={composerOccupiedHeight + lift}
+          // the occupied height in the reserve already follows the composer's
+          // growth; translating by it too lifted the tail twice as far.
+          followComposerGrowth={false}
+          quickReplies={session?.latest_summary_suggested_replies ?? undefined}
+          tail={feedTail}
+          request={request}
+        />
+        </Activity>
+      ) : null}
       {/* the terminal mounts on its first flip and stays mounted, so flipping
           back and forth keeps its scrollback and connection. it ends where the
           composer begins. */}

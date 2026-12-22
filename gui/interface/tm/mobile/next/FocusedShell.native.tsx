@@ -1,7 +1,7 @@
 import {
   Tabs,
   One,
-  Slot,
+  Stack,
   style,
   systemColor,
   useIsFocused,
@@ -23,7 +23,10 @@ import { symbolOf } from '~/interface/icons'
 import { HardwareKeycap } from '~/interface/skins/HardwareKeycap'
 import { HeaderKey } from '../../HeaderKey.native'
 import { Skinned } from 'one/skin'
-import { useAppSkinId } from '~/interface/skins/skinPref'
+import { useSideInsets } from '~/interface/platform/SideSafeArea'
+import { useAppSkinGround, useAppSkinId } from '~/interface/skins/skinPref'
+import { useShadowScheme } from '../../style'
+import { OVERVIEW_PANE_GROUND } from '../overview/constants'
 import { workspaceSections, workspaceTabRoutes } from '~/interface/tm/workspace/sections'
 import { type BarSkin, barSkinOf, ShellTabBarFrame, ShellTabButton, shellTabRow, ShellTabWell } from './ShellTabBar'
 import {
@@ -69,7 +72,7 @@ import { Fleet } from './Fleet.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
-import { openFocusedChat, selectFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, showShellChats, useListOverChat } from './openFocusedChat'
+import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, useListOverChat } from './openFocusedChat'
 import { ChatsTabActive, ShellBottomInset } from './shellListMargin'
 import { usePipBottomAvoidance } from '../../FloatingPip'
 import { BOTTOM_CONTROL_ROW_HEIGHT } from '../bottomControlRow'
@@ -81,7 +84,6 @@ import { Chip, ChipStrip } from '../../ChipStrip'
 import type { ShellMenu } from './shellMenu'
 import type { ShellSelectionActions } from './shellSelectionActions'
 import type { WorkspaceTabConfig } from '../../workspace/WorkspaceRoutes'
-import { ChatsLayout } from '../../workspace/chats/ChatRoutes'
 import { DOCK_MIN_HEIGHT, DOCK_SAFE_AREA_OVERLAP, DOCK_SIDE_INSET, HomeDockSheet, type DockId } from './NextDock.native'
 import { Glass } from '~/ui/Glass'
 import { WidgetDashboard } from './widgets/WidgetDashboard.native'
@@ -107,14 +109,34 @@ type FocusedShellShared = {
 
 const FocusedShellContext = createContext<FocusedShellShared | null>(null)
 
-// the chats tab lays its routes out in the shell's own split view while it shows
-// the chat beside the list, and in the shared split's phone stack otherwise.
+// the chats tab keeps one stack at every width: another navigator for the open Duo
+// would rebuild the whole tab on each fold. the list's page draws its own split view.
 export function ChatsTabLayout() {
-  return useFocusedShellDetailShown() ? <Slot /> : <ChatsLayout />
-}
-
-export function useFocusedShellDetailShown() {
-  return useContext(FocusedShellContext)?.detailShown ?? false
+  const sides = useSideInsets()
+  const scheme = useShadowScheme()
+  const skinGround = useAppSkinGround(scheme)
+  return (
+    <Stack initialRouteName="index">
+      <Stack.Screen name="index" options={{ title: 'Chats' }} />
+      <Stack.Screen
+        name="duo-chat/[id]"
+        options={{
+          headerShown: true,
+          headerTransparent: true,
+          headerShadowVisible: false,
+          headerBackVisible: true,
+          headerBackButtonDisplayMode: 'minimal',
+          headerTitle: '',
+          scrollEdgeEffects: { top: 'soft', bottom: 'soft' },
+          contentStyle: {
+            paddingLeft: sides.left,
+            paddingRight: sides.right,
+            backgroundColor: skinGround ?? (scheme === 'dark' ? OVERVIEW_PANE_GROUND.dark : '#ffffff'),
+          },
+        }}
+      />
+    </Stack>
+  )
 }
 
 function isTabPath(path: string): boolean {
@@ -229,14 +251,6 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   useMiniToastBottomOffset(chatsSelected && !hideTabBar ? bottomOffset : BOTTOM_CONTROL_ROW_HEIGHT, avoidBottomBar)
   useLayoutEffect(() => setFocusedShellWide(detailShown), [detailShown])
   useLayoutEffect(() => setFeedPanelHosted(feedInPanel), [feedInPanel])
-  // the cover display pushes its chat as a page. unfolded, or restored unfolded,
-  // that chat belongs beside the list, so it becomes the split's selection.
-  const coverChatId = pathname.startsWith('/duo-chat/') ? decodeURIComponent(pathname.slice('/duo-chat/'.length)) : ''
-  useLayoutEffect(() => {
-    if (!detailShown || !coverChatId) return
-    selectFocusedChat(coverChatId)
-    void showShellChats()
-  }, [coverChatId, detailShown])
   useLayoutEffect(() => setFocusedShellCoverDisplay(coverDisplay), [coverDisplay])
 
   const newChat = useRef<(() => void) | null>(null)
@@ -615,21 +629,19 @@ export const FocusedChatsTab = memo(function FocusedChatsTab() {
       <WorkingMotion value={isFocused}>
         <div {...chatsPageFrame}>
           <WarmTabQueries active={isFocused || !visited}>
-            <ChatsTabBarInset>
-              {shared.mountChats && (
-                <OverviewScreen
-                  wide={shared.wide}
-                  detailShown={shared.detailShown}
-                  windowTopInset={shared.windowTopInset}
-                  dockInset={shared.dockInset}
-                  newChatAction={shared.newChat}
-                  onShellMenu={shared.setShellMenu}
-                  onSelectionActions={shared.setSelectionActions}
-                  onOnboardingChange={shared.setOnboardingVisible}
-                  onOpenFeed={shared.openFeed}
-                />
-              )}
-            </ChatsTabBarInset>
+            {shared.mountChats && (
+              <OverviewScreen
+                wide={shared.wide}
+                detailShown={shared.detailShown}
+                windowTopInset={shared.windowTopInset}
+                dockInset={shared.dockInset}
+                newChatAction={shared.newChat}
+                onShellMenu={shared.setShellMenu}
+                onSelectionActions={shared.setSelectionActions}
+                onOnboardingChange={shared.setOnboardingVisible}
+                onOpenFeed={shared.openFeed}
+              />
+            )}
           </WarmTabQueries>
         </div>
       </WorkingMotion>
@@ -745,25 +757,6 @@ function ShellPage({ active, ground, children }: {
 function ShellPageInsets({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets()
   return <ShellBottomInset.Provider value={insets.bottom}>{children}</ShellBottomInset.Provider>
-}
-
-function ChatsTabBarInset({ children }: { children: ReactNode }) {
-  const [bottom, setBottom] = useState(0)
-  const homeIndicator = useSafeAreaInsets().bottom
-  return (
-    <ShellBottomInset.Provider value={bottom > homeIndicator ? bottom : 0}>
-      {children}
-      <UI.SafeArea.Provider style={{ ...overlayAbsoluteFill, pointerEvents: 'none' }}>
-        <ReportBottomInset onBottom={setBottom} />
-      </UI.SafeArea.Provider>
-    </ShellBottomInset.Provider>
-  )
-}
-
-function ReportBottomInset({ onBottom }: { onBottom: (bottom: number) => void }) {
-  const { bottom } = useSafeAreaInsets()
-  useLayoutEffect(() => onBottom(bottom), [bottom, onBottom])
-  return null
 }
 
 const EMPTY_SHELL_MENU_ITEMS: readonly never[] = []

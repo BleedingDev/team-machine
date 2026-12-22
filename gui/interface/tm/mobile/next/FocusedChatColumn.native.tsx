@@ -284,6 +284,7 @@ export const FocusedChatDetail = memo(function FocusedChatDetail({ chat, active:
   const ground = systemColor.systemBackground
   const { width: windowWidth } = useWindowSize()
   const sides = useSideInsets()
+  const windowBottom = useSafeAreaInsets().bottom
   if (!chat) {
     return (
       <UI.SafeArea.Provider style={{ ...overlayAbsoluteFill, backgroundColor: ground }}>
@@ -297,7 +298,7 @@ export const FocusedChatDetail = memo(function FocusedChatDetail({ chat, active:
   return (
     <UI.SafeArea.Provider style={{ ...overlayAbsoluteFill, backgroundColor: ground }}>
       {/* the detail page owns the feed, terminal and composer host for one chat. */}
-      <FocusedChatPage key={chat.session.id} chat={chat} ground={ground} active={active} windowWidth={windowWidth} sides={sides} />
+      <FocusedChatPage key={chat.session.id} chat={chat} ground={ground} active={active} windowWidth={windowWidth} windowBottom={windowBottom} sides={sides} />
       <DividerLine />
     </UI.SafeArea.Provider>
   )
@@ -315,12 +316,14 @@ function FocusedChatPage({
   ground,
   active,
   windowWidth,
+  windowBottom,
   sides,
 }: {
   chat: FocusedChatController
   ground: string
   active: boolean
   windowWidth: number
+  windowBottom: number
   sides: { left: number; right: number }
 }) {
   const { session } = chat
@@ -339,11 +342,13 @@ function FocusedChatPage({
   // and connection.
   const [terminalMounted, setTerminalMounted] = useState(false)
   if (terminalShown && !terminalMounted) setTerminalMounted(true)
+  // a chat that opens on its terminal builds its feed when it is first shown
+  const [feedMounted, setFeedMounted] = useState(!terminalShown)
+  if (!terminalShown && !feedMounted) setFeedMounted(true)
   // the composer rests low like Messages: it may overlap the home indicator's
   // inset, keeping 10 points above the window's edge. where the system keeps
   // the shell's tabs at the bottom (the Duo held upright) it rests above them.
-  const tabBar = useContext(ShellBottomInset)
-  const lift = tabBar ? tabBar + 8 : Math.max(insets.bottom - 14, 10)
+  const lift = insets.bottom > windowBottom ? insets.bottom + 8 : Math.max(insets.bottom - 14, 10)
   const readingMargin = Math.max(0, (frame.width - insets.left - insets.right - READING_COLUMN) / 2)
 
   // the store streams detail for one selected session, while this column shows it.
@@ -422,17 +427,19 @@ function FocusedChatPage({
 
   return (
     <div {...pageFrame} style={{ backgroundColor: ground, paddingLeft: insets.left, paddingRight: insets.right }}>
-      <Activity mode={terminalShown ? 'hidden' : 'visible'}>
-        <div {...feedFrame} style={{ left: insets.left, right: insets.right }}>
-          <FocusedChatFeed
-            session={session}
-            active={active && !terminalShown}
-            ground={ground}
-            composerHeight={composerOccupiedHeight + lift}
-            lift={lift}
-          />
-        </div>
-      </Activity>
+      {feedMounted ? (
+        <Activity mode={terminalShown ? 'hidden' : 'visible'}>
+          <div {...feedFrame} style={{ left: insets.left, right: insets.right }}>
+            <FocusedChatFeed
+              session={session}
+              active={active && !terminalShown}
+              ground={ground}
+              composerHeight={composerOccupiedHeight + lift}
+              lift={lift}
+            />
+          </div>
+        </Activity>
+      ) : null}
       {terminalMounted ? (
         <Activity mode={terminalShown ? 'visible' : 'hidden'}>
           <FocusedChatTerminal
