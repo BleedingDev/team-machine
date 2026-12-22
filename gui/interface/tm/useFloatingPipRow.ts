@@ -102,9 +102,12 @@ function createRowPanGesture({
         const bottom = bodyHeight === undefined ? 0 : bodyTop + bodyHeight - finger.y
         const inGrabZone = bodyHeight === undefined
           ? edge <= PAGE_EDGE_WIDTH
-          : (fullCard && bottom >= 0) ||
+          // below the card are its buttons: a throw there would swallow their taps
+          : bottom >= 0 && (
+            fullCard ||
             (edge <= THROW_EDGE && bottom <= THROW_EDGE_HEIGHT) ||
             (edge <= THROW_CORNER && bottom <= THROW_CORNER)
+          )
         // a horizontal scroller under the finger keeps its own swipes.
         if (!inGrabZone || (fullCard && control.scroll('x'))) {
           control.fail()

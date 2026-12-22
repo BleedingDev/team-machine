@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -24,6 +25,10 @@ use tokio::task::JoinSet;
 use tower::ServiceExt;
 
 use crate::daemon_restart::ParkedConnection;
+
+// A client can repeat a read, so a slow one never holds the replacement back
+// while every phone waits. Writes keep the caller's full drain.
+const READ_DRAIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -124,12 +129,15 @@ async fn connection(
 
     let reusable = Arc::new(AtomicBool::new(true));
     let service_reusable = reusable.clone();
+    let reading = Arc::new(AtomicBool::new(false));
+    let service_reading = reading.clone();
     let service_phase = phase.clone();
     let service = service_fn(move |mut request: hyper::Request<Incoming>| {
         let app = app.clone();
         let phase = service_phase.clone();
         let reusable = service_reusable.clone();
         reusable.store(false, Ordering::Relaxed);
+        service_reading.store(request.method().is_safe(), Ordering::Relaxed);
         let persistent = request.version() == Version::HTTP_11
             && request.method() != Method::CONNECT
             && !closes(request.headers());
@@ -185,7 +193,11 @@ async fn connection(
             // on reusable sockets so the replacement can finish the next request.
             hold.store(carry && reusable.load(Ordering::Relaxed), Ordering::Relaxed);
             Pin::new(&mut conn).graceful_shutdown();
-            let result = (&mut conn).await;
+            let result = match tokio::time::timeout(READ_DRAIN, &mut conn).await {
+                Ok(result) => result,
+                Err(_) if reading.load(Ordering::Relaxed) => return,
+                Err(_) => (&mut conn).await,
+            };
             if result.is_ok() && hold.load(Ordering::Relaxed) && let Some(parts) = conn.into_parts() {
                 let Transport { stream, prefix, .. } = parts.io;
                 if let Ok(stream) = stream.into_inner().into_std() {
@@ -297,5 +309,75 @@ impl Write for Transport {
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::{get, post};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn restart_cuts_a_slow_read_and_finishes_a_write() {
+        let (started_tx, mut started) = mpsc::unbounded_channel();
+        let write_started = started_tx.clone();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = release.clone();
+        let app = Router::new()
+            .route(
+                "/read",
+                get(move || async move {
+                    started_tx.send(()).unwrap();
+                    std::future::pending::<()>().await
+                }),
+            )
+            .route(
+                "/write",
+                post(move || async move {
+                    write_started.send(()).unwrap();
+                    released.notified().await;
+                    "saved"
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (queue, incoming) = mpsc::channel(4);
+        let accepting = tokio::spawn(accept(listener, queue));
+        let (phase, phase_rx) = watch::channel(Phase::Serving);
+        let (parked, _parked_rx) = mpsc::unbounded_channel();
+        let (return_queue, _returned) = oneshot::channel();
+        let serving = tokio::spawn(serve(
+            incoming,
+            app,
+            phase_rx,
+            Vec::new(),
+            parked,
+            return_queue,
+        ));
+
+        let mut read = TcpStream::connect(address).await.unwrap();
+        read.write_all(b"GET /read HTTP/1.1\r\nhost: a\r\n\r\n")
+            .await
+            .unwrap();
+        let mut write = TcpStream::connect(address).await.unwrap();
+        write
+            .write_all(b"POST /write HTTP/1.1\r\nhost: a\r\ncontent-length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        started.recv().await.unwrap();
+        started.recv().await.unwrap();
+
+        phase.send_replace(Phase::Stopping { carry: true });
+        let mut cut = Vec::new();
+        let _ = read.read_to_end(&mut cut).await;
+        assert!(cut.is_empty());
+
+        release.notify_one();
+        let mut saved = [0; 12];
+        write.read_exact(&mut saved).await.unwrap();
+        assert_eq!(&saved, b"HTTP/1.1 200");
+        serving.await.unwrap();
+        accepting.abort();
     }
 }

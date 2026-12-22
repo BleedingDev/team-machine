@@ -106,6 +106,8 @@ const actionCellDisabled = style(column, fill, {
 })
 
 const actionCell = style(actionCellDisabled, { opacity: { default: 1, active: 0.45 } })
+// the bottom row's touch area runs on to the screen's edge, where a thumb lands
+const BOTTOM_ROW_REACH = { marginBottom: -8, paddingBottom: 8 } as const
 const actionCellIcon = style(column, {
   width: 20,
   height: 20,
@@ -292,6 +294,7 @@ export const PipControlBand = memo(function PipControlBand({
   const window = [
     <ActionCell
       key="hide"
+      bottomRow
       compact={compact}
       label={minimizeLabel}
       disabled={!onMinimize}
@@ -303,6 +306,7 @@ export const PipControlBand = memo(function PipControlBand({
     </ActionCell>,
     <ActionCell
       key="chat"
+      bottomRow
       compact={compact}
       label="Chat"
       disabled={!onOpenChat}
@@ -313,6 +317,7 @@ export const PipControlBand = memo(function PipControlBand({
     </ActionCell>,
     <ActionCell
       key="clear"
+      bottomRow
       compact={compact}
       label="Clear"
       color={clearInk}
@@ -334,6 +339,7 @@ const CELL_ICON = 17
 const CELL_ICON_BOXED = 15.5
 
 const ActionCell = memo(function ActionCell({
+  bottomRow = false,
   compact,
   label,
   color,
@@ -345,6 +351,7 @@ const ActionCell = memo(function ActionCell({
   oneId,
   children,
 }: {
+  bottomRow?: boolean
   compact: boolean
   label: string
   color?: string
@@ -376,6 +383,7 @@ const ActionCell = memo(function ActionCell({
     <div
       ref={longPress}
       {...(disabled ? actionCellDisabled : actionCell)}
+      style={bottomRow ? BOTTOM_ROW_REACH : undefined}
       data-one-id={oneId}
       onClick={disabled ? undefined : handleClick}
       role="button"

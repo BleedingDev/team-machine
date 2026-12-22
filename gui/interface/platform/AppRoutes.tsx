@@ -210,7 +210,7 @@ function RootRouteStack() {
           headerTransparent: true,
           ...RETRO_HEADER_OPTIONS,
         } : One.platform === 'ios' ? { ...chatOptions, ...CHAT_BAR } : chatOptions} />,
-        <Stack.Screen key="diff" name="session/[id]/diff" options={chatOptions} />,
+        <Stack.Screen key="diff" name="session/[id]/diff" options={One.platform === 'ios' ? { ...chatOptions, ...PUSHED_DETAIL } : chatOptions} />,
         <Stack.Screen key="terminal" name="session/[id]/terminal" options={chatOptions} />,
         ...(One.platform === 'ios' ? [
           <Stack.Screen key="sessionCommit" name="session/[id]/commit/[sha]" options={PUSHED_DETAIL} />,

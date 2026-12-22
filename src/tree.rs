@@ -415,7 +415,7 @@ type CacheEntry = Arc<Mutex<Option<Cached>>>;
 const FRESH: Duration = if cfg!(test) {
     Duration::ZERO
 } else {
-    Duration::from_secs(1)
+    Duration::from_secs(5)
 };
 static CACHE: LazyLock<Mutex<HashMap<CacheKey, CacheEntry>>> = LazyLock::new(Default::default);
 static LAST_GOOD: LazyLock<Mutex<HashMap<Vec<PathBuf>, Arc<Document>>>> =

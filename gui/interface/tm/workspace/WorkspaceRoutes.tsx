@@ -14,6 +14,7 @@ import { useFeedCleared } from '~/features/tm/feed/cleared'
 import { IS_MACOS, IS_MOBILE, IS_NON_MAC_DESKTOP, IS_WEB } from '~/features/tm/platform'
 import { column, fill, row, tabBarClearance, wideOnly } from '~/interface/layout'
 import { useMacToolbarActions } from '../macToolbarActions'
+import { FeedPanel } from '../mobile/next/FeedPanel'
 import { FocusedShell } from '../mobile/next/FocusedShell'
 import { DesktopLaunchSheet } from '../DesktopLaunchSheet'
 import { openSearch, WorkspaceCommandPalette } from '../commandPalette/CommandPalette'
@@ -490,10 +491,13 @@ export function WorkspaceRouteLayout({ section }: { section: WorkspaceSection })
   // window and pushes its pages over it, in one stack at every width
   if (IS_MOBILE) {
     return (
-      <Stack initialRouteName={overviewRoute} screenOptions={mobileHeader}>
-        <Stack.Screen name={overviewRoute} options={{ title: label }} onNativeHandle={retroBars} />
-        {mobileScreens}
-      </Stack>
+      <>
+        <Stack initialRouteName={overviewRoute} screenOptions={mobileHeader}>
+          <Stack.Screen name={overviewRoute} options={{ title: label }} onNativeHandle={retroBars} />
+          {mobileScreens}
+        </Stack>
+        <FeedPanel tab={tab} />
+      </>
     )
   }
   const split = (

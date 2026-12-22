@@ -1,4 +1,4 @@
-/* the open Duo's feed over the app: the app blurs back while the cards fade
+/* the open Duo's feed over the tab in front: the page blurs back while the cards fade
    in from a few points to the left, each a beat after the one before. */
 .tm-feed-panel {
   position: absolute;

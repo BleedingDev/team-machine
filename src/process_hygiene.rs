@@ -934,37 +934,101 @@ pub(crate) fn sample_descendant_cpu(
         .collect())
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowCpuSample {
+    pub live: HashMap<(u32, u64), u64>,
+    /// cumulative `utime + stime + cutime + cstime` across the grant's live members
+    /// on Linux so short-lived children reaped between samples (such as clang or
+    /// swift-frontend under swift-build) are still counted in window CPU.
+    pub tree_cpu_cs: Option<u64>,
+}
+
+/// parse Linux `/proc/<pid>/stat` into `utime + stime + cutime + cstime` in centiseconds.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_proc_stat_tree_cpu_cs(stat: &str, clk_tck: u64) -> Option<u64> {
+    if clk_tck == 0 {
+        return None;
+    }
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let utime: u64 = fields.nth(11)?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
+    let cutime: u64 = fields.next()?.parse::<i64>().ok()?.max(0) as u64;
+    let cstime: u64 = fields.next()?.parse::<i64>().ok()?.max(0) as u64;
+    let ticks = utime
+        .saturating_add(stime)
+        .saturating_add(cutime)
+        .saturating_add(cstime);
+    Some(ticks.saturating_mul(100) / clk_tck)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_proc_tree_cpu_cs(pid: u32, clk_tck: u64) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_linux_proc_stat_tree_cpu_cs(&stat, clk_tck)
+}
+
 /// index the census once. a reparented job still counts through its process group.
 pub(crate) fn window_cpu_sampler(
     rows: &[PsRow],
-) -> impl Fn(u32, Option<u32>) -> HashMap<(u32, u64), u64> + '_ {
+) -> impl Fn(u32, Option<u32>) -> WindowCpuSample + '_ {
     let mut children = HashMap::<u32, Vec<u32>>::new();
     for row in rows {
         children.entry(row.ppid).or_default().push(row.pid);
     }
     let own_uid = unsafe { libc::getuid() };
+    #[cfg(target_os = "linux")]
+    let clk_tck = {
+        let raw = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        u64::try_from(raw).ok().filter(|&v| v > 0).unwrap_or(100)
+    };
     move |holder_pid, pgid| {
         let mut members = HashSet::new();
-        let mut stack = vec![(holder_pid, 1)];
-        while let Some((pid, depth)) = stack.pop() {
-            if pid > 1
-                && members.insert(pid)
-                && depth < TREE_DEPTH
-                && let Some(next) = children.get(&pid)
-            {
-                stack.extend(next.iter().map(|&child| (child, depth + 1)));
+        let mut ordered = Vec::new();
+        let mut queue = std::collections::VecDeque::from([(holder_pid, 1usize)]);
+        while let Some((pid, depth)) = queue.pop_front() {
+            if pid > 1 && members.insert(pid) {
+                ordered.push(pid);
+                if depth < TREE_DEPTH
+                    && let Some(next) = children.get(&pid)
+                {
+                    queue.extend(next.iter().map(|&child| (child, depth + 1)));
+                }
             }
         }
-        rows.iter()
-            .filter(|row| Some(row.pgid) == pgid || members.contains(&row.pid))
-            .filter_map(|row| {
-                let start = (row.uid == own_uid)
-                    .then(|| crate::session_resources::process_start_ms(row.pid))
-                    .flatten()
-                    .or(row.started)?;
-                Some(((row.pid, start), row.cpu_cs))
-            })
-            .collect()
+        let mut live = HashMap::new();
+        for row in rows {
+            if Some(row.pgid) != pgid && !members.contains(&row.pid) {
+                continue;
+            }
+            if members.insert(row.pid) {
+                ordered.push(row.pid);
+            }
+            let Some(start) = (row.uid == own_uid)
+                .then(|| crate::session_resources::process_start_ms(row.pid))
+                .flatten()
+                .or(row.started)
+            else {
+                continue;
+            };
+            live.insert((row.pid, start), row.cpu_cs);
+        }
+        #[cfg(target_os = "linux")]
+        let tree_cpu_cs = {
+            let mut total = 0u64;
+            let mut read_any = false;
+            // read children before parents so a child exiting mid-scan lands in its parent's cutime/cstime.
+            for &pid in ordered.iter().rev() {
+                if let Some(cs) = linux_proc_tree_cpu_cs(pid, clk_tck) {
+                    total = total.saturating_add(cs);
+                    read_any = true;
+                }
+            }
+            read_any.then_some(total)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let tree_cpu_cs = None;
+        WindowCpuSample { live, tree_cpu_cs }
     }
 }
 
@@ -2352,5 +2416,18 @@ mod tests {
             pids(&HashSet::from(["s9".into()]), &HashMap::new()),
             vec![302, 303, 304]
         );
+    }
+
+    #[test]
+    fn parses_linux_proc_stat_including_reaped_children_and_parenthesized_comm() {
+        let stat = "12345 (swift (build)) S 100 12345 100 0 -1 4194304 10 20 0 0 150 50 12000 3000 20 0 8 0 999";
+        assert_eq!(parse_linux_proc_stat_tree_cpu_cs(stat, 100), Some(15200));
+        assert_eq!(parse_linux_proc_stat_tree_cpu_cs(stat, 200), Some(7600));
+        let neg_children = "12 (clang) R 1 12 1 0 -1 0 0 0 0 0 40 10 -5 -2 20 0 1 0 1";
+        assert_eq!(
+            parse_linux_proc_stat_tree_cpu_cs(neg_children, 100),
+            Some(50)
+        );
+        assert_eq!(parse_linux_proc_stat_tree_cpu_cs(stat, 0), None);
     }
 }

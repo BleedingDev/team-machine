@@ -5681,6 +5681,9 @@ pub(crate) fn trust_repository_for_tests(repo: &Path) {
         .concat();
         assert!(git(&args).status.success());
     }
+    if let Some(cache) = REPOSITORY_ROOTS_CACHE.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
     let stdout = git(&["rev-list", "--max-parents=0", "HEAD"]).stdout;
     let root = String::from_utf8_lossy(&stdout)
         .lines()
@@ -5704,15 +5707,112 @@ pub(crate) fn trust_repository_for_tests(repo: &Path) {
     .unwrap();
 }
 
-/// the root commits of the repository holding `bundle`; they never change, so
-/// each repository asks git once per process
-fn repository_roots(bundle: &Path) -> Arc<Vec<String>> {
-    static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Vec<String>>>>> = OnceLock::new();
-    let cache = ROOTS.get_or_init(Default::default);
-    if let Some(roots) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(bundle) {
-        return roots.clone();
+const REPO_ROOTS_POSITIVE_TTL: Duration = Duration::from_secs(3600);
+const REPO_ROOTS_NEGATIVE_TTL: Duration = Duration::from_secs(15);
+#[cfg(not(test))]
+const REPO_ROOTS_DISK_TTL: Duration = Duration::from_secs(24 * 3600);
+
+type RepoRootsCache = BTreeMap<PathBuf, (Instant, Arc<Vec<String>>)>;
+
+static REPOSITORY_ROOTS_CACHE: OnceLock<Mutex<RepoRootsCache>> = OnceLock::new();
+
+/// resolve the shared git common dir without spawning `git`, so every worktree
+/// of a repository shares one cache key.
+fn git_common_dir(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        return std::fs::canonicalize(&dot_git).ok().or(Some(dot_git));
     }
+    let content = std::fs::read_to_string(&dot_git).ok()?;
+    let raw = content.trim().strip_prefix("gitdir:")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let gitdir = {
+        let p = PathBuf::from(raw);
+        if p.is_absolute() { p } else { repo.join(p) }
+    };
+    let common = std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|rel| {
+            let p = PathBuf::from(rel);
+            if p.is_absolute() { p } else { gitdir.join(p) }
+        })
+        .unwrap_or(gitdir);
+    std::fs::canonicalize(&common).ok().or(Some(common))
+}
+
+#[cfg(not(test))]
+fn repo_roots_disk_cache_path(key: &Path) -> Option<PathBuf> {
+    let dir = crate::paths::state_dir()
+        .ok()?
+        .join("cache")
+        .join("repo-roots");
+    let hash = crate::crypto::sha256_hex(key.as_os_str().as_encoded_bytes());
+    Some(dir.join(format!("{hash}.txt")))
+}
+
+#[cfg(not(test))]
+fn read_repo_roots_disk_cache(key: &Path) -> Option<Vec<String>> {
+    let path = repo_roots_disk_cache_path(key)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.modified().ok()?.elapsed().ok()? > REPO_ROOTS_DISK_TTL {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let roots: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    (!roots.is_empty()).then_some(roots)
+}
+
+#[cfg(not(test))]
+fn write_repo_roots_disk_cache(key: &Path, roots: &[String]) {
+    if roots.is_empty() {
+        return;
+    }
+    let Some(path) = repo_roots_disk_cache_path(key) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut payload = roots.join("\n");
+    payload.push('\n');
+    let _ = tm_machine::paths::atomic_write_private(&path, payload.as_bytes());
+}
+
+/// the root commits of the repository holding `bundle`; they never change, so
+/// worktrees share one common-dir key and persist positive results across CLI
+/// and hook invocations instead of walking full git history on every tool call.
+fn repository_roots(bundle: &Path) -> Arc<Vec<String>> {
     let repository = bundle.parent().unwrap_or(bundle);
+    let key = git_common_dir(repository).unwrap_or_else(|| bundle.to_path_buf());
+    let cache = REPOSITORY_ROOTS_CACHE.get_or_init(Default::default);
+    if let Some((at, roots)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        let ttl = if roots.is_empty() {
+            REPO_ROOTS_NEGATIVE_TTL
+        } else {
+            REPO_ROOTS_POSITIVE_TTL
+        };
+        if at.elapsed() < ttl {
+            return roots.clone();
+        }
+    }
+    #[cfg(not(test))]
+    if let Some(cached) = read_repo_roots_disk_cache(&key) {
+        let roots = Arc::new(cached);
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (Instant::now(), roots.clone()));
+        return roots;
+    }
     let roots = Arc::new(
         std::process::Command::new("git")
             .arg("-C")
@@ -5729,12 +5829,12 @@ fn repository_roots(bundle: &Path) -> Arc<Vec<String>> {
             })
             .unwrap_or_default(),
     );
-    if !roots.is_empty() {
-        cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(bundle.to_path_buf(), roots.clone());
-    }
+    #[cfg(not(test))]
+    write_repo_roots_disk_cache(&key, &roots);
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (Instant::now(), roots.clone()));
     roots
 }
 

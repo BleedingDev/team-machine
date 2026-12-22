@@ -9,6 +9,7 @@ import {
   loadConnectionProfile,
   connectionScopeWarning,
   activeTransport,
+  preferredTransport,
   resolveConnectionEndpoint,
   resolveConnectionEndpointDetailed,
   type ConnectionProfile,
@@ -391,15 +392,15 @@ export function useTeamMachineConnectionRuntime({
     };
   }, [clientRef, configReady, configureConnection, connection.status, disconnected]);
 
-  // while connected to a participant (degraded scope: "Connected to X only, not the fleet"):
-  // periodically probe for the coordinator. A participant failover is a temporary
-  // fallback; as soon as the coordinator recovers, fail back automatically so the
-  // phone returns to the full fleet without an app restart.
+  // while on a fallback, periodically probe for the coordinator and return to it
+  // without an app restart: from a participant (degraded scope: "Connected to X
+  // only, not the fleet"), or from the tunnel once a direct route answers.
   useEffect(() => {
     if (isolatedBackendUrl) return;
     if (!configReady || disconnected) return;
     if (connection.status !== "live") return;
-    if (!connection.scopeWarning) return;
+    const onFallbackTunnel = preferredTransport() === "auto" && !!client.pin;
+    if (!connection.scopeWarning && !onFallbackTunnel) return;
     // a Mac app connected to its own local loopback daemon should stay on
     // loopback instead of abandoning 127.0.0.1 for a remote coordinator tunnel.
     if (isLoopbackDaemonUrl(client.baseUrl)) return;
@@ -451,14 +452,14 @@ export function useTeamMachineConnectionRuntime({
             (ep.pin || undefined) === (cur.pin || undefined);
           // fail back only to a newly resolved coordinator; the same or another
           // participant backs off like an unreachable coordinator
-          if (!same && ep.machine?.role === "coordinator") {
+          if (!same && (ep.machine?.role === "coordinator" || (onFallbackTunnel && ep.transport === "direct"))) {
             recordDiagnosticEvent("conn.failback", {
               from: cur.baseUrl,
               to: ep.baseUrl,
               transport: ep.transport,
-              role: ep.machine.role,
-              label: ep.machine.label,
-              reason: "coordinator_recovered",
+              role: ep.machine?.role,
+              label: ep.machine?.label,
+              reason: onFallbackTunnel ? "direct_recovered" : "coordinator_recovered",
             });
             configureConnection(
               { baseUrl: ep.baseUrl, token: ep.token, pin: ep.pin },

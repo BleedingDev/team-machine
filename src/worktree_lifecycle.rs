@@ -5346,7 +5346,7 @@ fn release_failed_creation(
     let output = Command::new("git")
         .arg("-C")
         .arg(cwd)
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
         .output()
         .context("failed creation status")?;
     let authored = !output.status.success()

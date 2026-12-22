@@ -22,11 +22,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -2052,6 +2053,308 @@ pub(crate) struct ScriptBatchItem<'a> {
 }
 
 /// run a TypeScript module script through the shared Bun workflow runner with typed JSON in and out.
+/// run a pure JSON-in/JSON-out module in a warm persistent Bun worker so rule
+/// evaluations (governor, windows, placement, mail) avoid spawning a fresh cold
+/// Bun process on every call. falls back to one-shot `run_bun_module` on worker
+/// transport failure or non-unix platforms.
+pub(crate) fn run_bun_module_persistent(
+    path: &Path,
+    export_name: Option<&str>,
+    input: serde_json::Value,
+    opts: &ScriptRunOptions<'_>,
+) -> Result<ScriptRunOutput> {
+    #[cfg(not(unix))]
+    {
+        return run_bun_module(path, export_name, input, opts, None);
+    }
+    #[cfg(unix)]
+    {
+        if !opts.env.is_empty()
+            || opts.background
+            || opts.clean_schedule_env
+            || opts.scheduled_id.is_some()
+            || opts.hook_id.is_some()
+            || opts.session_id.is_some()
+        {
+            return run_bun_module(path, export_name, input, opts, None);
+        }
+        let cache_bust = fs::metadata(path).ok().map(|meta| {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{mtime}-{}", meta.len())
+        });
+        let env_key = (std::env::var_os("TM_HOME"), std::env::var_os("PATH"));
+        let pool = WARM_MODULE_WORKER.get_or_init(|| Mutex::new(None));
+        let mut slot = pool.lock().unwrap_or_else(|e| e.into_inner());
+        let need_spawn = match slot.as_mut() {
+            Some(worker) => {
+                worker.env_key != env_key
+                    || worker.calls >= WARM_WORKER_MAX_CALLS
+                    || worker.spawned_at.elapsed() >= WARM_WORKER_MAX_AGE
+                    || worker.child.try_wait().ok().flatten().is_some()
+            }
+            None => true,
+        };
+        if need_spawn {
+            if let Some(old) = slot.take() {
+                old.shutdown();
+            }
+            if let Ok(worker) = WarmBunWorker::spawn(opts, env_key.clone()) {
+                *slot = Some(worker);
+            }
+        }
+        if let Some(worker) = slot.as_mut() {
+            match worker.call(
+                path,
+                export_name,
+                &input,
+                opts.cwd,
+                cache_bust.as_deref(),
+                opts.timeout,
+            ) {
+                WarmCallOutcome::Answered(output) => return Ok(output),
+                WarmCallOutcome::TimedOut => {
+                    if let Some(dead) = slot.take() {
+                        dead.kill_now();
+                    }
+                    return Ok(ScriptRunOutput {
+                        exit: None,
+                        result: Err(format!(
+                            "script {} timed out after {} ms",
+                            path.display(),
+                            opts.timeout.as_millis()
+                        )),
+                        stderr: String::new(),
+                    });
+                }
+                WarmCallOutcome::TransportFailed => {
+                    if let Some(dead) = slot.take() {
+                        dead.kill_now();
+                    }
+                }
+            }
+        }
+        drop(slot);
+        run_bun_module(path, export_name, input, opts, None)
+    }
+}
+
+#[cfg(unix)]
+const WARM_WORKER_MAX_CALLS: usize = 500;
+#[cfg(unix)]
+const WARM_WORKER_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
+#[cfg(unix)]
+static WARM_MODULE_WORKER: OnceLock<Mutex<Option<WarmBunWorker>>> = OnceLock::new();
+
+#[cfg(unix)]
+enum WarmCallOutcome {
+    Answered(ScriptRunOutput),
+    TimedOut,
+    TransportFailed,
+}
+
+#[cfg(unix)]
+struct WarmBunWorker {
+    child: Child,
+    stdin: BufWriter<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    spawned_at: Instant,
+    calls: usize,
+    next_id: u64,
+    env_key: (Option<std::ffi::OsString>, Option<std::ffi::OsString>),
+}
+
+#[cfg(unix)]
+impl WarmBunWorker {
+    fn spawn(
+        opts: &ScriptRunOptions<'_>,
+        env_key: (Option<std::ffi::OsString>, Option<std::ffi::OsString>),
+    ) -> Result<Self> {
+        use std::os::unix::process::CommandExt;
+
+        let mut command = bun_script_command(opts)?;
+        command.args(["--", "--module-worker"]);
+        command.process_group(0);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("start persistent Bun rule worker")?;
+        let stdin = child.stdin.take().context("take worker stdin")?;
+        let stdout = child.stdout.take().context("take worker stdout")?;
+        Ok(Self {
+            child,
+            stdin: BufWriter::new(stdin),
+            stdout: BufReader::new(stdout),
+            spawned_at: Instant::now(),
+            calls: 0,
+            next_id: 0,
+            env_key,
+        })
+    }
+
+    fn call(
+        &mut self,
+        path: &Path,
+        export_name: Option<&str>,
+        input: &serde_json::Value,
+        cwd: &Path,
+        cache_bust: Option<&str>,
+        timeout: Duration,
+    ) -> WarmCallOutcome {
+        self.next_id += 1;
+        let id = self.next_id;
+        let request = json!({
+            "id": id,
+            "module": {
+                "path": path.to_string_lossy(),
+                "exportName": export_name,
+                "input": input,
+                "cwd": cwd.to_string_lossy(),
+                "cacheBust": cache_bust,
+            }
+        });
+        let Ok(mut encoded) = serde_json::to_vec(&request) else {
+            return WarmCallOutcome::TransportFailed;
+        };
+        encoded.push(b'\n');
+        if self.stdin.write_all(&encoded).is_err() || self.stdin.flush().is_err() {
+            return WarmCallOutcome::TransportFailed;
+        }
+        let deadline = Instant::now() + timeout;
+        let line = match read_line_with_timeout(
+            &mut self.stdout,
+            deadline,
+            SCRIPT_MAX_STDOUT_BYTES as usize,
+        ) {
+            Ok(Some(line)) => line,
+            Ok(None) => return WarmCallOutcome::TransportFailed,
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                return WarmCallOutcome::TimedOut;
+            }
+            Err(_) => return WarmCallOutcome::TransportFailed,
+        };
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            return WarmCallOutcome::TransportFailed;
+        };
+        if message.get("id").and_then(|v| v.as_u64()) != Some(id)
+            || message.get("done").and_then(|v| v.as_bool()) != Some(true)
+        {
+            return WarmCallOutcome::TransportFailed;
+        }
+        self.calls += 1;
+        if let Some(error) = message.get("error").and_then(|v| v.as_str()) {
+            return WarmCallOutcome::Answered(ScriptRunOutput {
+                exit: Some(1),
+                result: Err(error.to_owned()),
+                stderr: String::new(),
+            });
+        }
+        WarmCallOutcome::Answered(ScriptRunOutput {
+            exit: Some(0),
+            result: Ok(message
+                .get("result")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)),
+            stderr: String::new(),
+        })
+    }
+
+    fn shutdown(mut self) {
+        drop(self.stdin);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        let _ = self.child.wait();
+    }
+
+    fn kill_now(mut self) {
+        unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(unix)]
+fn read_line_with_timeout(
+    reader: &mut BufReader<ChildStdout>,
+    deadline: Instant,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    use std::os::unix::io::AsRawFd;
+
+    let mut line = Vec::new();
+    loop {
+        if !reader.buffer().is_empty() {
+            let buf = reader.buffer();
+            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if line.len() + take > max_bytes {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "worker stdout line exceeded limit",
+                    ));
+                }
+                line.extend_from_slice(&buf[..take]);
+                reader.consume(take);
+                return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+            }
+            let len = buf.len();
+            if line.len() + len > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "worker stdout line exceeded limit",
+                ));
+            }
+            line.extend_from_slice(buf);
+            reader.consume(len);
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "worker response timed out",
+            ));
+        };
+        let timeout_ms = remaining.as_millis().min(i32::MAX as u128).max(1) as i32;
+        let mut pfd = libc::pollfd {
+            fd: reader.get_ref().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if rc == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "worker response timed out",
+            ));
+        }
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        let filled = reader.fill_buf()?;
+        if filled.is_empty() {
+            return Ok(if line.is_empty() {
+                None
+            } else {
+                Some(String::from_utf8_lossy(&line).into_owned())
+            });
+        }
+    }
+}
+
 /// always returns captured stderr and exit status so callers keep diagnostics on script failures.
 pub(crate) fn run_bun_module(
     path: &Path,
@@ -2383,6 +2686,101 @@ mod tests {
                 .get("Team-Machine-Workflow-Run")
                 .map(String::as_str),
             Some("wr-test")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warm_module_worker_reuses_process_reloads_edits_and_recovers_after_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("rule.ts");
+        std::fs::write(
+            &module,
+            "export default (input: any) => ({ pid: process.pid, v: 1, x: input.x });\n",
+        )
+        .unwrap();
+        let empty = BTreeMap::new();
+        let opts = |timeout| ScriptRunOptions {
+            cwd: dir.path(),
+            timeout,
+            env: &empty,
+            background: false,
+            clean_schedule_env: false,
+            scheduled_id: None,
+            hook_id: None,
+            hook_event: None,
+            session_id: None,
+        };
+
+        let first = run_bun_module_persistent(
+            &module,
+            None,
+            json!({"x": "a"}),
+            &opts(Duration::from_secs(10)),
+        )
+        .unwrap()
+        .result
+        .unwrap();
+        let second = run_bun_module_persistent(
+            &module,
+            None,
+            json!({"x": "b"}),
+            &opts(Duration::from_secs(10)),
+        )
+        .unwrap()
+        .result
+        .unwrap();
+        assert_eq!(first["pid"], second["pid"], "warm worker must reuse pid");
+        assert_eq!(first["v"], 1);
+        assert_eq!(second["x"], "b");
+
+        // edit the module with a different byte length -> cacheBust must reload it
+        std::fs::write(
+            &module,
+            "export default (input: any) => ({ pid: process.pid, v: 2, edited: true, x: input.x });\n",
+        )
+        .unwrap();
+        let reloaded = run_bun_module_persistent(
+            &module,
+            None,
+            json!({"x": "c"}),
+            &opts(Duration::from_secs(10)),
+        )
+        .unwrap()
+        .result
+        .unwrap();
+        assert_eq!(reloaded["v"], 2);
+        assert_eq!(reloaded["edited"], true);
+
+        // timeout kills the worker and the next call transparently respawns a fresh one
+        let hang = dir.path().join("hang.ts");
+        std::fs::write(&hang, "export default async () => new Promise(() => {});\n").unwrap();
+        let timed =
+            run_bun_module_persistent(&hang, None, json!({}), &opts(Duration::from_millis(200)))
+                .unwrap();
+        assert!(
+            timed
+                .result
+                .as_ref()
+                .is_err_and(|e| e.contains("timed out")),
+            "expected timeout, got {:?}",
+            timed.result
+        );
+
+        let recovered = run_bun_module_persistent(
+            &module,
+            None,
+            json!({"x": "d"}),
+            &opts(Duration::from_secs(10)),
+        )
+        .unwrap()
+        .result
+        .unwrap();
+        assert_eq!(recovered["v"], 2);
+        assert_eq!(recovered["x"], "d");
+        assert_ne!(
+            recovered["pid"], first["pid"],
+            "recovery after timeout must use a new worker pid"
         );
     }
 }

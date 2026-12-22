@@ -13,7 +13,6 @@ import { recordDiagnosticEvent } from '~/features/tm/diagnostics'
 import { useSites } from '~/features/site/useSite'
 import { SliceStore } from '~/features/tm/sliceStore'
 import { useTeamMachineConnectionValue } from '~/features/tm/store'
-import { FeedPanel } from './mobile/next/FeedPanel.native'
 import { feedPanelHosted, openFeedPanel, useFeedPanel } from './mobile/next/feedPanelState'
 import { registerPipDismiss } from './mobile/pipDismiss'
 import { FloatingFileCard } from './FloatingFileCard'
@@ -1515,10 +1514,17 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
   // AX-modal ONLY when a card actually COVERS the screen: an expanded share/saved
   // card or the session card focused fullscreen. A docked/fanned deck must NOT
   // hide the session behind it from VoiceOver.
-  // the open Duo floats only an opened card; docked ones wait for the cover display.
-  const { hosted: feedInPanel, open: feedPanelOpen } = useFeedPanel()
+  const { open: feedPanelOpen, hosted: feedInPanel } = useFeedPanel()
+  // the open Duo shows an opened card in its feed: one tapped here, restored at
+  // launch, or already open as the Duo unfolds.
+  const openedCardId = feedInPanel ? [...expandedCardIds, ...savedExpandedIds][0] : undefined
+  useLayoutEffect(() => {
+    if (!openedCardId) return
+    minimizeAllExpandedDecks()
+    openFeedPanel(feedRef.current.get(openedCardId))
+  }, [feedRef, minimizeAllExpandedDecks, openedCardId])
   const anyExpanded = expandedCardIds.size > 0 || savedExpanded || !!sessionDescriptor?.focused
-  const hiddenByScreen = Object.values(avoidances).some((avoidance) => avoidance.edge === 'hide') || (feedInPanel && !anyExpanded)
+  const hiddenByScreen = Object.values(avoidances).some((avoidance) => avoidance.edge === 'hide') || feedPanelOpen
   const overlayModal = !hiddenByScreen && anyExpanded
   const isExpanded = useStableCallback(() => overlayModal)
   useEffect(() => registerPipDismiss(minimizeAllExpandedDecks, isExpanded), [isExpanded, minimizeAllExpandedDecks])
@@ -1543,7 +1549,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
   // VoiceOver. The overlay itself teleports higher, so it stays reachable. This
   // is the working modal path; the sibling cards are hidden per-card inside
   // FloatingPipCard's own accessibilityViewIsModal.
-  useReportPipOverlayModal(overlayModal || feedPanelOpen)
+  useReportPipOverlayModal(overlayModal)
 
   // a share's urls come from the live connection and the sites it exposes, so a
   // card restored at launch shows its frame at once and its content once they arrive.
@@ -1588,11 +1594,6 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
     <PipCardFaceContext.Provider value={cardFace}>
       <FeedMirror feedRef={feedRef} onSavedEntriesChange={syncSavedItems} />
       {children}
-      {feedInPanel ? (
-        <Portal hostName="team-machine-pip" name="team-machine-feed-panel">
-          <FeedPanel />
-        </Portal>
-      ) : null}
       {items.length > 0 || savedDeckActive || sessionDescriptor || trashOverlay.active ? (
         <Portal hostName="team-machine-pip" name="team-machine-floating-pip">
           {/* one stable child under the root teleport host: native reparenting does

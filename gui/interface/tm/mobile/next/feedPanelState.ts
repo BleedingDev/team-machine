@@ -3,8 +3,8 @@ import { One } from 'one'
 import { dismissKeyboard } from '../keyboardControl'
 import type { FeedEntry } from '~/features/tm/feed/model'
 
-// the open Duo shows the feed as a row of cards over the whole app instead of a tab
-// or a floating card. `hosted` is whether the window has that place for it, and
+// the open Duo shows the feed as a row of cards over the tab in front instead of a
+// tab of its own. `hosted` is whether the window has that place for it, and
 // `entry` the card it opens on.
 export type FeedPanelState = { hosted: boolean; open: boolean; entry?: FeedEntry }
 

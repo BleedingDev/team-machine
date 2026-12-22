@@ -51,8 +51,11 @@ struct LaunchCredentials: Codable, Sendable {
     }
     guard
       let savedProfile = readFleetItem(profile, service: service, legacyService: "app", group: source),
-      let json = try? JSONSerialization.jsonObject(with: savedProfile) as? [String: Any]
+      var json = try? JSONSerialization.jsonObject(with: savedProfile) as? [String: Any]
     else { return }
+    // a route picked on the old phone would be the only one this phone ever tries
+    json["transport"] = nil
+    guard let importedProfile = try? JSONSerialization.data(withJSONObject: json) else { return }
 
     let vault = readFleetItem(vaultKey, service: vaultService, legacyService: vaultService, group: source)
     if json["cloudEnrollment"] != nil && vault == nil { return }
@@ -68,7 +71,7 @@ struct LaunchCredentials: Codable, Sendable {
         return
       }
     }
-    if storeFleetItem(savedProfile, key: profile, service: service, group: destination) { _ = recordImport() }
+    if storeFleetItem(importedProfile, key: profile, service: service, group: destination) { _ = recordImport() }
   }
 
   private nonisolated static func readFleetItem(_ key: String, service: String, legacyService: String, group: String) -> Data? {

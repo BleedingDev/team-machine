@@ -2274,7 +2274,7 @@ fn drifted_paths(applied: &AppliedState, desired: Option<&DesiredState>) -> Resu
 }
 
 pub(crate) fn source_dirty(repo: &Path) -> Result<bool> {
-    Ok(!git(repo, &["status", "--porcelain", "--untracked-files=all"])?.is_empty())
+    Ok(!git(repo, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty())
 }
 
 pub fn is_source_dirty() -> Result<bool> {

@@ -2199,14 +2199,6 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
           <Swift.ToolbarItemGroup placement="topBarLeading">
             {wide ? null : <Swift.Slot width={LOGO_SLOT_WIDTH} height={TOOLBAR_SLOT_SIZE}>{logoMenu}</Swift.Slot>}
             <Swift.Button label="New Chat" systemImage="square.and.pencil" onPress={handleCreateSessionShortcut} />
-            {foldable && wide ? (
-              <Swift.Button
-                testID="overview-feed-button"
-                label="Feed"
-                systemImage="newspaper"
-                onPress={showFeedPanel}
-              />
-            ) : null}
           </Swift.ToolbarItemGroup>
           <Swift.ToolbarItemGroup placement="topBarTrailing">
             <Swift.Button
@@ -2407,7 +2399,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
           {boardColumn}
         </Swift.NavigationSplitView.Sidebar>
         <Swift.NavigationSplitView.Detail swiftStyle={focusedChatBarStyle(wideChatController)}>
-          {focusedChatToolbar(wideChatController, foldable && !wide ? showFeedPanel : undefined)}
+          {focusedChatToolbar(wideChatController, foldable ? showFeedPanel : undefined)}
           <FocusedChatDetail chat={wideChatController} active={detailActive} />
         </Swift.NavigationSplitView.Detail>
       </Swift.NavigationSplitView>

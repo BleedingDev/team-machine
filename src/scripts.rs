@@ -967,7 +967,7 @@ pub(crate) fn run_module_json<O: DeserializeOwned>(
         .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
     let empty_env = BTreeMap::new();
-    let output = workflow::run_bun_module(
+    let output = workflow::run_bun_module_persistent(
         module,
         None,
         input,
@@ -982,7 +982,6 @@ pub(crate) fn run_module_json<O: DeserializeOwned>(
             hook_event: None,
             session_id: None,
         },
-        None,
     )?;
     let value = output
         .result

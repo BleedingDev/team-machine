@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -81,15 +83,42 @@ pub struct CatalogEntry {
     pub description: Option<String>,
 }
 
+type CapacitySampleKey = (String, PathBuf, String);
+type CapacitySampleCache =
+    BTreeMap<CapacitySampleKey, (Instant, crate::fleet_state::TargetObservation)>;
+
+// FleetState invalidates on every local window StateStamp change (often once a second),
+// while remote builder capacity changes slowly; caching avoids spawning cold `offer --json`
+// subprocesses on every `/api/machines` poll.
+const CAPACITY_SAMPLE_TTL: Duration = Duration::from_secs(15);
+
+fn capacity_sample_cache() -> &'static Mutex<CapacitySampleCache> {
+    static CACHE: OnceLock<Mutex<CapacitySampleCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 pub(crate) fn sample_capacity(
     id: String,
     target: crate::config_engine::ExecutionTarget,
 ) -> crate::fleet_state::TargetObservation {
     use crate::fleet_state::{TargetHealth, TargetHost, TargetObservation};
+    let adapter = crate::config_engine::WindowsSettings::resolve_dispatcher(&target.adapter);
+    let config_json = serde_json::to_string(&target.config).unwrap_or_default();
+    let cache_key = (id.clone(), adapter.clone(), config_json);
+    if !cfg!(test)
+        && let Some((sampled_at, cached)) = capacity_sample_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .cloned()
+        && sampled_at.elapsed() < CAPACITY_SAMPLE_TTL
+    {
+        return cached;
+    }
     let hosts = (|| {
         let binding = Binding {
             id,
-            adapter: crate::config_engine::WindowsSettings::resolve_dispatcher(&target.adapter),
+            adapter,
             config: target.config,
             state: serde_json::Value::Null,
         };
@@ -113,11 +142,21 @@ pub(crate) fn sample_capacity(
         Some(_) => TargetHealth::Unavailable,
         None => TargetHealth::Unknown,
     };
-    TargetObservation {
+    let observation = TargetObservation {
         label: target.label,
         health,
         hosts,
+    };
+    if !cfg!(test) {
+        let mut cache = capacity_sample_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 32 {
+            cache.retain(|_, (sampled_at, _)| sampled_at.elapsed() < CAPACITY_SAMPLE_TTL);
+        }
+        cache.insert(cache_key, (Instant::now(), observation.clone()));
     }
+    observation
 }
 
 /// kept at the workspace root while it exists; the engine reads which target holds it and treats live sessions under that root or with a registered attachment as users.

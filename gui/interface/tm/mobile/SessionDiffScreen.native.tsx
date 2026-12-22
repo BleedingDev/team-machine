@@ -13,7 +13,7 @@ import {
 import { One, Stack, type Href, useIsFocused, useRouter, style } from 'one'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Alert } from '~/interface/platform/alert'
-import { useSafeAreaInsets } from 'one'
+import { useHeaderHeight, useSafeAreaInsets } from 'one'
 import * as UI from 'one/ui'
 import type { ApiSessionGitCommit, ApiSessionGitChanges } from '~/features/tm/api'
 import { useSession, useSessions } from '~/features/session/useSession'
@@ -31,6 +31,8 @@ import {
 } from '~/interface/tm/MobileFileDiff'
 import { sessionDisplaySlug } from '../workspaceModel'
 import { MetaSeparator } from '../MetaSeparator'
+import { usePipBottomAvoidance } from '../FloatingPip'
+import { BOTTOM_CONTROL_ROW_HEIGHT } from './bottomControlRow'
 import { MobileAnimatedHeader, mobileHeaderTotalHeight } from './MobileAnimatedHeader'
 import { MobilePaneHeaderTitle } from './MobileHeaderTitleContent'
 import { MOBILE_BACK_CARET_SIZE, MOBILE_BACK_CHIP_SIZE } from './mobileVisualTokens'
@@ -279,7 +281,12 @@ export const SessionDiffScreen = memo(function SessionDiffScreen({
     [activity?.sessions, sessionById]
   )
   const childCount = Math.max(0, (activity?.sessions.length ?? 1) - 1)
-  const headerHeight = mobileHeaderTotalHeight({
+  usePipBottomAvoidance(BOTTOM_CONTROL_ROW_HEIGHT, focused)
+  const nativeHeaderHeight = useHeaderHeight()
+  const subtitle = session
+    ? `${sessionDisplaySlug(session)}${childCount ? ` + ${childCount} ${childCount === 1 ? 'child' : 'children'}` : ''}`
+    : undefined
+  const headerHeight = !IS_ANDROID ? nativeHeaderHeight : mobileHeaderTotalHeight({
     topInset: insets.top + 6,
     titleHeight: TITLE_HEIGHT,
     subHeaderHeight: 0,
@@ -406,35 +413,40 @@ export const SessionDiffScreen = memo(function SessionDiffScreen({
         </div>
       </div>
 
-      <MobileAnimatedHeader
-        collapsible={false}
-        topInset={insets.top + 6}
-        titleHeight={TITLE_HEIGHT}
-        rowPaddingHorizontal={12}
-        rowGap={10}
-        subHeaderHeight={0}
-        subHeaderGap={0}
-        titleLeftContent={
-          <div {...diffHeaderTitle}>
-            <GlassIconButton testID="session-diff-back" label="Back" onPress={() => navigateBack(router)} size={MOBILE_BACK_CHIP_SIZE}>
-              <ChevronLeft size={MOBILE_BACK_CARET_SIZE} color="color11" />
+      {IS_ANDROID ? (
+        <MobileAnimatedHeader
+          collapsible={false}
+          topInset={insets.top + 6}
+          titleHeight={TITLE_HEIGHT}
+          rowPaddingHorizontal={12}
+          rowGap={10}
+          subHeaderHeight={0}
+          subHeaderGap={0}
+          titleLeftContent={
+            <div {...diffHeaderTitle}>
+              <GlassIconButton testID="session-diff-back" label="Back" onPress={() => navigateBack(router)} size={MOBILE_BACK_CHIP_SIZE}>
+                <ChevronLeft size={MOBILE_BACK_CARET_SIZE} color="color11" />
+              </GlassIconButton>
+              <MobilePaneHeaderTitle title="Git activity" />
+            </div>
+          }
+          titleSubtitleContent={
+            subtitle ? <span {...diffHeaderSubtitle}>{subtitle}</span> : null
+          }
+          titleRightContent={
+            <GlassIconButton label="Refresh Git activity" onPress={refreshGit} size={MOBILE_BACK_CHIP_SIZE}>
+              <RefreshCw size={MOBILE_BACK_CARET_SIZE} color="color11" />
             </GlassIconButton>
-            <MobilePaneHeaderTitle title="Git activity" />
-          </div>
-        }
-        titleSubtitleContent={
-          session ? (
-            <span {...diffHeaderSubtitle}>
-              {sessionDisplaySlug(session)}{childCount ? ` + ${childCount} ${childCount === 1 ? 'child' : 'children'}` : ''}
-            </span>
-          ) : null
-        }
-        titleRightContent={
-          <GlassIconButton label="Refresh Git activity" onPress={refreshGit} size={MOBILE_BACK_CHIP_SIZE}>
-            <RefreshCw size={MOBILE_BACK_CARET_SIZE} color="color11" />
-          </GlassIconButton>
-        }
-      />
+          }
+        />
+      ) : (
+        <>
+          <Stack.Screen options={{ title: 'Git activity', headerSubtitle: subtitle }} />
+          <Stack.Toolbar placement="right">
+            <Stack.Toolbar.Button icon="arrow.clockwise" onClick={refreshGit}>Refresh</Stack.Toolbar.Button>
+          </Stack.Toolbar>
+        </>
+      )}
 
       {IS_ANDROID ? (
         <div {...sessionDiffScreenBox} style={{ paddingBottom: Math.max(insets.bottom, 10) }}>

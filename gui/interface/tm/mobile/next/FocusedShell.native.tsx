@@ -62,7 +62,8 @@ import { useShellTabBadges } from './useShellTabBadges'
 import { useRecentChats } from '../mobileChatHistory'
 import { useStableValue } from '../useStableMenuActions'
 import { useCoverDisplay, useFoldable } from '../coverDisplay'
-import { openFeedPanel, setFeedPanelHosted } from './feedPanelState'
+import { FeedPanel } from './FeedPanel'
+import { closeFeedPanel, openFeedPanel, setFeedPanelHosted } from './feedPanelState'
 import { OVERVIEW_HEADER_OPTIONS, OverviewScreen } from '../OverviewScreen.native'
 import { BoardTasks } from './BoardTasks.native'
 import { CodeView } from './CodeView.native'
@@ -116,26 +117,29 @@ export function ChatsTabLayout() {
   const scheme = useShadowScheme()
   const skinGround = useAppSkinGround(scheme)
   return (
-    <Stack initialRouteName="index">
-      <Stack.Screen name="index" options={{ title: 'Chats' }} />
-      <Stack.Screen
-        name="duo-chat/[id]"
-        options={{
-          headerShown: true,
-          headerTransparent: true,
-          headerShadowVisible: false,
-          headerBackVisible: true,
-          headerBackButtonDisplayMode: 'minimal',
-          headerTitle: '',
-          scrollEdgeEffects: { top: 'soft', bottom: 'soft' },
-          contentStyle: {
-            paddingLeft: sides.left,
-            paddingRight: sides.right,
-            backgroundColor: skinGround ?? (scheme === 'dark' ? OVERVIEW_PANE_GROUND.dark : '#ffffff'),
-          },
-        }}
-      />
-    </Stack>
+    <>
+      <Stack initialRouteName="index">
+        <Stack.Screen name="index" options={{ title: 'Chats' }} />
+        <Stack.Screen
+          name="duo-chat/[id]"
+          options={{
+            headerShown: true,
+            headerTransparent: true,
+            headerShadowVisible: false,
+            headerBackVisible: true,
+            headerBackButtonDisplayMode: 'minimal',
+            headerTitle: '',
+            scrollEdgeEffects: { top: 'soft', bottom: 'soft' },
+            contentStyle: {
+              paddingLeft: sides.left,
+              paddingRight: sides.right,
+              backgroundColor: skinGround ?? (scheme === 'dark' ? OVERVIEW_PANE_GROUND.dark : '#ffffff'),
+            },
+          }}
+        />
+      </Stack>
+      <FeedPanel tab="chats" />
+    </>
   )
 }
 
@@ -222,7 +226,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const listOverChat = useListOverChat()
   const hideTabBar = chatsSelected && (onboardingVisible || (listOverChat && selected.length === 0))
   const besideList = wide || detailShown
-  // the open Duo has no Feed tab: its feed shows over the app, from the list's bar.
+  // the open Duo has no Feed tab: its feed shows over the tab, from the side bar.
   const feedInPanel = useFoldable() && detailShown
   const inDuoChat = coverDisplay && pathname.startsWith('/duo-chat/')
   const hasAccessoryRoom = !onboardingVisible && !inDuoChat && (!besideList || selected.length > 0)
@@ -299,6 +303,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   })
   const reselect = (tab: ShellTab) => ({
     tabPress: () => {
+      closeFeedPanel()
       if (group === `(${tab})`) reselectTab(tab)
     },
   })

@@ -345,6 +345,9 @@ struct HeavyCpuAverage {
 pub struct IdleSample {
     pub at_ms: u64,
     pub cpu_cs: Vec<((u32, u64), u64)>,
+    /// cumulative `utime + stime + cutime + cstime` across the grant tree on Linux.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_cpu_cs: Option<u64>,
     /// none while the job works or before its second sample (one sample proves nothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_since_ms: Option<u64>,
@@ -415,7 +418,7 @@ impl WindowState {
     /// fold one census into the idle streaks, dropping grants no longer held. a job using under [`crate::process_hygiene::IDLE_BURN_WORK_CORES`] since the last sample extends its streak; real work resets it.
     pub fn record_idle_samples(
         &mut self,
-        totals: &std::collections::HashMap<String, std::collections::HashMap<(u32, u64), u64>>,
+        totals: &std::collections::HashMap<String, crate::process_hygiene::WindowCpuSample>,
         now_ms: u64,
         light_cores: f64,
         sample_ms: u64,
@@ -437,7 +440,8 @@ impl WindowState {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(IdleSample {
                         at_ms: now_ms,
-                        cpu_cs: after.iter().map(|(key, cpu)| (*key, *cpu)).collect(),
+                        cpu_cs: after.live.iter().map(|(key, cpu)| (*key, *cpu)).collect(),
+                        tree_cpu_cs: after.tree_cpu_cs,
                         ..IdleSample::default()
                     });
                 }
@@ -450,14 +454,29 @@ impl WindowState {
                     }
                     let before: std::collections::HashMap<(u32, u64), u64> =
                         previous.cpu_cs.iter().cloned().collect();
-                    let cores = crate::process_hygiene::descendant_cores_between(
-                        &before, after, since, now_ms,
+                    let live_cores = crate::process_hygiene::descendant_cores_between(
+                        &before,
+                        &after.live,
+                        since,
+                        now_ms,
                     );
+                    let tree_cores = match (previous.tree_cpu_cs, after.tree_cpu_cs) {
+                        (Some(prev_tree), Some(curr_tree)) => {
+                            let elapsed_cs = elapsed_ms / 10;
+                            if elapsed_cs > 0 {
+                                curr_tree.saturating_sub(prev_tree) as f64 / elapsed_cs as f64
+                            } else {
+                                0.0
+                            }
+                        }
+                        _ => 0.0,
+                    };
+                    let cores = live_cores.max(tree_cores);
                     let fresh_ms = sample_ms.saturating_mul(2).max(HEAVY_CPU_AVERAGE_MS);
                     previous.average = (!grant.hold_cores
                         && grant.command_started_ms.is_some_and(|at| at <= since)
                         && !before.is_empty()
-                        && !after.is_empty()
+                        && !after.live.is_empty()
                         && elapsed_ms <= fresh_ms)
                         .then(|| {
                             let prior = previous.average.filter(|avg| since <= avg.fresh_until_ms);
@@ -473,7 +492,8 @@ impl WindowState {
                             }
                         });
                     previous.at_ms = now_ms;
-                    previous.cpu_cs = after.iter().map(|(key, cpu)| (*key, *cpu)).collect();
+                    previous.cpu_cs = after.live.iter().map(|(key, cpu)| (*key, *cpu)).collect();
+                    previous.tree_cpu_cs = after.tree_cpu_cs;
                     if cores >= crate::process_hygiene::IDLE_BURN_WORK_CORES {
                         previous.idle_since_ms = None;
                     } else {
@@ -574,7 +594,7 @@ pub fn sample_heavy_jobs(
     state: &WindowState,
     now_ms: u64,
     sample_ms: u64,
-) -> std::collections::HashMap<String, std::collections::HashMap<(u32, u64), u64>> {
+) -> std::collections::HashMap<String, crate::process_hygiene::WindowCpuSample> {
     if sample_ms == 0
         || state
             .grants
@@ -3014,7 +3034,16 @@ mod tests {
             holder.cores = 16;
             holder.command_started_ms = Some(measured.now_ms);
             state.grants.push(holder.clone());
-            let totals = |cpu_cs| [(holder.id.clone(), [((1, 100), cpu_cs)].into())].into();
+            let totals = |cpu_cs| {
+                [(
+                    holder.id.clone(),
+                    crate::process_hygiene::WindowCpuSample {
+                        live: [((1, 100), cpu_cs)].into(),
+                        tree_cpu_cs: None,
+                    },
+                )]
+                .into()
+            };
             let sample_ms = 10_000;
             for interval in 0..=6 {
                 measured.now_ms = 1_000 + interval * sample_ms;
@@ -3690,6 +3719,46 @@ mod tests {
         assert_eq!(
             super::background_denial(&held, &policy, 4_000, &me, super::BackgroundMode::Scheduled),
             Some(super::BackgroundDenial::Quiet)
+        );
+    }
+
+    #[test]
+    fn reaped_children_prevent_false_heavy_lending() {
+        let mut holder = entry("swift-build", WindowKind::Heavy);
+        holder.cores = 16;
+        holder.command_started_ms = Some(1_000);
+        let mut state = WindowState {
+            grants: vec![holder.clone()],
+            ..Default::default()
+        };
+        let sample_ms = 10_000;
+        let lend_ms = 20_000;
+        // parent's own live CPU moves by only 0.2 cores/interval while reaped short-lived
+        // compiler children add 12.0 cores/interval to tree_cpu_cs.
+        for step in 0..=4 {
+            let now_ms = 1_000 + step * sample_ms;
+            let sample = crate::process_hygiene::WindowCpuSample {
+                live: [((10, 100), step * 200)].into(),
+                tree_cpu_cs: Some(step * 12_000),
+            };
+            state.record_idle_samples(
+                &[(holder.id.clone(), sample)].into(),
+                now_ms,
+                1.5,
+                sample_ms,
+            );
+        }
+        let recorded = state.idle_samples.get(&holder.id).expect("idle sample");
+        assert_eq!(recorded.idle_since_ms, None);
+        assert_eq!(recorded.light_since_ms, None);
+        assert!(
+            state
+                .lent_to_heavy(41_000, lend_ms, sample_ms * 2)
+                .is_empty()
+        );
+        assert!(
+            recorded.average.expect("cpu average").cores > 8.0,
+            "reaped children CPU must keep average cores high"
         );
     }
 }

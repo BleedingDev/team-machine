@@ -22,9 +22,13 @@ import { resolveSharePipOptions, shareFloatingSurface } from '../../sharePip'
 import { relativeTime } from '../../textUtils'
 import { useNowTick } from '../../useNowTick'
 import { useShareQuickLook } from '../../useShareQuickLook.native'
+import type { ShellTab } from '../../workspace/sections'
+import { useIsTabActive } from '../../workspace/workspaceSignals'
 import { closeFeedPanel, useFeedPanel } from './feedPanelState'
 import { openFocusedChat } from './openFocusedChat'
 import './feed-panel.css'
+
+const Swift = iOS
 
 const CARD_W = 340
 const CARD_GAP = 14
@@ -34,12 +38,23 @@ const ENTER_MS = 380
 const CLOSE_MS = 180
 const BLUR_INTENSITY = 60
 const LIMIT = 60
+// the cards run to the window's edges, under the side bar
+const UNDER_BARS = { ignoresSafeAreaWithSafeAreaRegions: 'container' } as const
 const BLUR_FILL = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const
 
-// the open Duo's feed, on top of the whole app: every share as the iPhone draws
-// its card, side by side over the blurred window. a tap beside them closes it.
-export const FeedPanel = memo(function FeedPanel() {
-  const { open, entry } = useFeedPanel()
+// the open Duo's feed over the tab in front: every share as the iPhone draws its
+// card, side by side over the blurred page and under the Duo's side bar. a tap
+// beside them closes it, and so does leaving the tab.
+export const FeedPanel = memo(function FeedPanel({ tab }: { tab: ShellTab }) {
+  const active = useIsTabActive(tab)
+  const panel = useFeedPanel()
+  const open = panel.open && active
+  const { entry } = panel
+  const shown = useRef(false)
+  useEffect(() => {
+    if (shown.current && !active) closeFeedPanel()
+    shown.current = open
+  }, [active, open])
   const [mounted, setMounted] = useState(open)
   if (open && !mounted) setMounted(true)
   useEffect(() => {
@@ -121,53 +136,67 @@ function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntr
   const visible = Math.ceil((frame.width - insets.left) / stride) + 1
   return (
     <div className="tm-feed-panel" data-ready={ready || undefined} data-closing={closing || undefined} data-testid="feed-panel">
-      <div className="tm-feed-panel-blur" onClick={closeFeedPanel} aria-hidden>
-        <PanelBlur shown={ready && !closing} />
-      </div>
       <PipCardFaceContext.Provider value={face}>
-        <div
-          ref={row}
-          className="tm-feed-panel-row"
-          style={{
-            gap: CARD_GAP,
-            paddingTop: top,
-            paddingLeft: insets.left + EDGE,
-            paddingRight: insets.right + EDGE,
-          }}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) closeFeedPanel()
-          }}
-          onScroll={(event) => {
-            const next = Math.max(0, Math.floor(event.currentTarget.scrollLeft / stride))
-            if (next !== first) setFirst(next)
-          }}
-        >
-          {shown.map((entry, index) => (
-            <div
-              key={entry.key}
-              className="tm-feed-panel-card"
-              style={{
-                width: CARD_W,
-                height,
-                borderRadius: DECK_SHEET_RADIUS,
-                boxShadow: pipTileShadow(1),
-                animationDelay: `${Math.min(Math.max(index - target, 0), 5) * STAGGER_MS}ms`,
-              }}
-            >
-              {index >= first - 1 && index <= first + visible ? (
-                <FeedPanelCard entry={entry} time={relativeTime(entry.timestamp, now)} settled={settled} />
-              ) : null}
-            </div>
-          ))}
-          {loaded && shown.length === 0 ? (
-            <iOS.ContentUnavailableView
-              title="Nothing New"
-              systemImage="tray"
-              actions={[]}
-              style={{ width: frame.width - insets.left - insets.right - EDGE * 2, height }}
-            />
-          ) : null}
-        </div>
+        <Swift.NavigationStack style={BLUR_FILL} swiftStyle={UNDER_BARS}>
+          <Swift.Toolbar>
+            <Swift.Toolbar.Content>
+              <Swift.ToolbarItem placement="topBarTrailing">
+                <Swift.Button testID="feed-panel-close" label="Close Feed" systemImage="newspaper.fill" onPress={closeFeedPanel} />
+              </Swift.ToolbarItem>
+            </Swift.Toolbar.Content>
+          </Swift.Toolbar>
+          {/* the stack paints an opaque page behind its content; an empty one shows the app to the blur */}
+          <Swift.ViewSlot name="containerBackground" options={{ container: 'navigation' }} style={BLUR_FILL}>
+            <Swift.ViewSlot.Content><Swift.Slot height={1}>{null}</Swift.Slot></Swift.ViewSlot.Content>
+            <Swift.Slot height={1}>{null}</Swift.Slot>
+          </Swift.ViewSlot>
+          <div className="tm-feed-panel-blur" onClick={closeFeedPanel} aria-hidden>
+            <PanelBlur shown={ready && !closing} />
+          </div>
+          <div
+            ref={row}
+            className="tm-feed-panel-row"
+            style={{
+              gap: CARD_GAP,
+              paddingTop: top,
+              paddingLeft: insets.left + EDGE,
+              paddingRight: insets.right + EDGE,
+            }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) closeFeedPanel()
+            }}
+            onScroll={(event) => {
+              const next = Math.max(0, Math.floor(event.currentTarget.scrollLeft / stride))
+              if (next !== first) setFirst(next)
+            }}
+          >
+            {shown.map((entry, index) => (
+              <div
+                key={entry.key}
+                className="tm-feed-panel-card"
+                style={{
+                  width: CARD_W,
+                  height,
+                  borderRadius: DECK_SHEET_RADIUS,
+                  boxShadow: pipTileShadow(1),
+                  animationDelay: `${Math.min(Math.max(index - target, 0), 5) * STAGGER_MS}ms`,
+                }}
+              >
+                {index >= first - 1 && index <= first + visible ? (
+                  <FeedPanelCard entry={entry} time={relativeTime(entry.timestamp, now)} settled={settled} />
+                ) : null}
+              </div>
+            ))}
+            {loaded && shown.length === 0 ? (
+              <Swift.ContentUnavailableView
+                title="Nothing New"
+                systemImage="tray"
+                actions={[]}
+                style={{ width: frame.width - insets.left - insets.right - EDGE * 2, height }}
+              />
+            ) : null}
+          </div>
+        </Swift.NavigationStack>
       </PipCardFaceContext.Provider>
     </div>
   )

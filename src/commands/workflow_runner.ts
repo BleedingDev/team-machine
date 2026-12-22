@@ -11,7 +11,8 @@ let start: (message: any) => void;
 const ready = new Promise<any>((resolve) => { start = resolve; });
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 const standing = process.argv.includes('--standing');
-if (!standing) lines.on('line', (line: string) => {
+const moduleWorker = process.argv.includes('--module-worker');
+if (!standing && !moduleWorker) lines.on('line', (line: string) => {
   const message = JSON.parse(line);
   if (message.start) return start(message);
   const resolve = pending.get(message.id);
@@ -27,7 +28,8 @@ const KIND = Symbol.for('team-machine.kind');
 // a tree file's default export is a define* object; anything else is a plain function of its input.
 const invokeModule = async (spec: any) => {
   if (spec.cwd) process.chdir(spec.cwd);
-  const mod = await import(pathToFileURL(spec.path).href);
+  const href = pathToFileURL(spec.path).href;
+  const mod = await import(spec.cacheBust ? `${href}?v=${encodeURIComponent(String(spec.cacheBust))}` : href);
   const value = spec.exportName ? (mod[spec.exportName] ?? mod.default?.[spec.exportName]) : (mod.default ?? mod.run);
   const input = spec.input ?? {};
   const kind = value?.[KIND];
@@ -108,10 +110,45 @@ async function runStanding() {
   await invokeModule({ path: spec.path, input: { tm, state, events: events(), ctx: spec.ctx } });
 }
 
+// exit after 30s idle so short-lived CLI callers (like `tm run --wait`) do not
+// keep an idle Bun process alive for hours while the busy daemon stays warm.
+const MODULE_WORKER_IDLE_MS = 30_000;
+
+async function runModuleWorker() {
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => process.exit(0), MODULE_WORKER_IDLE_MS);
+  };
+  armIdle();
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    let id = 0;
+    try {
+      const message = JSON.parse(line);
+      id = message.id ?? 0;
+      const result = await invokeModule(message.module);
+      await new Promise((resolve) => writeProtocol(JSON.stringify({ id, done: true, result }) + '\n', resolve));
+    } catch (error) {
+      await new Promise((resolve) => writeProtocol(JSON.stringify({ id, done: true, error: String(error && (error as any).stack || error) }) + '\n', resolve));
+    }
+    armIdle();
+  }
+  if (idleTimer) clearTimeout(idleTimer);
+}
+
 let failed = false;
 (async () => {
   if (standing) {
     await runStanding();
+    return;
+  }
+  if (moduleWorker) {
+    await runModuleWorker();
     return;
   }
   const { command, invocation, ctx, module: moduleSpec, batch: batchSpec } = await ready;
