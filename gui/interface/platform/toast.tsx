@@ -3,7 +3,7 @@ import { style } from 'one'
 import { Toast } from 'one/ui'
 import type { ReactNode } from 'react'
 import { Glass } from '~/ui/Glass'
-import { column, cover, fill, row, singleLine, textSize } from '~/interface/layout'
+import { OVERLAY_GROUND, column, cover, fill, lines, row, singleLine, textSize } from '~/interface/layout'
 import { TopLayer } from './topLayer'
 import { TOUCH_DISMISS, useToastViewportStyle } from './toastPlacement'
 
@@ -65,7 +65,7 @@ export function hideToast(id?: string | number) {
   toasts.close(id === undefined ? undefined : String(id))
 }
 
-// the toast card uses the mobile kit's styling: liquid glass, tinted by the
+// the toast card is liquid glass on iPhone and solid elsewhere, tinted by the
 // toast's type, compact two-line type, stacked top center on iPhone where a
 // swipe dismisses it (so only pointer platforms draw a close).
 const TOAST_RADIUS = 12
@@ -93,6 +93,8 @@ const toastCard = style({
   boxShadow: '0 4px 12px rgba(0, 0, 0, 0.18)',
 })
 
+const toastSolid = style({ position: 'relative', borderRadius: TOAST_RADIUS, overflow: 'hidden', backgroundColor: OVERLAY_GROUND })
+
 const toastTint = style(cover, { opacity: 0.2 })
 
 const toastBody = style(row, {
@@ -114,9 +116,9 @@ const toastPressableActive = style(toastPressable, {
 
 const toastContentColumn = style(column, fill, { gap: 1, minWidth: 0 })
 
-const toastTitle = style(textSize[1], { fontSize: 13, lineHeight: '17px', fontWeight: '600', color: 'var(--color12)' })
+const toastTitle = style(textSize[1], lines[2], { fontSize: 13, lineHeight: '17px', fontWeight: '600', color: 'var(--color12)' })
 
-const toastDescription = style(textSize[1], { fontSize: 13, lineHeight: '17px', color: 'var(--color11)' })
+const toastDescription = style(textSize[1], lines[3], { fontSize: 13, lineHeight: '17px', color: 'var(--color11)' })
 
 const toastMeta = style(textSize[1], singleLine, { color: 'var(--color8)' })
 
@@ -147,9 +149,8 @@ function ToastCard({ toast }: { toast: ToastEntry }) {
   const ink = hue ? `${hue}10` : 'color10'
   const icon = toast.type ? toastIcons[toast.type]?.(ink) : null
   const { onPress, meta }: ToastData = toast.data ?? {}
-  return (
-    <Toast.Root toast={toast} {...toastCard}>
-      <Glass radius={TOAST_RADIUS} variant="regular" style={{ borderRadius: TOAST_RADIUS, overflow: 'hidden' }}>
+  const content = (
+    <>
         {hue ? <div {...toastTint} style={{ backgroundColor: `var(--${hue}6)` }} /> : null}
         <Toast.Content {...toastBody}>
           <div
@@ -178,7 +179,13 @@ function ToastCard({ toast }: { toast: ToastEntry }) {
             </Toast.Close>
           )}
         </Toast.Content>
-      </Glass>
+    </>
+  )
+  return (
+    <Toast.Root toast={toast} {...toastCard}>
+      {TOUCH_DISMISS
+        ? <Glass radius={TOAST_RADIUS} variant="regular" style={{ borderRadius: TOAST_RADIUS, overflow: 'hidden' }}>{content}</Glass>
+        : <div {...toastSolid}>{content}</div>}
     </Toast.Root>
   )
 }
@@ -188,7 +195,7 @@ function ToastStack() {
   const placement = useToastViewportStyle()
   const visible = shown.filter((toast) => !toast.limited)
   return (
-    <Toast.Viewport {...style(placement, toastStack)}>
+    <Toast.Viewport unstyled={!TOUCH_DISMISS} {...style(placement, toastStack)}>
       {visible.map((toast) => <ToastCard key={toast.id} toast={toast} />)}
     </Toast.Viewport>
   )

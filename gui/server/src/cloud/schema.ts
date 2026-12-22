@@ -10,7 +10,7 @@ import {
   retiredCloudColumns,
   createTeamMachineCloudManifest,
 } from '../../../features/tm/encryption/cloudManifestRuntime'
-import { teamMachineZeroSchema } from '../../../features/tm/zeroSchema'
+import { RELEASED_APP_TABLES, teamMachineZeroSchema } from '../../../features/tm/zeroSchema'
 import { CLOUD_MACHINE_LEASE_INTERVAL_MS } from '../../../features/tm/cloud/controlProtocol'
 import { initializeCloudSpendGuard } from './spend-guard'
 
@@ -36,12 +36,18 @@ export async function teamMachineCloudManifestHash(): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+export const cloudSourceTables: Readonly<Record<string, SourceTable>> = {
+  ...(teamMachineZeroSchema.tables as unknown as Record<string, SourceTable>),
+  ...(RELEASED_APP_TABLES as unknown as Record<string, SourceTable>),
+}
+export const cloudColumnRoles: CloudColumnClassification = {
+  ...TEAM_MACHINE_CLOUD_COLUMNS,
+  machine_dashboard: { encrypted: ['metrics'], clear: ['machine_id', 'updated_at_ms'], local: [] },
+}
+
 // evaluated at module load, so an unclassified column takes the edge Worker
 // down at startup instead of shipping plaintext to Cloudflare.
-export const teamMachineCloudEdgeSchema = createCloudEdgeSchema(
-  teamMachineZeroSchema.tables as unknown as Readonly<Record<string, SourceTable>>,
-  TEAM_MACHINE_CLOUD_COLUMNS,
-)
+export const teamMachineCloudEdgeSchema = createCloudEdgeSchema(cloudSourceTables, cloudColumnRoles)
 
 // Every machine writer holds the fleet queries in
 // MACHINE_WRITER_FLEET_STANDING_QUERIES live, and each one is `ORDER BY <ts column> DESC LIMIT n`. Without an index on
@@ -151,9 +157,7 @@ export function initializeTeamMachineCloudSchema(sql: SyncSql) {
     )
   }
   for (const [tableName, table] of Object.entries(teamMachineCloudEdgeSchema.tables)) {
-    const source = teamMachineZeroSchema.tables[
-      tableName as keyof typeof teamMachineZeroSchema.tables
-    ] as unknown as SourceTable
+    const source = cloudSourceTables[tableName]!
     const columns = Object.entries(table.columns).map(([columnName, column]) => {
       const sourceColumn = source.columns[columnName as keyof typeof source.columns]
       const physicalType =
@@ -186,9 +190,7 @@ export function initializeTeamMachineCloudSchema(sql: SyncSql) {
         `cloud table ${tableName} lacks encrypted columns ${unrotated.map((column) => column.name).join(', ')}; rotateCloudTablesAside must run before initialization`,
       )
     }
-    const classification = TEAM_MACHINE_CLOUD_COLUMNS[
-      tableName as keyof typeof TEAM_MACHINE_CLOUD_COLUMNS
-    ]
+    const classification = cloudColumnRoles[tableName]!
     for (const columnName of [
       ...classification.local,
       ...retiredCloudColumns(classification),
@@ -333,7 +335,6 @@ function quoteIdentifier(value: string) {
  * Idempotent: a current table is untouched.
  */
 export function rotateCloudTablesAside(sql: SyncSql) {
-  sql.exec('DROP TABLE IF EXISTS "machine_dashboard"')
   // drop the obsolete index before host initialization can trigger a cell scan.
   sql.exec('DROP INDEX IF EXISTS "session_last_state_change_ms_idx"')
   const taken = new Set(
@@ -353,9 +354,7 @@ export function rotateCloudTablesAside(sql: SyncSql) {
       .map(([columnName]) => columnName)
     if (addedColumns.length === 0) {
       // an ADD COLUMN inside host initialization also triggers the cell scan
-      const source = teamMachineZeroSchema.tables[
-        tableName as keyof typeof teamMachineZeroSchema.tables
-      ] as unknown as SourceTable
+      const source = cloudSourceTables[tableName]!
       for (const [columnName, column] of Object.entries(table.columns)) {
         if (existingColumns.has(columnName) || table.primaryKey.includes(columnName)) continue
         const physicalType =

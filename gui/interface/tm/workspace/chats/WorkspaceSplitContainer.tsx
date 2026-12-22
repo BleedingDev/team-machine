@@ -5,6 +5,7 @@ import { IS_MACOS, IS_NON_MAC_DESKTOP } from '~/features/tm/platform'
 import { PaneConversationProvider, useTeamMachineRosterSession, useTeamMachineSessionsReader } from '~/features/tm/store'
 import { ChevronDown, FileDiff, MessageSquare, Plus, Terminal, X } from '~/interface/icons/lucide'
 import { column, fill, row, singleLine, smallButton, textSize } from '~/interface/layout'
+import { useToastPane } from '~/interface/platform/toastPlacement'
 import { useSize } from '~/interface/useSize'
 import { menuPopup } from '../../menuActions'
 import type { OverviewCard } from '../../overviewModel'
@@ -580,6 +581,7 @@ export function WorkspaceSplitContainer({
   const outerRef = useRef<HTMLDivElement>(null)
   const primaryRef = useRef<HTMLDivElement>(null)
   const secondaryRef = useRef<HTMLDivElement>(null)
+  useToastPane(primaryRef, focused)
 
   useEffect(() => {
     if (collapsed || !focused) return

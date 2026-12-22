@@ -206,8 +206,9 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const accessoryShown = !isChrome && chatsStartup !== 'deferred' && hasAccessoryRoom && !quickDictationActive
   // a phone in the retro or hardware skin trades the floating glass tab bar for the skin's solid one
   const barSkin = wide ? undefined : barSkinOf(skinId)
-  // a phone's tab bar is the dock sheet; skins, the cover display and a wide window keep the tab bar
-  const sheetDock = !wide && !barSkin && !isChrome && !coverDisplay
+  // a phone's tab bar is the dock sheet; skins, the cover display and a split window
+  // (the unfolded Duo held upright included) keep the native tab bar
+  const sheetDock = !besideList && !barSkin && !isChrome && !coverDisplay
   const barShown = !!barSkin && !hideTabBar && !restoringChat
   const barAccessory = barShown && chatsSelected && accessoryShown
   const hasBottomAccessory = (
@@ -227,11 +228,11 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
 
   const newChat = useRef<(() => void) | null>(null)
   const router = useRouter()
-  // a phone's feed is the dock's Home pane; a wide window keeps the Feed tab
+  // a phone's feed is the dock's Home pane; a split window keeps the Feed tab
   const [dockRaise, setDockRaise] = useState<{ id: DockId }>()
   const openFeed = useMemo(
-    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : wide ? () => void router.navigate('/feed') : undefined),
-    [router, sheetDock, wide],
+    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : besideList ? () => void router.navigate('/feed') : undefined),
+    [besideList, router, sheetDock],
   )
   const [shellMenu, setShellMenu] = useState<ShellMenu>()
   const [selectionActions, setSelectionActions] = useState<ShellSelectionActions>()
@@ -312,7 +313,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Feed'),
             // a phone keeps five tabs: its feed is Home's card row
-            ...(!wide && { href: null }),
+            ...(!besideList && { href: null }),
             tabBarBadge: tabBadges.feed,
             lazy: warmTabs < 1,
           },
@@ -735,8 +736,9 @@ function ShellPageInsets({ children }: { children: ReactNode }) {
 
 function ChatsTabBarInset({ children }: { children: ReactNode }) {
   const [bottom, setBottom] = useState(0)
+  const homeIndicator = useSafeAreaInsets().bottom
   return (
-    <ShellBottomInset.Provider value={bottom}>
+    <ShellBottomInset.Provider value={bottom > homeIndicator ? bottom : 0}>
       {children}
       <UI.SafeArea.Provider style={{ ...overlayAbsoluteFill, pointerEvents: 'none' }}>
         <ReportBottomInset onBottom={setBottom} />

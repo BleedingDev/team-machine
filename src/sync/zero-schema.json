@@ -2922,6 +2922,29 @@
       "primaryKey": [
         "id"
       ]
+    },
+    "machine_dashboard": {
+      "name": "machine_dashboard",
+      "columns": {
+        "machine_id": {
+          "type": "string",
+          "optional": false,
+          "customType": null
+        },
+        "updated_at_ms": {
+          "type": "number",
+          "optional": false,
+          "customType": null
+        },
+        "metrics": {
+          "type": "json",
+          "optional": false,
+          "customType": null
+        }
+      },
+      "primaryKey": [
+        "machine_id"
+      ]
     }
   }
 }

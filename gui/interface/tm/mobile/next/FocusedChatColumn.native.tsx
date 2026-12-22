@@ -323,7 +323,7 @@ function FocusedChatPage({
   // inset, keeping 10 points above the window's edge. where the system keeps
   // the shell's tabs at the bottom (the Duo held upright) it rests above them.
   const tabBar = useContext(ShellBottomInset)
-  const lift = tabBar > insets.bottom ? tabBar + 8 : Math.max(insets.bottom - 14, 10)
+  const lift = tabBar ? tabBar + 8 : Math.max(insets.bottom - 14, 10)
   const readingMargin = Math.max(0, (frame.width - insets.left - insets.right - READING_COLUMN) / 2)
 
   // the store streams detail for one selected session, while this column shows it.

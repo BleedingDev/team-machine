@@ -213,6 +213,32 @@ pub(super) async fn json_response(router: Router, request: Request<Body>) -> (St
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+// one unknown table rejects the whole pull, chats included.
+#[tokio::test]
+async fn a_released_app_keeps_syncing_after_its_tables_retire() {
+    let dir = TempDir::new().unwrap();
+    let engine = open(&dir);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/pull")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "clientID": "released",
+                "clientGroupID": "released",
+                "cookie": null,
+                "queries": query_registration(
+                    "released-dashboards",
+                    json!({ "table": "machine_dashboard", "limit": 128 }),
+                ),
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = json_response(engine.router(), with_sync_test_actor(request)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 #[tokio::test]
 async fn health_reads_through_the_public_sync_router_and_fails_when_it_breaks() {
     {

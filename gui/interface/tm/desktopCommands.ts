@@ -20,6 +20,7 @@ export const desktopCommands = {
     'chat.next': { label: 'Next Chat', shortcut: 'Mod+]' },
     ...sectionCommands,
     'workspace.palette': { label: 'Command Palette', shortcut: 'Mod+K' },
+    'workspace.search': { label: 'Search', shortcut: 'Mod+F' },
     'workspace.sidebar': { label: 'Toggle Sidebar', shortcut: 'Mod+Alt+S' },
     'workspace.split.toggle': { label: 'Split View', shortcut: 'Mod+\\' },
     'workspace.split.close': { label: 'Close Split Pane', shortcut: 'Mod+Shift+\\' },
@@ -35,6 +36,7 @@ export const desktopCommands = {
       label: 'View',
       items: [
         'workspace.palette',
+        'workspace.search',
         'workspace.sidebar',
         'workspace.split.toggle',
         'workspace.split.focus',
@@ -56,9 +58,10 @@ export const desktopCommands = {
 
 type DesktopCommandId = keyof typeof desktopCommands.commands
 
-// a browser keeps New Window and Reopen Closed Tab for itself, so a tab binds these instead
+// a browser keeps New Window, Reopen Closed Tab and Find for itself, so a tab binds these instead
 export const webCommands = defineCommands({
   ...desktopCommands.commands,
+  'workspace.search': { label: 'Search', shortcut: 'Mod+Shift+F' },
   'chat.new': { label: 'New Chat', shortcut: 'Mod+Shift+O' },
   'terminal.detach': { label: 'Open Terminal in New Window', shortcut: 'Mod+Alt+T' },
   'settings.open': { label: 'Settings', shortcut: 'Mod+,' },

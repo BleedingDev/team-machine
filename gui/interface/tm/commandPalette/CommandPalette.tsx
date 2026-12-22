@@ -79,6 +79,10 @@ type WorkspaceCommandPaletteProps = {
   openNewChat: () => void
 }
 
+// native toolbar items sit outside the command tree, so they open the mounted palette here
+let openMounted: (() => void) | undefined
+export const openSearch = () => openMounted?.()
+
 export function WorkspaceCommandPalette(props: WorkspaceCommandPaletteProps) {
   const [open, setOpen] = useState(false)
   const openRef = useRef(false)
@@ -109,6 +113,11 @@ export function WorkspaceCommandPalette(props: WorkspaceCommandPaletteProps) {
   }, [close, openPalette])
 
   useCommand('workspace.palette', toggleOpen)
+  useCommand('workspace.search', openPalette)
+  useEffect(() => {
+    openMounted = openPalette
+    return () => { openMounted = undefined }
+  }, [openPalette])
 
   // mount the data subscriptions only while open so Zero updates never re-render a hidden palette
   return open ? <WorkspaceCommandPaletteDialog {...props} close={close} /> : null

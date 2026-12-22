@@ -231,3 +231,6 @@ export const textSize = {
     letterSpacing: 'var(--f-letterSpacing-true)',
   }),
 }
+
+// what floats over the app on Mac and web is solid, so nothing reads through it
+export const OVERLAY_GROUND = 'light-dark(#fcfcfd, #202125)'

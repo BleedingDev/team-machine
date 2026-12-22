@@ -168,7 +168,6 @@ pub fn health_payload() -> Result<Value, String> {
 
 /// create missing tables and columns inside the initialize transaction; never drops columns.
 pub fn install(db: &mut dyn SyncDb, schema: &Value) -> Result<(), String> {
-    exec(db, "DROP TABLE IF EXISTS machine_dashboard")?;
     exec(db, EXITED_TIMELINE_DDL)?;
     exec(db, MUTATION_JOURNAL_DDL)?;
     for statement in SESSION_RETENTION_DDL {

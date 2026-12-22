@@ -2,7 +2,7 @@ import { style } from 'one'
 import * as UI from 'one/ui'
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { X } from '~/interface/icons/lucide'
-import { column, fill, row, scrollY, singleLine, textSize } from '~/interface/layout'
+import { OVERLAY_GROUND, column, fill, row, scrollY, singleLine, textSize } from '~/interface/layout'
 
 // the keyboard surface the command palette and the folder browser share: a field
 // that filters, a list the arrows walk, Enter to run the active row, Escape to close
@@ -265,7 +265,7 @@ const sheet = style(column, {
   maxHeight: '68vh',
   borderRadius: 14,
   overflow: 'hidden',
-  backgroundColor: 'light-dark(rgba(252, 252, 253, 0.96), rgba(32, 33, 37, 0.96))',
+  backgroundColor: OVERLAY_GROUND,
   boxShadow: '0 24px 64px rgba(0, 0, 0, 0.32)',
 })
 

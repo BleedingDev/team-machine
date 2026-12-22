@@ -16,7 +16,7 @@ import { column, fill, row, tabBarClearance, wideOnly } from '~/interface/layout
 import { useMacToolbarActions } from '../macToolbarActions'
 import { FocusedShell, useFocusedShellDetailShown } from '../mobile/next/FocusedShell'
 import { DesktopLaunchSheet } from '../DesktopLaunchSheet'
-import { WorkspaceCommandPalette } from '../commandPalette/CommandPalette'
+import { openSearch, WorkspaceCommandPalette } from '../commandPalette/CommandPalette'
 import { useOwnerStatusSheet } from '../OwnerStatusAction'
 import { useSavedPopover } from '../SavedAction'
 import { useWorkspaceWide, useWorkspaceWindow } from '../useWorkspaceWindow'
@@ -114,6 +114,7 @@ export function sidebarToolbar(shell: WorkspaceShellValue | null) {
           Saved
         </Stack.Toolbar.Button>
       )}
+      <Stack.Toolbar.Button icon="magnifyingglass" onClick={openSearch}>Search</Stack.Toolbar.Button>
       <Stack.Toolbar.Button icon="square.and.pencil" onClick={shell.newChat}>New Chat</Stack.Toolbar.Button>
     </Stack.Toolbar>
   )

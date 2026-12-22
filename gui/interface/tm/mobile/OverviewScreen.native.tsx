@@ -1984,14 +1984,15 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   )
   // the feed folds into Home as a row of cards under the title, and its last
   // card opens the whole feed
+  const feedCards = useMemo(() => <FeedCardRow active={boardActive} onAll={onOpenFeed} />, [boardActive, onOpenFeed])
   const homeHeader = useMemo(
     () => (
       <div style={{ display: 'flex', flexDirection: 'column' }}>
         <div style={{ height: 58, display: 'flex', flexDirection: 'column' }}>{inlineLogoHeader}</div>
-        <FeedCardRow active={boardActive} onAll={onOpenFeed} />
+        {feedCards}
       </div>
     ),
-    [boardActive, inlineLogoHeader, onOpenFeed]
+    [feedCards, inlineLogoHeader]
   )
   // a phone's list hands its more menu to the shell's bar over the tabs; the
   // selected chat's actions stay in that chat's own menu.
@@ -2327,12 +2328,12 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
                       : compactHeader
                       ? (chromeTopHeader
                           ? bars.safeTop + (demoMode ? DEMO_BANNER_INSET : 0)
-                          : (wide ? Math.max(0, bars.top - 54) : windowTopInset) + (demoMode ? DEMO_BANNER_INSET : 0))
+                          : Math.max(0, bars.top - NAV_BAR_HEIGHT) + (demoMode ? DEMO_BANNER_INSET : 0))
                       : bars.top + (demoMode ? DEMO_BANNER_INSET : 0),
                     bars.bottom + dockInset + (isChrome ? 74 : 0),
                     hardwareSkin ? 'transparent' : (dark ? '#000000' : '#ffffff'),
-                    compactHeader && !retroHeader ? (wide ? inlineLogoHeader : homeHeader) : undefined,
-                    compactHeader && !retroHeader ? (wide ? 58 : 58 + FEED_CARD_ROW_HEIGHT) : 0,
+                    detailShown ? feedCards : compactHeader && !retroHeader ? homeHeader : undefined,
+                    detailShown ? FEED_CARD_ROW_HEIGHT : compactHeader && !retroHeader ? 58 + FEED_CARD_ROW_HEIGHT : 0,
                   )}
                 </OverviewSidebarRowsContext>
               </div>
@@ -2343,7 +2344,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         </BarInsets>
       </UI.SafeArea.Provider>
     ),
-    [barFocused, chromeTopHeader, cloudPill, compactHeader, dark, demoBanner, hardwareSkin, inlineLogoHeader, isChrome, openOwnerStatus, openSaved, openSettings, renderBoard, retroHeader, statusLabel, statusSymbol, wide, windowTopInset, dockInset, workspaceFilter]
+    [barFocused, chromeTopHeader, cloudPill, compactHeader, dark, demoBanner, detailShown, feedCards, hardwareSkin, homeHeader, isChrome, openOwnerStatus, openSaved, openSettings, renderBoard, retroHeader, statusLabel, statusSymbol, wide, dockInset, workspaceFilter]
   )
   const detailActive = isFocused && wideChatController !== undefined
   // held: the split view wrapper re-renders its native view on each new element,
@@ -2516,6 +2517,7 @@ const SPLIT_SIDEBAR_ROWS = {
 // a phone list marks no selected row, so its text runs at the system's 16 point margin
 const PHONE_SIDEBAR_ROWS = { ...SPLIT_SIDEBAR_ROWS, inset: 8 }
 const TOOLBAR_SLOT_SIZE = 36
+const NAV_BAR_HEIGHT = 54
 const SHELL_SPLIT = { flex: 1 }
 
 const logoImage = style({ display: 'block', width: 30, height: 20, objectFit: 'contain' })

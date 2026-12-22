@@ -801,6 +801,16 @@ export const teamMachineZeroSchema = createSchema({
 // embedded writer needs. keep that storage contract beside the logical schema;
 // the generator carries it into Rust's install document so existing stores are
 // migrated through the same fingerprinted path as tables and columns.
+// tables the app no longer reads but released apps still subscribe to. one unknown
+// table rejects a client's whole pull, so the daemon keeps serving these empty
+// until no supported App Store version names them.
+export const RELEASED_APP_TABLES = {
+  // iPhone apps before 1.0.12
+  machine_dashboard: table('machine_dashboard')
+    .columns({ machine_id: string(), updated_at_ms: number(), metrics: json() })
+    .primaryKey('machine_id').schema,
+}
+
 export const TEAM_MACHINE_SQLITE_INDEXES = {
   session: [
     ['state', 'exited_at_ms', 'id'],

@@ -4,15 +4,12 @@ import { Database } from 'bun:sqlite'
 import {
   TEAM_MACHINE_CLOUD_COLUMNS,
   teamMachineCloudEdgeSchema,
+  cloudColumnRoles,
+  cloudSourceTables,
   createCloudEdgeSchema,
   initializeTeamMachineCloudSchema,
   rotateCloudTablesAside,
 } from './schema'
-import { teamMachineZeroSchema } from '../../../features/tm/zeroSchema'
-
-const cloudSourceTables = teamMachineZeroSchema.tables as unknown as Parameters<
-  typeof createCloudEdgeSchema
->[0]
 
 function syncSql(database: Database) {
   return {
@@ -38,13 +35,13 @@ test('a column added to a synced table is refused until it is classified', () =>
     },
   }
 
-  expect(() => createCloudEdgeSchema(withNewColumn, TEAM_MACHINE_CLOUD_COLUMNS)).toThrow(
+  expect(() => createCloudEdgeSchema(withNewColumn, cloudColumnRoles)).toThrow(
     /session\.prompt_preview is unclassified/,
   )
 
   // classifying it as clear is an explicit decision, and only then does it sync
   const classifiedClear = createCloudEdgeSchema(withNewColumn, {
-    ...TEAM_MACHINE_CLOUD_COLUMNS,
+    ...cloudColumnRoles,
     session: {
       encrypted: TEAM_MACHINE_CLOUD_COLUMNS.session.encrypted,
       clear: [...TEAM_MACHINE_CLOUD_COLUMNS.session.clear, 'prompt_preview'],
@@ -54,7 +51,7 @@ test('a column added to a synced table is refused until it is classified', () =>
   expect(classifiedClear.tables.session.columns.prompt_preview).toEqual({ type: 'string' })
 
   const classifiedEncrypted = createCloudEdgeSchema(withNewColumn, {
-    ...TEAM_MACHINE_CLOUD_COLUMNS,
+    ...cloudColumnRoles,
     session: {
       encrypted: [...TEAM_MACHINE_CLOUD_COLUMNS.session.encrypted, 'prompt_preview'],
       clear: TEAM_MACHINE_CLOUD_COLUMNS.session.clear,
@@ -67,7 +64,7 @@ test('a column added to a synced table is refused until it is classified', () =>
   })
 
   const classifiedLocal = createCloudEdgeSchema(withNewColumn, {
-    ...TEAM_MACHINE_CLOUD_COLUMNS,
+    ...cloudColumnRoles,
     session: {
       encrypted: TEAM_MACHINE_CLOUD_COLUMNS.session.encrypted,
       clear: TEAM_MACHINE_CLOUD_COLUMNS.session.clear,
@@ -80,7 +77,7 @@ test('a column added to a synced table is refused until it is classified', () =>
 test('the classification cannot name a column the table does not have', () => {
   expect(() =>
     createCloudEdgeSchema(cloudSourceTables, {
-      ...TEAM_MACHINE_CLOUD_COLUMNS,
+      ...cloudColumnRoles,
       session: {
         encrypted: [...TEAM_MACHINE_CLOUD_COLUMNS.session.encrypted, 'removed_column'],
         clear: TEAM_MACHINE_CLOUD_COLUMNS.session.clear,
@@ -93,7 +90,7 @@ test('the classification cannot name a column the table does not have', () => {
 test('every synced column carries a classification the edge schema honors', () => {
   for (const [tableName, table] of Object.entries(teamMachineCloudEdgeSchema.tables)) {
     const classification =
-      TEAM_MACHINE_CLOUD_COLUMNS[tableName as keyof typeof TEAM_MACHINE_CLOUD_COLUMNS]
+      cloudColumnRoles[tableName]!
     const encrypted = new Set<string>(classification.encrypted)
     for (const [columnName, column] of Object.entries(table.columns)) {
       expect({ [`${tableName}.${columnName}`]: Boolean(column.encrypted) }).toEqual({
