@@ -1,12 +1,10 @@
 import { style } from 'one'
-import { iOS } from 'one/ios'
+import * as UI from 'one/ui'
 import type { ReactNode } from 'react'
 import { column, textSize } from '~/interface/layout'
 import { closeInvite, leaveLink, openInvite, useOpenInvite, useSharedLinks } from '~/features/tm/access/links.native'
-import { NativeFormSheet } from '../NativeFormSheet'
+import { Dialog } from '~/ui/Dialog'
 
-const Swift = iOS
-const RETRY_BUTTON = { buttonStyle: 'bordered', controlSize: 'regular' } as const
 const page = style(column, { alignItems: 'center', paddingHorizontal: 28, paddingTop: 4, gap: 8 })
 const heading = style(textSize[5], { fontSize: 17, fontWeight: '600', textAlign: 'center', color: 'var(--color12)' })
 const text = style(textSize[4], { fontSize: 15, lineHeight: '21px', textAlign: 'center', color: 'var(--color10)' })
@@ -26,7 +24,7 @@ export function InviteSheet() {
     content = <>
       <span {...heading}>Couldn’t reach their Mac</span>
       <span {...text}>It may be asleep or offline, or this phone has no connection.</span>
-      <Swift.Button label="Try Again" swiftStyle={RETRY_BUTTON} onPress={() => void openInvite(invite.url)} />
+      <UI.Button onClick={() => void openInvite(invite.url)}>Try Again</UI.Button>
     </>
   } else if (link) {
     content = <>
@@ -40,16 +38,14 @@ export function InviteSheet() {
   // Done keeps waiting in the background. Leave gives the invitation up.
   const waiting = !!link && link.status !== 'ready'
   return (
-    <NativeFormSheet
+    <Dialog
       open={!!invite}
       onOpenChange={(open) => { if (!open) closeInvite() }}
       title="Invitation"
-      size="compact"
-      dismiss="done"
-      closeLabel="Done"
-      leading={waiting ? { label: 'Leave', systemImage: 'trash', onPress: () => void leaveLink(link.member.device) } : undefined}
+      primary={{ label: 'Done', onPress: closeInvite }}
+      leading={waiting ? { label: 'Leave', destructive: true, onPress: () => void leaveLink(link.member.device) } : undefined}
     >
       <div {...page}>{content}</div>
-    </NativeFormSheet>
+    </Dialog>
   )
 }

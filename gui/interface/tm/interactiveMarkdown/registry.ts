@@ -40,7 +40,7 @@ const requiredProps: Readonly<Record<string, string>> = {
 // nested elements ride inside props (children) as envelopes, so every prop value is checked too.
 function validateValue(value: unknown): void {
   if (value === null || typeof value !== 'object') return
-  if (isLoaderJSXEnvelope(value)) validateNode(value.__oneJSX)
+  if ('__oneJSX' in value && isLoaderJSXEnvelope(value)) validateNode(value.__oneJSX)
   else if (Array.isArray(value)) value.forEach(validateValue)
   else Object.values(value).forEach(validateValue)
 }
