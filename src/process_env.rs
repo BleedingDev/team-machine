@@ -469,12 +469,59 @@ pub fn process_is_owned_by_session(pid: u32, session_id: &str) -> bool {
 
 /// one environment value of a live process, for resource attribution. dead pids, unreadable environments and missing keys all mean "unattributed", never an error.
 pub(crate) fn process_env_value(pid: u32, key: &[u8]) -> Option<String> {
-    let environment = process_environment(pid).ok()?;
+    let [value] = process_env_values(pid, [key])?;
+    value
+}
+
+/// read several environment values of a live process in a single kernel read, avoiding repeated `KERN_PROCARGS2` / `/proc/<pid>/environ` fetches and allocations.
+pub(crate) fn process_env_values<const N: usize>(
+    pid: u32,
+    keys: [&[u8]; N],
+) -> Option<[Option<String>; N]> {
+    #[cfg(target_os = "macos")]
+    {
+        with_macos_procargs2(pid, |buffer| {
+            let env = macos_procargs_env_iter(buffer)?;
+            Ok(extract_env_values(env, keys))
+        })
+        .ok()
+    }
     #[cfg(target_os = "linux")]
-    let value = linux_proc_entries(&environment).find_map(|entry| entry_value(entry, key))?;
-    #[cfg(not(target_os = "linux"))]
-    let value = environment_value(&environment, key)?;
-    std::str::from_utf8(value).ok().map(str::to_string)
+    {
+        let bytes = process_environment(pid).ok()?;
+        Some(extract_env_values(linux_proc_entries(&bytes), keys))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (pid, keys);
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn extract_env_values<'a, const N: usize>(
+    entries: impl Iterator<Item = &'a [u8]>,
+    keys: [&[u8]; N],
+) -> [Option<String>; N] {
+    let mut values: [Option<String>; N] = std::array::from_fn(|_| None);
+    let mut remaining = N;
+    if remaining == 0 {
+        return values;
+    }
+    for entry in entries {
+        for (slot, key) in values.iter_mut().zip(keys.iter()) {
+            if slot.is_none()
+                && let Some(raw) = entry_value(entry, key)
+            {
+                *slot = std::str::from_utf8(raw).ok().map(str::to_string);
+                remaining -= 1;
+                if remaining == 0 {
+                    return values;
+                }
+            }
+        }
+    }
+    values
 }
 
 /// the session a process claims via `TM_SESSION`, without the machine and lifetime checks of [`process_is_owned_by_session`]: a stale marker only protects, never authorizes a kill, since every kill revalidates through the strict path.
@@ -494,57 +541,100 @@ pub(crate) struct ProcessMarkers {
 }
 
 pub(crate) fn process_markers(pid: u32) -> Option<ProcessMarkers> {
-    #[cfg(target_os = "macos")]
-    let command = process_command_line(pid).ok()?;
-    #[cfg(target_os = "macos")]
-    let environment = command.environment;
-    #[cfg(not(target_os = "macos"))]
-    let environment = process_environment(pid).ok()?;
-    #[cfg(target_os = "linux")]
-    let environment: Vec<_> = linux_proc_entries(&environment).collect();
-    let text = |key: &[u8]| {
-        environment_value(&environment, key)
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .map(str::to_string)
-    };
     let state_dir = crate::paths::state_dir().ok();
-    let markers = ProcessMarkers {
-        session: text(b"TM_SESSION"),
-        machine: text(PROCESS_MACHINE_ENV.as_bytes()),
-        independent: environment_value(&environment, PROCESS_LIFETIME_ENV.as_bytes())
-            == Some(PROCESS_LIFETIME_INDEPENDENT.as_bytes()),
-        user_owned: environment_value(&environment, b"USER_OWNED_DO_NOT_KILL")
-            .is_some_and(|value| !value.is_empty() && value != b"0"),
-        test_app: false,
-        same_state_dir: state_dir_matches(
-            environment_value(&environment, b"TM_HOME"),
-            state_dir.as_deref(),
-        ),
-        ssh_client: text(b"SSH_CLIENT")
-            .and_then(|value| value.split_whitespace().next().map(str::to_string)),
-    };
     #[cfg(target_os = "macos")]
-    if markers.session.is_none()
-        && !markers.independent
-        && !markers.user_owned
-        && let Some([session, machine, home]) =
-            test_app_owner(&command.executable, &command.arguments)
-        && state_dir_matches(Some(home.as_bytes()), state_dir.as_deref())
-        && crate::machine::this_machine_id().as_deref() == Some(machine.as_str())
     {
-        return Some(ProcessMarkers {
-            session: Some(session),
-            machine: Some(machine),
-            same_state_dir: true,
-            test_app: true,
-            ..markers
-        });
+        with_macos_procargs2(pid, |buffer| {
+            let mut env = macos_procargs_env_iter(buffer)?.peekable();
+            let has_env = env.peek().is_some();
+            let markers = markers_from_env_iter(env, state_dir.as_deref());
+            if markers.session.is_none()
+                && !markers.independent
+                && !markers.user_owned
+                && let Ok((executable, arguments)) = parse_macos_procargs_head(buffer)
+                && let Some([session, machine, home]) = test_app_owner(executable, &arguments)
+                && state_dir_matches(Some(home.as_bytes()), state_dir.as_deref())
+                && crate::machine::this_machine_id().as_deref() == Some(machine.as_str())
+            {
+                return Ok(Some(ProcessMarkers {
+                    session: Some(session),
+                    machine: Some(machine),
+                    same_state_dir: true,
+                    test_app: true,
+                    ..markers
+                }));
+            }
+            Ok(has_env.then_some(markers))
+        })
+        .ok()
+        .flatten()
     }
-    (!environment.is_empty()).then_some(markers)
+    #[cfg(target_os = "linux")]
+    {
+        let environment = process_environment(pid).ok()?;
+        let mut env = linux_proc_entries(&environment).peekable();
+        let has_env = env.peek().is_some();
+        let markers = markers_from_env_iter(env, state_dir.as_deref());
+        has_env.then_some(markers)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (pid, state_dir);
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn markers_from_env_iter<'a>(
+    entries: impl Iterator<Item = &'a [u8]>,
+    state_dir: Option<&Path>,
+) -> ProcessMarkers {
+    let mut session = None;
+    let mut machine = None;
+    let mut independent = false;
+    let mut user_owned = false;
+    let mut tm_home = None;
+    let mut ssh_client = None;
+    for entry in entries {
+        if session.is_none()
+            && let Some(value) = entry_value(entry, b"TM_SESSION")
+        {
+            session = std::str::from_utf8(value).ok().map(str::to_string);
+        } else if machine.is_none()
+            && let Some(value) = entry_value(entry, PROCESS_MACHINE_ENV.as_bytes())
+        {
+            machine = std::str::from_utf8(value).ok().map(str::to_string);
+        } else if !independent
+            && let Some(value) = entry_value(entry, PROCESS_LIFETIME_ENV.as_bytes())
+        {
+            independent = value == PROCESS_LIFETIME_INDEPENDENT.as_bytes();
+        } else if !user_owned && let Some(value) = entry_value(entry, b"USER_OWNED_DO_NOT_KILL") {
+            user_owned = !value.is_empty() && value != b"0";
+        } else if tm_home.is_none()
+            && let Some(value) = entry_value(entry, b"TM_HOME")
+        {
+            tm_home = Some(value);
+        } else if ssh_client.is_none()
+            && let Some(value) = entry_value(entry, b"SSH_CLIENT")
+        {
+            ssh_client = std::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.split_whitespace().next().map(str::to_string));
+        }
+    }
+    ProcessMarkers {
+        session,
+        machine,
+        independent,
+        user_owned,
+        test_app: false,
+        same_state_dir: state_dir_matches(tm_home, state_dir),
+        ssh_client,
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn test_app_owner(executable: &[u8], arguments: &[Vec<u8>]) -> Option<[String; 3]> {
+fn test_app_owner(executable: &[u8], arguments: &[&[u8]]) -> Option<[String; 3]> {
     use std::os::unix::ffi::OsStrExt;
 
     let [_, flag, payload, ..] = arguments else {
@@ -693,22 +783,44 @@ fn process_is_owned_by_session_on_machine(
     session_id: &str,
     machine_id: Option<&str>,
 ) -> bool {
-    let Ok(environment) = process_environment(pid) else {
-        return false;
-    };
+    let state_dir = crate::paths::state_dir().ok();
+    #[cfg(target_os = "macos")]
+    {
+        with_macos_procargs2(pid, |buffer| {
+            let env: Vec<&[u8]> = macos_procargs_env_iter(buffer)?.collect();
+            Ok(
+                environment_is_owned_by_session(&env, session_id, machine_id)
+                    && state_dir_matches(environment_value(&env, b"TM_HOME"), state_dir.as_deref()),
+            )
+        })
+        .unwrap_or(false)
+    }
     #[cfg(target_os = "linux")]
-    let environment: Vec<_> = linux_proc_entries(&environment).collect();
-    environment_is_owned_by_session(&environment, session_id, machine_id)
-        && state_dir_matches(
-            environment_value(&environment, b"TM_HOME"),
-            crate::paths::state_dir().ok().as_deref(),
-        )
+    {
+        let Ok(environment) = process_environment(pid) else {
+            return false;
+        };
+        let environment: Vec<_> = linux_proc_entries(&environment).collect();
+        environment_is_owned_by_session(&environment, session_id, machine_id)
+            && state_dir_matches(
+                environment_value(&environment, b"TM_HOME"),
+                state_dir.as_deref(),
+            )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (pid, session_id, machine_id, state_dir);
+        false
+    }
 }
 
 /// a process's argv as reported by the kernel. macOS may withhold a foreign process's environment while still returning argv, so identity that must stay observable belongs in argv.
 #[cfg(target_os = "macos")]
 pub(crate) fn process_arguments(pid: u32) -> io::Result<Vec<Vec<u8>>> {
-    Ok(process_command_line(pid)?.arguments)
+    with_macos_procargs2(pid, |buffer| {
+        let (_, arguments) = parse_macos_procargs_head(buffer)?;
+        Ok(arguments.into_iter().map(<[u8]>::to_vec).collect())
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -869,34 +981,48 @@ fn list_pids(kind: u32, info: u32) -> io::Result<Vec<u32>> {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn process_environment(pid: u32) -> io::Result<Vec<Vec<u8>>> {
-    Ok(process_command_line(pid)?.environment)
-}
-
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 struct CommandLine {
     executable: Vec<u8>,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
 }
 
+/// macOS `KERN_PROCARGS2` returns `KERN_ARGMAX` (~1 MiB) per call; reusing one pooled scratch buffer eliminates per-call large malloc/free cycles and `_xzm_fork_lock_wait` contention during process scans.
 #[cfg(target_os = "macos")]
-fn process_command_line(pid: u32) -> io::Result<CommandLine> {
+static PROCARGS2_SCRATCH: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+#[cfg(target_os = "macos")]
+const PROCARGS2_SCRATCH_MAX_KEEP: usize = 4 * 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+fn with_macos_procargs2<T>(pid: u32, parse: impl FnOnce(&[u8]) -> io::Result<T>) -> io::Result<T> {
     // XNU omits environment variables for code-signing-restricted targets unless the caller has a private entitlement; ownership is only established when the marker is present in the returned data.
     let raw_pid = pid;
     let pid = i32::try_from(pid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "pid exceeds pid_t"))?;
+    let mut buffer = {
+        let mut guard = PROCARGS2_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
     // KERN_PROCARGS2 is a size-then-fetch pair whose region is rewritten while the target execs, so a fetch in that window returns EIO for a healthy process. retry with backoff to span the microsecond-wide window, because callers treat "unreadable" as a real answer.
-    for attempt in 0..5 {
-        match read_procargs2(pid) {
-            Ok(buffer) => return parse_macos_procargs(&buffer),
-            Err(error) if attempt < 4 && procargs2_retryable(raw_pid, &error) => {}
-            Err(error) => return Err(error),
+    let result = (|| {
+        for attempt in 0..5 {
+            match read_procargs2_into(pid, &mut buffer) {
+                Ok(written) => return parse(&buffer[..written]),
+                Err(error) if attempt < 4 && procargs2_retryable(raw_pid, &error) => {}
+                Err(error) => return Err(error),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2 << attempt));
         }
-        std::thread::sleep(std::time::Duration::from_millis(2 << attempt));
+        unreachable!("the final procargs2 attempt returns its error")
+    })();
+    if buffer.capacity() <= PROCARGS2_SCRATCH_MAX_KEEP {
+        let mut guard = PROCARGS2_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.capacity() < buffer.capacity() {
+            *guard = buffer;
+        }
     }
-    unreachable!("the final procargs2 attempt returns its error")
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -918,7 +1044,7 @@ fn bsdinfo_allows_procargs_retry(info: &libc::proc_bsdinfo, effective_uid: u32) 
 }
 
 #[cfg(target_os = "macos")]
-fn read_procargs2(pid: i32) -> io::Result<Vec<u8>> {
+fn read_procargs2_into(pid: i32, buffer: &mut Vec<u8>) -> io::Result<usize> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = 0usize;
     let rc = unsafe {
@@ -934,14 +1060,17 @@ fn read_procargs2(pid: i32) -> io::Result<Vec<u8>> {
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
-    size = size.saturating_add(4096);
-    let mut buffer = vec![0u8; size];
+    let needed = size.saturating_add(4096);
+    if buffer.len() < needed {
+        buffer.resize(needed, 0);
+    }
+    let mut written = buffer.len();
     let rc = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
             mib.len() as u32,
             buffer.as_mut_ptr().cast(),
-            &mut size,
+            &mut written,
             std::ptr::null_mut(),
             0,
         )
@@ -949,12 +1078,48 @@ fn read_procargs2(pid: i32) -> io::Result<Vec<u8>> {
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
-    buffer.truncate(size);
-    Ok(buffer)
+    Ok(written)
 }
 
 #[cfg(target_os = "macos")]
-fn parse_macos_procargs(buffer: &[u8]) -> io::Result<CommandLine> {
+fn macos_procargs_env_offset(buffer: &[u8]) -> io::Result<usize> {
+    let argc_bytes: [u8; std::mem::size_of::<i32>()] = buffer
+        .get(..std::mem::size_of::<i32>())
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing argc"))?;
+    let argc = i32::from_ne_bytes(argc_bytes);
+    if argc < 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "negative argc"));
+    }
+    let mut offset = std::mem::size_of::<i32>();
+    skip_c_string(buffer, &mut offset)?;
+    skip_nuls(buffer, &mut offset);
+    for _ in 0..argc {
+        skip_c_string(buffer, &mut offset)?;
+    }
+    Ok(offset)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_procargs_env_iter(buffer: &[u8]) -> io::Result<impl Iterator<Item = &[u8]>> {
+    let mut offset = macos_procargs_env_offset(buffer)?;
+    Ok(std::iter::from_fn(move || {
+        while offset < buffer.len() && buffer[offset] == 0 {
+            offset += 1;
+        }
+        if offset >= buffer.len() {
+            return None;
+        }
+        let start = offset;
+        skip_c_string(buffer, &mut offset).ok()?;
+        let entry = &buffer[start..offset - 1];
+        skip_nuls(buffer, &mut offset);
+        Some(entry)
+    }))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_macos_procargs_head(buffer: &[u8]) -> io::Result<(&[u8], Vec<&[u8]>)> {
     let argc_bytes: [u8; std::mem::size_of::<i32>()] = buffer
         .get(..std::mem::size_of::<i32>())
         .and_then(|bytes| bytes.try_into().ok())
@@ -967,29 +1132,26 @@ fn parse_macos_procargs(buffer: &[u8]) -> io::Result<CommandLine> {
     let mut offset = std::mem::size_of::<i32>();
     let executable_start = offset;
     skip_c_string(buffer, &mut offset)?;
-    let executable = buffer[executable_start..offset - 1].to_vec();
+    let executable = &buffer[executable_start..offset - 1];
     skip_nuls(buffer, &mut offset);
-    let mut arguments = Vec::new();
+    let mut arguments = Vec::with_capacity(argc as usize);
     for _ in 0..argc {
         let start = offset;
         skip_c_string(buffer, &mut offset)?;
-        arguments.push(buffer[start..offset - 1].to_vec());
+        arguments.push(&buffer[start..offset - 1]);
     }
+    Ok((executable, arguments))
+}
 
-    let mut environment = Vec::new();
-    while offset < buffer.len() {
-        if buffer[offset] == 0 {
-            offset += 1;
-            continue;
-        }
-        let start = offset;
-        skip_c_string(buffer, &mut offset)?;
-        environment.push(buffer[start..offset - 1].to_vec());
-        skip_nuls(buffer, &mut offset);
-    }
+#[cfg(all(test, target_os = "macos"))]
+fn parse_macos_procargs(buffer: &[u8]) -> io::Result<CommandLine> {
+    let (executable, arguments) = parse_macos_procargs_head(buffer)?;
+    let environment = macos_procargs_env_iter(buffer)?
+        .map(<[u8]>::to_vec)
+        .collect();
     Ok(CommandLine {
-        executable,
-        arguments,
+        executable: executable.to_vec(),
+        arguments: arguments.into_iter().map(<[u8]>::to_vec).collect(),
         environment,
     })
 }
@@ -1169,6 +1331,14 @@ mod tests {
             "ab-target",
             None
         ));
+        let extracted = extract_env_values(
+            macos_procargs_env_iter(&buffer).expect("env iter"),
+            [b"TM_SESSION", b"PATH", b"MISSING"],
+        );
+        assert_eq!(
+            extracted,
+            [Some("ab-other".to_string()), Some("/bin".to_string()), None,]
+        );
     }
 
     #[test]

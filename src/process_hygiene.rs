@@ -1251,14 +1251,17 @@ fn ci_run(pid: u32, rows: &HashMap<u32, &ProcRow>) -> Option<CiRun> {
         if ci.run.is_none()
             && let Some(start) = ancestor.start_ms
             && crate::session_resources::same_process(current, start)
-            && crate::process_env::process_env_value(current, b"GITHUB_ACTIONS").as_deref()
-                == Some("true")
-            && let Some(run) = crate::process_env::process_env_value(current, b"GITHUB_RUN_ID")
+            && let Some([actions, run, job]) = crate::process_env::process_env_values(
+                current,
+                [b"GITHUB_ACTIONS", b"GITHUB_RUN_ID", b"GITHUB_JOB"],
+            )
+            && actions.as_deref() == Some("true")
+            && let Some(run) = run
             && !run.is_empty()
             && run.bytes().all(|b| b.is_ascii_digit())
         {
             ci.run = Some(run);
-            ci.job = crate::process_env::process_env_value(current, b"GITHUB_JOB").filter(|job| {
+            ci.job = job.filter(|job| {
                 !job.is_empty()
                     && job.len() <= 128
                     && job
@@ -1943,7 +1946,11 @@ fn cpu_observation(
         .and_then(|(pid, cores)| Some((by_pid.get(&pid)?, cores)));
     let busiest_row = busiest.map_or(head, |(row, _)| row);
     let vm = virtual_machine_context(busiest_row, by_pid, own_uid);
-    let ci = ci_run(head.pid, by_pid).or_else(|| ci_run(busiest_row.pid, by_pid));
+    let ci = ci_run(head.pid, by_pid).or_else(|| {
+        (busiest_row.pid != head.pid)
+            .then(|| ci_run(busiest_row.pid, by_pid))
+            .flatten()
+    });
     let daemon = std::process::id();
     let daemon_descendant =
         std::iter::successors(Some(head.ppid), |pid| by_pid.get(pid).map(|row| row.ppid))

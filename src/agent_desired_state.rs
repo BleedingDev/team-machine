@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -68,17 +70,72 @@ fn lock_path() -> Result<PathBuf> {
     Ok(crate::paths::require_state_dir()?.join("agent-desired-state.lock"))
 }
 
-fn load_file() -> Result<DesiredStateFile> {
+type FileStamp = Option<(u64, SystemTime)>;
+
+struct CachedDesiredState {
+    path: PathBuf,
+    stamp: FileStamp,
+    file: Arc<DesiredStateFile>,
+}
+
+static DESIRED_STATE_CACHE: OnceLock<RwLock<Option<CachedDesiredState>>> = OnceLock::new();
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = fs::metadata(path).ok()?;
+    Some((
+        meta.len(),
+        meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+    ))
+}
+
+fn load_file() -> Result<Arc<DesiredStateFile>> {
     let path = store_path()?;
-    match fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
+    let stamp = file_stamp(&path);
+    {
+        let guard = DESIRED_STATE_CACHE
+            .get_or_init(|| RwLock::new(None))
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref()
+            && cached.path == path
+            && cached.stamp == stamp
+        {
+            return Ok(cached.file.clone());
+        }
+    }
+    let (parsed, loaded_stamp) = match fs::File::open(&path) {
+        Ok(mut file) => {
+            use std::io::Read;
+            let loaded_stamp = file.metadata().ok().map(|meta| {
+                (
+                    meta.len(),
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                )
+            });
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let parsed = Arc::new(
+                serde_json::from_slice::<DesiredStateFile>(&bytes)
+                    .with_context(|| format!("parsing {}", path.display()))?,
+            );
+            (parsed, loaded_stamp)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(DesiredStateFile::default())
+            (Arc::new(DesiredStateFile::default()), None)
         }
-        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
-    }
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    let mut guard = DESIRED_STATE_CACHE
+        .get_or_init(|| RwLock::new(None))
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CachedDesiredState {
+        path,
+        stamp: loaded_stamp,
+        file: parsed.clone(),
+    });
+    Ok(parsed)
 }
 
 /// absent means `running`: only an explicit stop creates a record.

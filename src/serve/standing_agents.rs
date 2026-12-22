@@ -342,7 +342,7 @@ pub(super) async fn reconcile_agent_activation(state: &AppState, live: &[Session
                 .is_none_or(|machine| machine == self_machine)
         })
         .collect::<Vec<_>>();
-    let active_projects = live
+    let active_inputs: Vec<(PathBuf, Option<String>)> = live
         .iter()
         .filter(|record| {
             matches!(record.kind, crate::session::SessionKind::Worker)
@@ -350,13 +350,12 @@ pub(super) async fn reconcile_agent_activation(state: &AppState, live: &[Session
                 && crate::session::agent_contributes_project_activity(record)
         })
         .map(|record| {
-            crate::projects::ProjectRecord::derive(
-                crate::session::config_resolution_cwd(record),
-                record.machine_id.as_deref(),
+            (
+                crate::session::config_resolution_cwd(record).to_path_buf(),
+                record.machine_id.clone(),
             )
-            .project_id
         })
-        .collect::<std::collections::HashSet<_>>();
+        .collect();
     let network_host = !state.participant;
     // mail waiting for a role with no live session is a request to start it; a stopped role stays
     // stopped.
@@ -370,6 +369,13 @@ pub(super) async fn reconcile_agent_activation(state: &AppState, live: &[Session
             std::collections::HashSet<String>,
         )> {
             use crate::config_engine::{AgentActivation, ConfigScope, Placement};
+
+            let active_projects: std::collections::HashSet<String> = active_inputs
+                .iter()
+                .map(|(cwd, machine_id)| {
+                    crate::projects::ProjectRecord::derive(cwd, machine_id.as_deref()).project_id
+                })
+                .collect();
 
             let global_cwd = crate::paths::state_dir()?;
             let stopped = crate::agent_desired_state::agents_in_state(

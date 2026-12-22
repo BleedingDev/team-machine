@@ -1769,14 +1769,17 @@ pub(super) async fn update_cached_placement_ranking(state: &AppState) {
         candidates: cached_candidates,
     };
 
-    if let Ok(path) = paths::placement_cache_path() {
-        let tmp = path.with_extension("tmp");
-        if let Ok(raw) = serde_json::to_vec_pretty(&ranking)
-            && std::fs::write(&tmp, &raw).is_ok()
-        {
-            let _ = std::fs::rename(&tmp, &path);
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(path) = paths::placement_cache_path() {
+            let tmp = path.with_extension("tmp");
+            if let Ok(raw) = serde_json::to_vec(&ranking)
+                && std::fs::write(&tmp, &raw).is_ok()
+            {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
-    }
+    })
+    .await;
 }
 
 /// `GET /api/load` — host load and governor status, reniced processes, and recent actions.

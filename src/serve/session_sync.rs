@@ -6,9 +6,17 @@ pub(super) async fn session_manager_loop(state: AppState) {
     interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut last_waits = None;
     let mut machine_resources = None;
+    let mut next_placement_refresh = Instant::now();
     loop {
         interval.tick().await;
-        if let Err(err) = reconcile_fanouts(&state, &mut last_waits, &mut machine_resources).await {
+        if let Err(err) = reconcile_fanouts(
+            &state,
+            &mut last_waits,
+            &mut machine_resources,
+            &mut next_placement_refresh,
+        )
+        .await
+        {
             tracing::warn!("session manager reconcile failed: {err:#}");
         }
     }
@@ -18,6 +26,7 @@ async fn reconcile_fanouts(
     state: &AppState,
     last_waits: &mut Option<Vec<crate::commands::wait::ActiveWait>>,
     machine_resources: &mut Option<crate::sync::machine_resources::FleetResourceHistory>,
+    next_placement_refresh: &mut Instant,
 ) -> Result<()> {
     let refresh_references = {
         let next = state.reference_projection_next_reconcile.lock().await;
@@ -348,7 +357,11 @@ async fn reconcile_fanouts(
         refresh_fleet_endpoint_catalog(state),
         refresh_fleet_mirror(state)
     );
-    update_cached_placement_ranking(state).await;
+    let now = Instant::now();
+    if *next_placement_refresh <= now {
+        *next_placement_refresh = now + COORDINATOR_PLACEMENT_TTL;
+        update_cached_placement_ranking(state).await;
+    }
 
     let peer_sessions = peer_sessions_for_zero_mirror(state).await;
     for record in &peer_sessions {
@@ -386,10 +399,23 @@ async fn reconcile_fanouts(
     Ok(())
 }
 
+struct HashWriter<'a>(&'a mut std::hash::DefaultHasher);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::hash::Hasher::write(self.0, buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn session_record_digest(record: &SessionRecord) -> serde_json::Result<u64> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::hash::{DefaultHasher, Hasher};
     let mut hash = DefaultHasher::new();
-    serde_json::to_vec(record)?.hash(&mut hash);
+    serde_json::to_writer(HashWriter(&mut hash), record)?;
     Ok(hash.finish())
 }
 
@@ -417,22 +443,32 @@ pub(super) async fn write_session_to_sync_if_changed(
     let Ok(digest) = cached_digest.map_or_else(|| session_record_digest(record), Ok) else {
         return state.sync_writer.write_session_upsert(record).await;
     };
-    match serde_json::to_vec(&(
-        digest,
-        state.sync_writer.session_skills_for(record).await,
-        record.roster_hidden,
-        live,
-        crate::session_move::cloud_publish_withheld(&record.id),
-        crate::pause::projection_for_machine(record, &state.machine_id),
-    )) {
-        Ok(bytes) => bytes.hash(&mut hasher),
-        Err(error) => {
-            tracing::warn!(
-                session_id = record.id,
-                "session projection fingerprint failed: {error}"
-            );
-            return state.sync_writer.write_session_upsert(record).await;
-        }
+    let skills = if owned {
+        state.sync_writer.session_skills_for(record).await
+    } else {
+        Vec::new()
+    };
+    let pause = if owned {
+        crate::pause::projection_for_machine(record, &state.machine_id)
+    } else {
+        record.pause
+    };
+    if let Err(error) = serde_json::to_writer(
+        HashWriter(&mut hasher),
+        &(
+            digest,
+            &skills,
+            record.roster_hidden,
+            live,
+            crate::session_move::cloud_publish_withheld(&record.id),
+            pause,
+        ),
+    ) {
+        tracing::warn!(
+            session_id = record.id,
+            "session projection fingerprint failed: {error}"
+        );
+        return state.sync_writer.write_session_upsert(record).await;
     }
     let fingerprint = hasher.finish();
     if state

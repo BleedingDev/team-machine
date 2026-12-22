@@ -526,7 +526,15 @@ impl Monitor {
             if ancestor.ppid > 0 {
                 pending.push(ancestor.ppid);
             }
-            let claimed = crate::process_env::process_claimed_session(pid);
+            let [claimed, env_scheduled, env_launchd] = crate::process_env::process_env_values(
+                pid,
+                [
+                    b"TM_SESSION",
+                    b"TM_SCHEDULED_COMMAND_ID",
+                    b"XPC_SERVICE_NAME",
+                ],
+            )
+            .unwrap_or([None, None, None]);
             if session.is_none() {
                 session = claimed.clone().or_else(|| {
                     records
@@ -542,11 +550,10 @@ impl Monitor {
                 });
             }
             if scheduled_command.is_none() {
-                scheduled_command =
-                    crate::process_env::process_env_value(pid, b"TM_SCHEDULED_COMMAND_ID");
+                scheduled_command = env_scheduled;
             }
             if launchd_job.is_none() {
-                launchd_job = crate::process_env::process_env_value(pid, b"XPC_SERVICE_NAME")
+                launchd_job = env_launchd
                     .filter(|name| name != "0")
                     .or_else(|| jobs.get(&pid).cloned());
             }
