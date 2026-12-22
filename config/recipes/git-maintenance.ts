@@ -218,6 +218,28 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
     // each fetch adds a pack that mostly repeats older ones. index one kind of pack at a time so an ordinary
     // pack never covers a promise, fold the oldest into one pack holding only the copies that index selects,
     // then drop every pack it no longer selects.
+    // a fetch into a partial clone packs every object it links to again while an ordinary pack also holds a
+    // copy, so ordinary packs keep only what no promisor pack has.
+    const objectNames = (name: string) => {
+      const index = readFileSync(join(packDir, name))
+      const start = 8 + 256 * 4
+      const count = index.readUInt32BE(start - 4)
+      return Array.from({ length: count }, (_, i) => index.toString('hex', start + i * 20, start + i * 20 + 20))
+    }
+    const keepOnlyUnpromised = (indexes: string[], names: Set<string>) => {
+      const replaced = indexes.filter(name => ['.keep', '.mtimes'].every(suffix => !names.has(name.slice(0, -4) + suffix)))
+      const unpromised = new Set(replaced.flatMap(objectNames))
+      const total = unpromised.size
+      for (const name of names) {
+        if (name.endsWith('.promisor') && names.has(name.slice(0, -9) + '.idx')) for (const id of objectNames(name.slice(0, -9) + '.idx')) unpromised.delete(id)
+      }
+      if (unpromised.size === total) return
+      const written = run(['-c', 'pack.threads=2', '-c', 'pack.windowMemory=256m', 'pack-objects', '-q', '--non-empty', '--delta-base-offset', join(packDir, 'pack')],
+        [...unpromised].join('\n') + '\n').split('\n').filter(Boolean).map(name => `pack-${name}.idx`)
+      const dropped = new Set(replaced.filter(name => !written.includes(name)))
+      run(['multi-pack-index', 'write', '--no-bitmap', '--stdin-packs'], readdirSync(packDir).filter(name => name.endsWith('.idx') && !dropped.has(name)).join('\n') + '\n')
+      for (const name of dropped) for (const suffix of ['.idx', '.rev', '.pack']) rmSync(join(packDir, name.slice(0, -4) + suffix), { force: true })
+    }
     const compact = () => attempt('duplicate pack compaction', () => {
       const write = ['multi-pack-index', 'write', '--no-bitmap']
       let narrowed = false
@@ -240,6 +262,12 @@ function maintain(repo: string, stateDir: string, lockDir: string, recoveryFloor
         for (const promisor of [true, false]) {
           const before = new Set(readdirSync(packDir))
           const indexes = [...before].filter(name => name.endsWith('.idx') && existsSync(sidecar(name)) === promisor)
+          if (!promisor && partial && now - last('dedupe') >= 24 * hour) {
+            if (giveWay()) return
+            keepOnlyUnpromised(indexes, before)
+            stamp(stampPrefix + 'dedupe')
+            continue
+          }
           if (indexes.length < 2) continue
           if (giveWay()) return
           index(indexes)

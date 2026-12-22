@@ -1,6 +1,6 @@
 import { InviteSheet } from '../access/InviteSheet.native'
 import { joinLink } from '~/features/tm/access/member'
-import { loadSharedLinks, openInvite } from '~/features/tm/access/links.native'
+import { openInvite, startSharedLinks } from '~/features/tm/access/links.native'
 import { useEffect, useState, type ReactNode } from "react";
 import { Linking } from '~/interface/platform/linking'
 import { Alert } from '~/interface/platform/alert'
@@ -102,8 +102,6 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
           hydrateTeamMachineConfig(),
         ]);
         if (cancelled) return;
-        if (!conformanceState) await loadSharedLinks()
-        if (cancelled) return
         const result = await handleUrl(url);
         if (cancelled || result !== "ignored") return;
         const profile = loadConnectionProfile();
@@ -140,6 +138,8 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
       }
     })();
 
+    const stopSharedLinks = conformanceState ? undefined : startSharedLinks()
+
     // Deep-link a notification tap that cold-launched the app. Running after
     // the root navigator mounts lets the overview navigation resolve on the
     // first try; the queued chat intent still survives if navigation is late.
@@ -151,6 +151,7 @@ export function NativeConnectionLinkGate({ children }: { children: ReactNode }) 
     return () => {
       cancelled = true;
       sub();
+      stopSharedLinks?.()
     };
   }, [configureConnection, releaseInitialLoad]);
 

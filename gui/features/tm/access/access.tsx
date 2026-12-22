@@ -10,8 +10,9 @@ export * from './levels'
 const empty: AccessState = { people: [], grants: [], invites: [], revision: 0 }
 const Access = createContext(empty)
 const selfId = (rows: readonly MachineRow[]) => rows.find((row) => row.role === 'self')?.machine_id
+export const useSelfMachineId = () => useTeamMachineMachineRowsSelector(selfId)
 export function AccessProvider({ children }: { children: ReactNode }) {
-  const machine = useTeamMachineMachineRowsSelector(selfId)
+  const machine = useSelfMachineId()
   const { row } = useMachineConfigCatalogRow(machine, undefined)
   return <Access.Provider value={row?.fleet_configuration?.access ?? empty}>{children}</Access.Provider>
 }

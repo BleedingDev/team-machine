@@ -7,9 +7,13 @@ import {
   grantsFor,
   useAccessActions,
   useAccess,
+  useSelfMachineId,
   type AccessLevel,
   type AccessPerson,
 } from '~/features/tm/access/access'
+import { isLive, sessionTitle } from '~/features/tm/sessionView'
+import { useTeamMachineSessionsSelector } from '~/features/tm/store'
+import { useProjects } from '~/features/workspace/useWorkspace'
 import { shareContent } from '~/interface/platform/shareContent'
 import { Alert } from '~/interface/platform/alert'
 import { HostedSymbol } from '../HostedSymbol.native'
@@ -33,17 +37,16 @@ const show = (next: PeopleTarget | null) => {
 export const openPeopleSheet = (next: PeopleTarget) => show(next)
 const closePeopleSheet = () => show(null)
 
-const REMOVE = 'remove'
 const DETAILS = 'details'
+const OFF = 'off'
+const LEVEL_OPTIONS = [{ id: OFF, label: 'Off' }, ...ACCESS_LEVEL_IDS.map((id) => ({ id, label: ACCESS_LEVELS[id].label }))]
 const SECONDARY = { foregroundStyle: systemColor.secondaryLabel } as const
-const ADD_ROW_HEIGHT = 38
 const AVATAR_WIDTH = 30
 const AVATAR_GAP = 12
 const AVATAR = { fontSize: 28, foregroundStyle: systemColor.systemGray, frameWithWidthAndHeightAndAlignment: { width: AVATAR_WIDTH, height: AVATAR_WIDTH, alignment: 'center' } } as const
 const PERSON_ROW_HEIGHT = 44
 const personRow = style({ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: AVATAR_GAP })
 const personRowSpacer = style({ flexGrow: 1 })
-const addLabel = style({ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: AVATAR_GAP })
 
 export function PeopleSheetHost() {
   const open = useSyncExternalStore(subscribe, readTarget)
@@ -77,7 +80,6 @@ function AccessPage({ target, onOpenPerson }: { target: PeopleTarget; onOpenPers
   const invites = state.invites.filter(invite =>
     target.kind === 'project' ? invite.scope === target.id : !invite.scope?.startsWith('project:')
   )
-  const others = state.people.filter((person) => !grants.some((grant) => grant.person === person.id))
   const direct = grants.filter(grant => grant.root === target.id)
   const helpers = direct.some(grant => grant.helpers)
   const names = grants.map((grant) => state.people.find((person) => person.id === grant.person)?.name).filter(Boolean)
@@ -91,24 +93,19 @@ function AccessPage({ target, onOpenPerson }: { target: PeopleTarget; onOpenPers
         target.helpers && !helpers ? `${who} sees everything ${target.title} says, including what it reports from its helpers. Helper chats stay hidden.` : undefined,
         writes ? `Messages go to ${target.title}, which acts with its own permissions on your accounts.` : undefined,
       ].filter(Boolean).join(' ')
-  const add = (action: string) => {
-    if (action === 'invite') {
-      Alert.prompt('Invite Someone New', 'Their name', [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Invite',
-          onPress: (value) => {
-            const name = value?.trim()
-            if (name) void invitePerson(name, target)
-              .then(({ link }) => shareContent({ message: link }))
-              .catch(error => Alert.alert('Could not invite', String(error)))
-          },
+  const invite = () =>
+    Alert.prompt('Invite Someone New', 'Their name', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Invite',
+        onPress: (value) => {
+          const name = value?.trim()
+          if (name) void invitePerson(name, target)
+            .then(({ link }) => shareContent({ message: link }))
+            .catch(error => Alert.alert('Could not invite', String(error)))
         },
-      ])
-      return
-    }
-    setAccess(action, target, 'read')
-  }
+      },
+    ])
   return (
     <Swift.List testID="people-sheet" listStyle="insetGrouped" style={{ flex: 1 }}>
       {invites.map(invite => (
@@ -119,66 +116,48 @@ function AccessPage({ target, onOpenPerson }: { target: PeopleTarget; onOpenPers
           <Swift.Button label="Cancel invitation" buttonRole="destructive" onPress={() => removePerson(invite.id)} />
         </Swift.Section>
       ))}
-      <Swift.Section title="People with access" footer={target.helpers && direct.length ? undefined : note || undefined}>
+      <Swift.Section title="People" footer={target.helpers && direct.length ? undefined : note || undefined}>
         <PersonLabel name="You" detail="Owner" />
-        {grants.map((grant) => {
-          const person = state.people.find((row) => row.id === grant.person)
-          if (!person) return null
-          if (grant.root !== target.id) {
+        {state.people.map((person) => {
+          const grant = grants.find((row) => row.person === person.id)
+          if (grant && grant.root !== target.id) {
             const root = state.grants.find(row => row.target === grant.root && row.person === grant.person)
             return <PersonLabel key={person.id} name={person.name} detail={ACCESS_LEVELS[grant.level].label + ' via ' + root?.title} />
           }
+          const level = LEVEL_OPTIONS.find((option) => option.id === (grant?.level ?? OFF))!
           return (
-            <Swift.Slot key={grant.person} height={PERSON_ROW_HEIGHT}>
+            <Swift.Slot key={person.id} height={PERSON_ROW_HEIGHT}>
               <Swift.Menu
                 testID={`people-sheet-level-${person.id}`}
                 style={{ height: PERSON_ROW_HEIGHT, justifyContent: 'center' }}
-                accessibilityLabel={`${person.name}, ${ACCESS_LEVELS[grant.level].label}`}
+                accessibilityLabel={`${person.name}, ${level.label}`}
                 items={[
-                  ...ACCESS_LEVEL_IDS.map((level) => ({
+                  ...LEVEL_OPTIONS.map((option) => ({
                     type: 'action' as const,
-                    id: level,
-                    title: ACCESS_LEVELS[level].label,
-                    ...(level === grant.level ? { systemImage: 'checkmark' as const } : {}),
+                    id: option.id,
+                    title: option.label,
+                    ...(option === level ? { systemImage: 'checkmark' as const } : {}),
                   })),
                   { type: 'divider' as const, id: 'levels-end' },
-                  { type: 'action' as const, id: DETAILS, title: `About ${person.name.split(' ')[0]}`, systemImage: 'person.crop.circle' as const },
-                  { type: 'action' as const, id: REMOVE, title: 'Remove Access', systemImage: 'minus.circle' as const, role: 'destructive' as const },
+                  { type: 'action' as const, id: DETAILS, title: `All of ${person.name.split(' ')[0]}’s Access`, systemImage: 'person.crop.circle' as const },
                 ]}
                 onAction={(action) => {
                   if (action === DETAILS) onOpenPerson(person.id)
-                  else setAccess(person.id, target, action === REMOVE ? null : (action as AccessLevel))
+                  else setAccess(person.id, target, action === OFF ? null : (action as AccessLevel))
                 }}
               >
                 <div {...personRow}>
                   <HostedSymbol name="person.crop.circle.fill" size={28} color={systemColor.systemGray} box={AVATAR_WIDTH} />
                   <Swift.Text text={person.name} swiftStyle={{ fontSize: 17, foregroundStyle: systemColor.label }} />
                   <div {...personRowSpacer} />
-                  <Swift.Text text={ACCESS_LEVELS[grant.level].label} swiftStyle={{ fontSize: 17, foregroundStyle: systemColor.secondaryLabel }} />
+                  <Swift.Text text={level.label} swiftStyle={{ fontSize: 17, foregroundStyle: systemColor.secondaryLabel }} />
                   <HostedSymbol name="chevron.up.chevron.down" size={12} color={systemColor.tertiaryLabel} box={14} />
                 </div>
               </Swift.Menu>
             </Swift.Slot>
           )
         })}
-        <Swift.Slot height={ADD_ROW_HEIGHT}>
-        <Swift.Menu
-          testID="people-sheet-add"
-          style={{ height: ADD_ROW_HEIGHT, justifyContent: 'center' }}
-          accessibilityLabel="Add People"
-          items={[
-            ...others.map((person) => ({ type: 'action' as const, id: person.id, title: person.name, systemImage: 'person.crop.circle' as const })),
-            { type: 'action' as const, id: 'invite', title: 'Invite Someone New…', systemImage: 'envelope' as const },
-          ]}
-          onAction={add}
-        >
-          {/* a menu trigger hosts views rather than a SwiftUI label, so this rebuilds its symbol and title. */}
-          <div {...addLabel}>
-            <HostedSymbol name="person.badge.plus" size={19} color={systemColor.systemBlue} box={AVATAR_WIDTH} />
-            <Swift.Text text="Add People" swiftStyle={{ fontSize: 17, foregroundStyle: systemColor.systemBlue }} />
-          </div>
-        </Swift.Menu>
-        </Swift.Slot>
+        <Swift.Button testID="people-sheet-add" label="Invite Someone New…" systemImage="person.badge.plus" onPress={invite} />
       </Swift.Section>
       {target.helpers && direct.length ? (
         <Swift.Section footer={note || undefined}>
@@ -189,23 +168,53 @@ function AccessPage({ target, onOpenPerson }: { target: PeopleTarget; onOpenPers
   )
 }
 
+type Shareable = { id: string; title: string }
+const sameItems = (a: readonly Shareable[], b: readonly Shareable[]) =>
+  a.length === b.length && a.every((item, index) => item.id === b[index]!.id && item.title === b[index]!.title)
+
 function PersonPage({ person, onRemoved }: { person: AccessPerson; onRemoved: () => void }) {
   const state = useAccess()
-  const { removePerson } = useAccessActions()
+  const { removePerson, setAccess } = useAccessActions()
+  const machine = useSelfMachineId()
+  const { rows } = useProjects()
   const first = person.name.split(' ')[0]
-  const grants = state.grants.filter(grant =>
-    grant.person === person.id && (grant.root === grant.target || !grant.scope.startsWith('project:'))
+  const bots = useTeamMachineSessionsSelector(
+    ({ rows: sessions }) => sessions
+      .filter((session) => session.agent && session.machine_id === machine && !session.parent_id && isLive(session))
+      .map((session) => ({ id: session.id, title: sessionTitle(session) })),
+    sameItems,
   )
-  return (
-    <Swift.List testID="people-sheet-person" listStyle="insetGrouped" style={{ flex: 1 }}>
-      <Swift.Section title={`${first} can see`} footer={grants.length ? undefined : `${first} can't see anything yet.`}>
-        {grants.map((grant) => (
-          <Swift.LabeledContent key={grant.scope + grant.target} label={grant.target.startsWith('project:') ? grant.title + ' · Project' : grant.title} value={ACCESS_LEVELS[grant.level].label} />
+  const grants = state.grants.filter((grant) => grant.person === person.id && grant.root === grant.target)
+  const projects = rows
+    .filter((project) => project.machine_id === machine)
+    .map((project) => ({ id: `project:${project.project_id}`, title: project.name }))
+  const listed = new Set([...projects, ...bots].map((item) => item.id))
+  const others = grants.filter((grant) => !listed.has(grant.target)).map((grant) => ({ id: grant.target, title: grant.title }))
+  const section = (title: string, items: readonly Shareable[], footer?: string) =>
+    items.length ? (
+      <Swift.Section title={title} footer={footer}>
+        {items.map((item) => (
+          <Swift.Picker
+            key={item.id}
+            label={item.title}
+            selection={grants.find((grant) => grant.target === item.id)?.level ?? OFF}
+            swiftStyle={{ pickerStyle: 'menu' }}
+            onSelectionChange={(next) => {
+              void setAccess(person.id, item, next === OFF ? null : (next as AccessLevel))
+            }}
+          >
+            {LEVEL_OPTIONS.map((level) => (
+              <Swift.Text key={level.id} text={level.label} swiftStyle={{ tag: level.id }} />
+            ))}
+          </Swift.Picker>
         ))}
       </Swift.Section>
-      <Swift.Section title="Starting agents">
-        <Swift.LabeledContent label="Can start agents" value="Off" />
-      </Swift.Section>
+    ) : null
+  return (
+    <Swift.List testID="people-sheet-person" listStyle="insetGrouped" style={{ flex: 1 }}>
+      {section('Projects', projects, `${first} sees every chat in a project you share, including new ones. Earlier messages stay private.`)}
+      {section('Bots', bots)}
+      {section('Chats', others)}
       <Swift.Section>
         <Swift.Button
           label={`Remove ${first}`}

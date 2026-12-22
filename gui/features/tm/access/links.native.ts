@@ -55,21 +55,30 @@ export function connectLink(device: string) {
     () => update(device, { status: 'offline' })))
 }
 
-export function loadSharedLinks() {
-  loading ??= One.SecureStore.getItem(stored, secure).then((value) => {
-    if (!value) return
-    // 1.0.12 kept a single membership
-    const saved: Member | Member[] = JSON.parse(value)
-    links = [saved].flat().map((member) => ({ member, status: 'connecting', chats: [] }))
-    changed()
-    links.forEach((link) => connectLink(link.member.device))
-  }).finally(() => {
-    // iOS drops the streams while the app is in the background
-    One.AppState.subscribe((state) => {
-      if (state === 'active') links.forEach((link) => connectLink(link.member.device))
-    })
+async function readLinks() {
+  const value = await One.SecureStore.getItem(stored, secure)
+  if (!value) return
+  // 1.0.12 kept a single membership
+  const saved: Member | Member[] = JSON.parse(value)
+  links = [saved].flat().map((member) => ({ member, status: 'connecting', chats: [] }))
+  changed()
+}
+
+const loadSharedLinks = () => loading ??= readLinks().catch((error) => {
+  loading = undefined
+  throw error
+})
+
+// iOS drops the streams while the app is in the background, and keeps the saved links unreadable while the phone is locked
+export function startSharedLinks() {
+  const connect = () => void loadSharedLinks().then(
+    () => links.forEach((link) => connectLink(link.member.device)),
+    (error) => console.warn('shared links could not be read', error),
+  )
+  connect()
+  return One.AppState.subscribe((state) => {
+    if (state === 'active') connect()
   })
-  return loading
 }
 
 export async function openInvite(url: string) {
