@@ -32,13 +32,21 @@ struct LaunchCredentials: Codable, Sendable {
       let destination = Bundle.main.object(forInfoDictionaryKey: "OneSecureStoreAccessGroup") as? String,
       source != destination
     else { return }
-    let imported = "TeamMachineFleetConnectionImported"
-    guard !UserDefaults.standard.bool(forKey: imported) else { return }
-
+    // moving to a new iPhone carries the app's settings and only part of its keychain,
+    // so the record of the import stays on this device beside the connection it describes
     let service = "One.SecureStore"
+    let imported = "agentbus.fleet-imported"
+    guard readKeychain(imported, service: service, group: destination) == nil else { return }
+    let recordImport = { storeFleetItem(Data("1".utf8), key: imported, service: service, group: destination) }
+
     let profile = "agentbus.profile"
-    if readKeychain(profile, service: service, group: destination) != nil {
-      UserDefaults.standard.set(true, forKey: imported)
+    let vaultKey = "agentbus.encryption.v1"
+    let vaultService = "dev.tamagui.agentbus.encryption.v1"
+    if readFleetItem(profile, service: service, legacyService: "app", group: destination) != nil,
+      readFleetItem("agentbus.url", service: service, legacyService: "app", group: destination) != nil,
+      readFleetItem(vaultKey, service: vaultService, legacyService: vaultService, group: destination) != nil
+    {
+      _ = recordImport()
       return
     }
     guard
@@ -46,8 +54,6 @@ struct LaunchCredentials: Codable, Sendable {
       let json = try? JSONSerialization.jsonObject(with: savedProfile) as? [String: Any]
     else { return }
 
-    let vaultKey = "agentbus.encryption.v1"
-    let vaultService = "dev.tamagui.agentbus.encryption.v1"
     let vault = readFleetItem(vaultKey, service: vaultService, legacyService: vaultService, group: source)
     if json["cloudEnrollment"] != nil && vault == nil { return }
     if let vault,
@@ -62,9 +68,7 @@ struct LaunchCredentials: Codable, Sendable {
         return
       }
     }
-    if storeFleetItem(savedProfile, key: profile, service: service, group: destination) {
-      UserDefaults.standard.set(true, forKey: imported)
-    }
+    if storeFleetItem(savedProfile, key: profile, service: service, group: destination) { _ = recordImport() }
   }
 
   private nonisolated static func readFleetItem(_ key: String, service: String, legacyService: String, group: String) -> Data? {
@@ -94,11 +98,16 @@ struct LaunchCredentials: Codable, Sendable {
       kSecAttrAccount as String: key,
       kSecAttrService as String: service,
       kSecAttrAccessGroup as String: group,
+    ]
+    let content: [String: Any] = [
       kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
       kSecValueData as String: value,
     ]
-    let status = SecItemAdd(item as CFDictionary, nil)
-    return status == errSecSuccess || status == errSecDuplicateItem
+    let status = SecItemAdd(item.merging(content) { $1 } as CFDictionary, nil)
+    if status == errSecDuplicateItem {
+      return SecItemUpdate(item as CFDictionary, content as CFDictionary) == errSecSuccess
+    }
+    return status == errSecSuccess
   }
 
   private nonisolated static func localDaemonToken(_ environment: [String: String]) -> String {

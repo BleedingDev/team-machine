@@ -143,6 +143,20 @@ func requester(_ question: String) -> String {
   question.components(separatedBy: " would like")[0]
 }
 
+var unansweredPrompts: [String] = []
+
+// a posted click can leave the dialog up, so only a closed window counts as answered.
+func confirmClosed(_ id: Int, _ button: String, _ question: String) {
+  for _ in 0..<20 {
+    guard let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]],
+          visible.contains(where: { $0[kCGWindowNumber as String] as? Int == id }) else { return }
+    usleep(100_000)
+  }
+  let report = "window \(id): left for the user: \(question) (still open after pressing \(button))"
+  unansweredPrompts.append(report)
+  print(report)
+}
+
 func answerFromScreen(window id: Int, bounds: CGRect, question: String) -> Bool {
   let desktop = cua("get_desktop_state", ["session": session, "max_image_dimension": 0])
   guard let capture = desktop["capture_id"] as? String,
@@ -156,6 +170,7 @@ func answerFromScreen(window id: Int, bounds: CGRect, question: String) -> Bool 
     return false
   }
   print("window \(id): allowed: \(visibleQuestion) (screen: \(result["summary"] ?? "no reply"))")
+  confirmClosed(id, "Allow", visibleQuestion)
   return true
 }
 
@@ -221,6 +236,7 @@ func answerKnownPrompt(window id: Int, bounds: CGRect) -> Bool {
     return false
   }
   print("window \(id): pressed \(answer.button): \(answer.question) (screen: \(result["summary"] ?? "no reply"))")
+  confirmClosed(id, answer.button, answer.question)
   return true
 }
 
@@ -238,7 +254,6 @@ let launchServicesPrompts = windows.filter { $0[kCGWindowOwnerName as String] as
 // a reused session reanimates its last click on every inspection; each run owns and removes its cursor.
 let session = "deny-agent-prompts-\(ProcessInfo.processInfo.processIdentifier)"
 var hiddenVolumePrompts: [String] = []
-var unansweredPrompts: [String] = []
 var installPrompts: [Int: String] = [:]
 // cancel doesn't stick when identityservicesd renews a stale identity. never end a shared presenter.
 func endICloudSignIn(_ window: [String: Any]) throws {
