@@ -1,5 +1,4 @@
-import { One } from 'one'
-import { recordToDeviceLog } from './deviceLog'
+import { readBattery, recordToDeviceLog } from './deviceLog'
 import { installRollingProfiler } from './rollingProfiler'
 
 // measures the phone's slow taps and slow growth: how long a chat takes from tap to
@@ -185,10 +184,7 @@ function takeSample() {
   window = { lagMaxMs: 0, over100: 0, over500: 0 }
   samples.push(sample)
   if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES)
-  if (One.platform !== 'ios') return emit('perf.sample', sample)
-  void One.Battery.getPowerState().then(({ batteryLevel, batteryState }) =>
-    emit('perf.sample', { ...sample, battery: Math.round(batteryLevel * 100), batteryState })
-  )
+  void readBattery().then((battery) => emit('perf.sample', { ...sample, ...battery }))
 }
 
 function measureOpenLag(now: number) {

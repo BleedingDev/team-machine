@@ -16,6 +16,7 @@ export type DeviceLogInputEvent = {
 
 export function recordToDeviceLog(_event: DeviceLogInputEvent): void {}
 export function requestDeviceLogUpload(): void {}
+export const readBattery = (): Promise<Record<string, unknown>> => Promise.resolve({})
 
 export function setDeviceLogUploadTarget(_baseUrl: string, _token?: string, _pin?: string) {
   return () => {}

@@ -449,3 +449,8 @@ async function uploadPending(target: UploadTarget, live: boolean): Promise<void>
 }
 
 void hydrate()
+
+export async function readBattery(): Promise<Record<string, unknown>> {
+  const { batteryLevel, batteryState } = await One.Battery.getPowerState()
+  return { battery: Math.round(batteryLevel * 100), batteryState }
+}

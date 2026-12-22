@@ -315,7 +315,8 @@ export async function placePhoneJob(sources: PhoneSources, stateDir: string, log
     writeSync(log, `Phone placement selected ${host.label} for ${build ? 'native build and sign' : 'generate and typecheck'} (${cores} cores)\n`)
     const child = Bun.spawn([
       'tm', 'run', '--machine', host.label, '--cwd', '/', '--window', 'heavy', '--cores', String(cores),
-      '--wait', '--wait-timeout', '5m', '--max', build ? '40m' : '10m',
+      // a cold build on two cores compiles every Swift file for the phone and again for the boot smoke: about 55 minutes
+      '--wait', '--wait-timeout', '5m', '--max', build ? '60m' : '10m',
       ...(build ? ['--param', 'profile=phone-build'] : []), '--stdin', '--',
       'bun', '--no-env-file', 'run', '-', JSON.stringify(job),
     ], { stdin: Buffer.from(code), stdout: 'pipe', stderr: log })
