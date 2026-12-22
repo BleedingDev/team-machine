@@ -48,71 +48,122 @@ fn is_sha40(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn required_sha(value: &serde_json::Value, name: &str) -> Result<String> {
-    match value.as_str() {
-        Some(s) if is_sha40(s) => Ok(s.to_string()),
-        _ => bail!("source identity {name} must be a full commit sha"),
+fn validate_sha40(value: &str, name: &str) -> Result<Box<str>> {
+    if is_sha40(value) {
+        Ok(value.into())
+    } else {
+        bail!("source identity {name} must be a full commit sha")
     }
 }
 
-fn read_checked(value: &serde_json::Value) -> Result<Option<IdentityChecked>> {
-    if value.is_null() {
-        return Ok(None);
+fn validate_optional_sha40(value: Option<String>, name: &str) -> Result<Option<Box<str>>> {
+    match value {
+        None => Ok(None),
+        Some(sha) => validate_sha40(&sha, name).map(Some),
     }
-    let obj = value
-        .as_object()
-        .context("identity checked range must be an object")?;
-    Ok(Some(IdentityChecked {
-        base: required_sha(
-            obj.get("base").unwrap_or(&serde_json::Value::Null),
-            "checked.base",
-        )?,
-        head: required_sha(
-            obj.get("head").unwrap_or(&serde_json::Value::Null),
-            "checked.head",
-        )?,
-    }))
 }
 
-fn read_ticket(value: &serde_json::Value, index: usize) -> Result<IdentityTicket> {
-    let obj = value
-        .as_object()
-        .with_context(|| format!("identity ticket {index} must be an object"))?;
-    let status = obj
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    if !matches!(status, "landed" | "refused") {
-        bail!("identity ticket {index}.status is invalid");
+#[derive(serde::Deserialize)]
+struct RawPair {
+    original: String,
+    landed: String,
+    kind: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChecked {
+    base: String,
+    head: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RawTicket {
+    ticket: String,
+    #[serde(default)]
+    source: Option<String>,
+    status: String,
+    mode: String,
+    #[serde(default)]
+    landed: Option<String>,
+    pairs: Vec<RawPair>,
+    #[serde(default)]
+    checked: Option<RawChecked>,
+    #[serde(default)]
+    receipt: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawPublication {
+    schema: String,
+    at: String,
+    #[serde(default)]
+    previous: Option<String>,
+    #[serde(rename = "previousMain")]
+    previous_main: String,
+    main: String,
+    retained: Vec<String>,
+    tickets: Vec<RawTicket>,
+}
+
+fn validate_pair(raw: RawPair, index: usize) -> Result<IdentityPair> {
+    let kind = match raw.kind.as_str() {
+        "ancestry" => "ancestry",
+        "squash" => "squash",
+        "content" => "content",
+        "replay" => "replay",
+        _ => bail!("identity pair {index}.kind is not a landing mode"),
+    };
+    Ok(IdentityPair {
+        original: validate_sha40(&raw.original, &format!("pair {index}.original"))?,
+        landed: validate_sha40(&raw.landed, &format!("pair {index}.landed"))?,
+        kind,
+    })
+}
+
+fn validate_checked(raw: Option<RawChecked>) -> Result<Option<IdentityChecked>> {
+    match raw {
+        None => Ok(None),
+        Some(checked) => Ok(Some(IdentityChecked {
+            base: validate_sha40(&checked.base, "checked.base")?,
+            head: validate_sha40(&checked.head, "checked.head")?,
+        })),
     }
-    let mode = obj.get("mode").and_then(|v| v.as_str()).unwrap_or_default();
-    if mode != "refused"
-        && !matches!(
-            mode,
-            "ancestry" | "fast-forward" | "squash" | "merge" | "content" | "replay"
-        )
+}
+
+fn validate_ticket(raw: RawTicket, index: usize) -> Result<IdentityTicket> {
+    let status = match raw.status.as_str() {
+        "landed" => "landed",
+        "refused" => "refused",
+        _ => bail!("identity ticket {index}.status is invalid"),
+    };
+    let mode = match raw.mode.as_str() {
+        "refused" => "refused",
+        "ancestry" => "ancestry",
+        "fast-forward" => "fast-forward",
+        "squash" => "squash",
+        "merge" => "merge",
+        "content" => "content",
+        "replay" => "replay",
+        _ => bail!("identity ticket {index}.mode is invalid"),
+    };
+    let mut pairs = Vec::with_capacity(raw.pairs.len());
+    for (pair_index, pair) in raw.pairs.into_iter().enumerate() {
+        pairs.push(validate_pair(pair, pair_index)?);
+    }
     {
-        bail!("identity ticket {index}.mode is invalid");
-    }
-    let pairs_value = obj.get("pairs").unwrap_or(&serde_json::Value::Null);
-    let pairs_raw = pairs_value
-        .as_array()
-        .with_context(|| format!("identity ticket {index}.pairs must be an array"))?;
-    let mut seen: HashMap<String, String> = HashMap::new();
-    let mut pairs = Vec::with_capacity(pairs_raw.len());
-    for (pair_index, pair) in pairs_raw.iter().enumerate() {
-        let parsed = read_pair(pair, pair_index)?;
-        if let Some(previous) = seen.get(&parsed.original)
-            && *previous != parsed.landed
-        {
-            bail!(
-                "identity ticket {index} maps {} to both {previous} and {}",
-                parsed.original,
-                parsed.landed
-            );
+        let mut seen: HashMap<&str, &str> = HashMap::with_capacity(pairs.len());
+        for parsed in &pairs {
+            if let Some(&previous) = seen.get(&*parsed.original)
+                && previous != &*parsed.landed
+            {
+                bail!(
+                    "identity ticket {index} maps {} to both {previous} and {}",
+                    parsed.original,
+                    parsed.landed
+                );
+            }
+            seen.insert(&parsed.original, &parsed.landed);
         }
-        seen.insert(parsed.original.clone(), parsed.landed.clone());
-        pairs.push(parsed);
     }
     if status == "landed" && pairs.is_empty() {
         bail!("landed identity ticket {index} has no pairs");
@@ -120,101 +171,74 @@ fn read_ticket(value: &serde_json::Value, index: usize) -> Result<IdentityTicket
     if status == "refused" && !pairs.is_empty() {
         bail!("refused identity ticket {index} must not carry pairs");
     }
-    let null = serde_json::Value::Null;
-    let landed = optional_sha(
-        obj.get("landed").unwrap_or(&null),
-        &format!("ticket {index}.landed"),
-    )?;
+    let landed = validate_optional_sha40(raw.landed, &format!("ticket {index}.landed"))?;
     if status == "landed" && landed.is_none() {
         bail!("landed identity ticket {index} has no landed commit");
     }
-    let source = optional_sha(
-        obj.get("source").unwrap_or(&null),
-        &format!("ticket {index}.source"),
-    )?;
+    let source = validate_optional_sha40(raw.source, &format!("ticket {index}.source"))?;
     if status == "landed" && source.is_none() {
         bail!("landed identity ticket {index} has no source");
     }
-    let ticket = obj
-        .get("ticket")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .with_context(|| format!("identity ticket {index}.ticket must be a non-empty string"))?;
+    if raw.ticket.is_empty() {
+        bail!("identity ticket {index}.ticket must be a non-empty string");
+    }
     Ok(IdentityTicket {
-        ticket: ticket.to_string(),
+        ticket: raw.ticket.into_boxed_str(),
         source,
-        status: status.to_string(),
-        mode: mode.to_string(),
+        status,
+        mode,
         landed,
-        pairs,
-        checked: read_checked(obj.get("checked").unwrap_or(&null))?,
-        receipt: optional_sha(
-            obj.get("receipt").unwrap_or(&null),
-            &format!("ticket {index}.receipt"),
-        )?,
+        pairs: pairs.into_boxed_slice(),
+        checked: validate_checked(raw.checked)?,
+        receipt: validate_optional_sha40(raw.receipt, &format!("ticket {index}.receipt"))?,
+    })
+}
+
+fn validate_publication(raw: RawPublication) -> Result<IdentityPublication> {
+    if raw.schema != SOURCE_IDENTITY_SCHEMA {
+        bail!("source identity schema is not recognized");
+    }
+    if raw.at.is_empty() {
+        bail!("source identity time is invalid");
+    }
+    let previous = validate_optional_sha40(raw.previous, "identity previous")?;
+    let mut retained = Vec::with_capacity(raw.retained.len());
+    for (index, sha) in raw.retained.into_iter().enumerate() {
+        retained.push(validate_sha40(&sha, &format!("retained {index}"))?);
+    }
+    let mut tickets = Vec::with_capacity(raw.tickets.len());
+    for (index, ticket) in raw.tickets.into_iter().enumerate() {
+        tickets.push(validate_ticket(ticket, index)?);
+    }
+    {
+        let mut seen_tickets = HashSet::with_capacity(tickets.len());
+        for parsed in &tickets {
+            if !seen_tickets.insert(&*parsed.ticket) {
+                bail!("duplicate identity ticket {}", parsed.ticket);
+            }
+        }
+    }
+    Ok(IdentityPublication {
+        at: raw.at.into_boxed_str(),
+        previous,
+        previous_main: validate_sha40(&raw.previous_main, "identity previousMain")?,
+        main: validate_sha40(&raw.main, "identity main")?,
+        retained: retained.into_boxed_slice(),
+        tickets: tickets.into_boxed_slice(),
     })
 }
 
 /// Validate one record body exactly like the owning reader: schema, shas,
 /// ticket rules, intra-publication conflicts. Anything else fails closed.
 fn read_publication(raw: &str) -> Result<IdentityPublication> {
-    let value: serde_json::Value =
-        serde_json::from_str(raw).context("source identity record is not JSON")?;
-    let obj = value
-        .as_object()
-        .context("source identity record must be an object")?;
-    if obj.get("schema").and_then(|v| v.as_str()) != Some(SOURCE_IDENTITY_SCHEMA) {
-        bail!("source identity schema is not recognized");
-    }
-    let at = obj
-        .get("at")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .context("source identity time is invalid")?;
-    let null = serde_json::Value::Null;
-    let previous_value = obj.get("previous").unwrap_or(&null);
-    let previous = if previous_value.is_null() {
-        None
-    } else {
-        Some(required_sha(previous_value, "identity previous")?)
-    };
-    let retained_value = obj.get("retained").unwrap_or(&null);
-    let retained_raw = retained_value
-        .as_array()
-        .context("identity retained objects must be an array")?;
-    let mut retained = Vec::with_capacity(retained_raw.len());
-    for (index, sha) in retained_raw.iter().enumerate() {
-        retained.push(required_sha(sha, &format!("retained {index}"))?);
-    }
-    let tickets_value = obj.get("tickets").unwrap_or(&null);
-    let tickets_raw = tickets_value
-        .as_array()
-        .context("identity tickets must be an array")?;
-    let mut seen_tickets = HashSet::new();
-    let mut tickets = Vec::with_capacity(tickets_raw.len());
-    for (index, ticket) in tickets_raw.iter().enumerate() {
-        let parsed = read_ticket(ticket, index)?;
-        if !seen_tickets.insert(parsed.ticket.clone()) {
-            bail!("duplicate identity ticket {}", parsed.ticket);
-        }
-        tickets.push(parsed);
-    }
-    Ok(IdentityPublication {
-        at: at.to_string(),
-        previous,
-        previous_main: required_sha(
-            obj.get("previousMain").unwrap_or(&null),
-            "identity previousMain",
-        )?,
-        main: required_sha(obj.get("main").unwrap_or(&null), "identity main")?,
-        retained,
-        tickets,
-    })
+    let parsed: RawPublication =
+        serde_json::from_str(raw).context("source identity record is not valid")?;
+    validate_publication(parsed)
 }
 
 fn verify_chain(entries: &[Entry]) -> Result<()> {
     for window in entries.windows(2) {
-        if window[1].publication.previous.as_deref() != Some(window[0].sha.as_str()) {
+        if window[1].publication.previous.as_deref() != Some(&*window[0].sha) {
             bail!(
                 "source identity chain is broken at {}",
                 &window[1].sha[..10.min(window[1].sha.len())]
@@ -239,7 +263,7 @@ fn verify_root(entries: &[Entry]) -> Result<()> {
 /// refuses a cache whose newest record is older than its head: a rooted but truncated cache that retains the current head must reload, mirroring the owning reader, which requires the newest entry to equal the loaded head.
 fn verify_head(entries: &[Entry], head: &str) -> Result<()> {
     match entries.last() {
-        Some(newest) if newest.sha == head => Ok(()),
+        Some(newest) if &*newest.sha == head => Ok(()),
         Some(newest) => bail!(
             "source identity head {} is newer than its newest cached record {}",
             &head[..10.min(head.len())],
@@ -279,17 +303,24 @@ fn is_ancestor_cached(repo: &Path, ancestor: &str, tip: &str) -> Result<bool> {
         return Ok(hit);
     }
     let found = is_ancestor(repo, ancestor, tip)?;
-    ancestor_memo()
-        .lock()
-        .expect("ancestor memo")
-        .insert(key, found);
+    let mut memo = ancestor_memo().lock().expect("ancestor memo");
+    if memo.len() >= ANCESTOR_MEMO_MAX {
+        memo.clear();
+    }
+    memo.insert(key, found);
     Ok(found)
 }
+
+const ANCESTOR_MEMO_MAX: usize = 16_384;
+const PROCESS_CACHE_MAX: usize = 8;
+const REPO_SHAPE_CACHE_MAX: usize = 256;
+const CUTOFF_CACHE_MAX: usize = 256;
+const REFUSAL_CACHE_MAX: usize = 64;
 
 /// whether one publication may contribute mappings for a checkout tip: a record counts only when its published main sits behind the tip, and a counted record whose previous main sits outside its own main is refused. graph errors refuse; unreadable ancestry never silently excludes.
 fn record_authority(repo: &Path, entry: &Entry, tip: &str) -> RecordAuthority {
     let publication = &entry.publication;
-    let main_selected = if publication.main == tip {
+    let main_selected = if &*publication.main == tip {
         true
     } else {
         match is_ancestor_cached(repo, &publication.main, tip) {
@@ -535,7 +566,7 @@ fn read_segment(
                 .with_context(|| format!("unreadable source identity record {sha}"))?;
             let root = publication.previous.is_none();
             out.push(Entry {
-                sha: sha.clone(),
+                sha: sha.as_str().into(),
                 publication,
             });
             if root {
@@ -544,8 +575,9 @@ fn read_segment(
         }
         next = out
             .last()
-            .and_then(|entry| entry.publication.previous.clone())
-            .filter(|previous| Some(previous.as_str()) != cached_head);
+            .and_then(|entry| entry.publication.previous.as_deref())
+            .filter(|previous| Some(*previous) != cached_head)
+            .map(str::to_string);
     }
     Ok(out)
 }
@@ -573,8 +605,8 @@ pub struct OriginalIdentity {
 /// validated chain with both lookup directions. successive records fold into aliases: an original resolves through every later rewrite to its newest landed commit. lookups walk records newest-first with a per-record authority check, so one implementation serves the structural unit tests and the checkout-scoped readers.
 #[derive(Debug, Clone)]
 pub struct SourceIdentityIndex {
-    head: String,
-    entries: Vec<Entry>,
+    head: Box<str>,
+    entries: Box<[Entry]>,
 }
 
 impl SourceIdentityIndex {
@@ -584,46 +616,48 @@ impl SourceIdentityIndex {
     /// Disagreeing rewrites and alias cycles refuse the chain.
     fn build(head: String, entries: Vec<Entry>) -> Result<Self> {
         verify_chain(&entries)?;
-        let mut direct: HashMap<String, (String, String)> = HashMap::new();
-        for entry in &entries {
-            for ticket in &entry.publication.tickets {
-                for pair in &ticket.pairs {
-                    if let Some((landed, record)) = direct.get(&pair.original)
-                        && *landed != pair.landed
-                        && *record == entry.sha
-                    {
-                        if *landed == pair.original {
-                            continue;
+        {
+            let mut direct: HashMap<&str, (&str, &str)> = HashMap::new();
+            for entry in &entries {
+                for ticket in &entry.publication.tickets {
+                    for pair in &ticket.pairs {
+                        if let Some(&(landed, record)) = direct.get(&*pair.original)
+                            && landed != &*pair.landed
+                            && record == &*entry.sha
+                        {
+                            if landed == &*pair.original {
+                                continue;
+                            }
+                            if pair.landed != pair.original {
+                                bail!(
+                                    "conflicting identity for {} in {}",
+                                    pair.original,
+                                    &entry.sha[..10.min(entry.sha.len())]
+                                );
+                            }
                         }
-                        if pair.landed != pair.original {
-                            bail!(
-                                "conflicting identity for {} in {}",
-                                pair.original,
-                                &entry.sha[..10.min(entry.sha.len())]
-                            );
-                        }
+                        direct.insert(&pair.original, (&pair.landed, &entry.sha));
                     }
-                    direct.insert(
-                        pair.original.clone(),
-                        (pair.landed.clone(), entry.sha.clone()),
-                    );
+                }
+            }
+            for &original in direct.keys() {
+                let mut terminal = direct[original].0;
+                let mut seen = HashSet::from([original]);
+                while let Some(&(landed, _)) = direct.get(terminal) {
+                    if landed == terminal {
+                        break;
+                    }
+                    if !seen.insert(landed) {
+                        bail!("cyclic source identity for {original}");
+                    }
+                    terminal = landed;
                 }
             }
         }
-        for original in direct.keys() {
-            let mut terminal = direct[original].0.clone();
-            let mut seen = HashSet::from([original.clone()]);
-            while let Some((landed, _)) = direct.get(&terminal) {
-                if *landed == terminal {
-                    break;
-                }
-                if !seen.insert(terminal.clone()) {
-                    bail!("cyclic source identity for {original}");
-                }
-                terminal = landed.clone();
-            }
-        }
-        Ok(Self { head, entries })
+        Ok(Self {
+            head: head.into_boxed_str(),
+            entries: entries.into_boxed_slice(),
+        })
     }
 
     /// Structural lookup for unit tests: every record contributes, every
@@ -662,8 +696,8 @@ fn find_hop<'a>(
             .tickets
             .iter()
             .flat_map(|ticket| ticket.pairs.iter().map(move |pair| (ticket, pair)))
-            .filter(|(_, pair)| pair.original == original)
-            .max_by_key(|(_, pair)| pair.landed == original)
+            .filter(|(_, pair)| &*pair.original == original)
+            .max_by_key(|(_, pair)| &*pair.landed == original)
         else {
             continue;
         };
@@ -706,18 +740,18 @@ fn walk_original(
             break;
         };
         if first.is_none() {
-            first = Some((ticket.ticket.clone(), entry.sha.clone()));
+            first = Some((ticket.ticket.to_string(), entry.sha.to_string()));
         }
-        kind = pair.kind.clone();
-        if pair.landed == current {
+        kind = pair.kind.to_string();
+        if pair.landed.as_ref() == current {
             landings.push(current.clone());
             break;
         }
-        if !seen.insert(pair.landed.clone()) {
+        if !seen.insert(pair.landed.to_string()) {
             return None;
         }
-        landings.push(pair.landed.clone());
-        current = pair.landed.clone();
+        landings.push(pair.landed.to_string());
+        current = pair.landed.to_string();
     }
     let (ticket, record) = first?;
     let terminal = landings.pop()?;
@@ -738,22 +772,22 @@ fn walk_original(
 /// rewrite aliases, the original itself, and each included ticket carrier.
 /// A refused record on a candidate's own path drops that candidate; other
 /// candidates still answer.
-fn collect_landed(
-    entries: &[Entry],
+fn collect_landed<'a>(
+    entries: &'a [Entry],
     landed: &str,
     authority: &dyn Fn(&Entry) -> RecordAuthority,
     terminal_ok: &dyn Fn(&str) -> bool,
 ) -> Vec<OriginalIdentity> {
-    let mut authorities: HashMap<String, RecordAuthority> = HashMap::new();
-    let mut authorized = |entry: &Entry| {
+    let mut authorities: HashMap<&str, RecordAuthority> = HashMap::new();
+    let mut authorized = |entry: &'a Entry| {
         *authorities
-            .entry(entry.sha.clone())
+            .entry(&entry.sha)
             .or_insert_with(|| authority(entry))
     };
     // seed originals from included records, newest-first for determinism.
-    let mut seeds: Vec<String> = Vec::new();
-    let mut seen_seed: HashSet<String> = HashSet::new();
-    let mut carriers: Vec<(String, String)> = Vec::new();
+    let mut seeds: Vec<&str> = Vec::new();
+    let mut seen_seed: HashSet<&str> = HashSet::new();
+    let mut carriers: Vec<(&str, &str)> = Vec::new();
     for entry in entries.iter().rev() {
         if authorized(entry) != RecordAuthority::Included {
             continue;
@@ -761,13 +795,13 @@ fn collect_landed(
         for ticket in &entry.publication.tickets {
             if let Some(carrier) = ticket.landed.as_deref() {
                 for pair in &ticket.pairs {
-                    carriers.push((carrier.to_string(), pair.original.clone()));
+                    carriers.push((carrier, &pair.original));
                 }
             }
             for pair in &ticket.pairs {
-                for seed in [&pair.original, &pair.landed] {
-                    if seen_seed.insert((*seed).clone()) {
-                        seeds.push((*seed).clone());
+                for seed in [&*pair.original, &*pair.landed] {
+                    if seen_seed.insert(seed) {
+                        seeds.push(seed);
                     }
                 }
             }
@@ -775,7 +809,7 @@ fn collect_landed(
     }
     let mut out = Vec::new();
     let mut seen_original: HashSet<String> = HashSet::new();
-    for seed in &seeds {
+    for seed in seeds {
         let Some(found) = walk_original(entries, seed, authority, terminal_ok) else {
             continue;
         };
@@ -787,7 +821,7 @@ fn collect_landed(
             || found.original == landed;
         let carried = carriers
             .iter()
-            .any(|(carrier, original)| carrier == landed && *original == found.original);
+            .any(|&(carrier, original)| carrier == landed && original == found.original);
         if touches || carried {
             out.push(found);
         }
@@ -795,74 +829,46 @@ fn collect_landed(
     out
 }
 
-fn optional_sha(value: &serde_json::Value, name: &str) -> Result<Option<String>> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    required_sha(value, name).map(Some)
-}
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IdentityPair {
-    pub original: String,
-    pub landed: String,
-    pub kind: String,
+    pub original: Box<str>,
+    pub landed: Box<str>,
+    pub kind: &'static str,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IdentityChecked {
-    pub base: String,
-    pub head: String,
+    pub base: Box<str>,
+    pub head: Box<str>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IdentityTicket {
-    pub ticket: String,
-    pub source: Option<String>,
-    pub status: String,
-    pub mode: String,
-    pub landed: Option<String>,
-    pub pairs: Vec<IdentityPair>,
+    pub ticket: Box<str>,
+    pub source: Option<Box<str>>,
+    pub status: &'static str,
+    pub mode: &'static str,
+    pub landed: Option<Box<str>>,
+    pub pairs: Box<[IdentityPair]>,
     pub checked: Option<IdentityChecked>,
-    pub receipt: Option<String>,
+    pub receipt: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IdentityPublication {
-    pub at: String,
-    pub previous: Option<String>,
+    pub at: Box<str>,
+    pub previous: Option<Box<str>>,
     #[serde(rename = "previousMain")]
-    pub previous_main: String,
-    pub main: String,
-    pub retained: Vec<String>,
-    pub tickets: Vec<IdentityTicket>,
+    pub previous_main: Box<str>,
+    pub main: Box<str>,
+    pub retained: Box<[Box<str>]>,
+    pub tickets: Box<[IdentityTicket]>,
 }
 
 #[derive(Debug, Clone)]
 struct Entry {
-    sha: String,
+    sha: Box<str>,
     publication: IdentityPublication,
-}
-
-fn read_pair(value: &serde_json::Value, index: usize) -> Result<IdentityPair> {
-    let obj = value
-        .as_object()
-        .with_context(|| format!("identity pair {index} must be an object"))?;
-    let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or_default();
-    if !matches!(kind, "ancestry" | "squash" | "content" | "replay") {
-        bail!("identity pair {index}.kind is not a landing mode");
-    }
-    Ok(IdentityPair {
-        original: required_sha(
-            obj.get("original").unwrap_or(&serde_json::Value::Null),
-            &format!("pair {index}.original"),
-        )?,
-        landed: required_sha(
-            obj.get("landed").unwrap_or(&serde_json::Value::Null),
-            &format!("pair {index}.landed"),
-        )?,
-        kind: kind.to_string(),
-    })
 }
 
 /// The identity head: the exact ref, never HEAD or a guess. `None` when this
@@ -956,10 +962,13 @@ fn head_and_tip(repo: &Path) -> (Option<String>, Option<String>) {
         return hit;
     }
     let shaped = (identity_head_uncached(repo), selected_tip_uncached(repo));
-    repo_shape_cache()
+    let mut cache = repo_shape_cache()
         .lock()
-        .expect("source identity shape cache")
-        .insert(key, shaped.clone());
+        .expect("source identity shape cache");
+    if cache.len() >= REPO_SHAPE_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, shaped.clone());
     shaped
 }
 
@@ -996,7 +1005,7 @@ fn cutoff_for_tip(repo: &Path, head: &str, entries: &[Entry], tip: &str) -> Opti
     }
     let mut cutoff = None;
     for (index, entry) in entries.iter().enumerate().rev() {
-        if entry.publication.main == tip {
+        if &*entry.publication.main == tip {
             cutoff = Some(index);
             break;
         }
@@ -1005,10 +1014,11 @@ fn cutoff_for_tip(repo: &Path, head: &str, entries: &[Entry], tip: &str) -> Opti
             break;
         }
     }
-    cutoff_cache()
-        .lock()
-        .expect("source identity cutoff cache")
-        .insert(key, cutoff);
+    let mut cache = cutoff_cache().lock().expect("source identity cutoff cache");
+    if cache.len() >= CUTOFF_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, cutoff);
     cutoff
 }
 
@@ -1035,28 +1045,62 @@ fn refusal_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn store_process_cache(common: &str, shared: std::sync::Arc<SourceIdentityIndex>) {
+    let mut cache = process_cache().lock().expect("source identity cache");
+    if cache.len() >= PROCESS_CACHE_MAX && !cache.contains_key(common) {
+        cache.clear();
+    }
+    cache.insert(common.to_string(), shared);
+}
+
 fn load_full_uncached(
     repo: &Path,
     head: &str,
     common: &str,
-    key: String,
+    refusal_key: String,
     fetch_blobs: Option<&FetchRecordBlobs<'_>>,
 ) -> Result<std::sync::Arc<SourceIdentityIndex>> {
-    if let Some(hit) = process_cache()
+    // key by repository common dir (not head) so advancing source-identity refs
+    // replace the previous snapshot in place instead of leaking one full index per landing.
+    let cached = process_cache()
         .lock()
         .expect("source identity cache")
-        .get(&key)
-        .filter(|index| index.head == head)
-        .cloned()
-    {
-        return Ok(hit);
+        .get(common)
+        .cloned();
+    if let Some(hit) = cached {
+        if &*hit.head == head {
+            return Ok(hit);
+        }
+        // extend the verified in-memory prefix directly when head moved forward,
+        // avoiding a 20+ MB disk reread on every landing.
+        let segment = match read_segment(repo, head, Some(&hit.head), fetch_blobs) {
+            Ok(segment) => Some(segment),
+            Err(error) if error.is::<RecordFetchError>() => return Err(error),
+            Err(_) => None,
+        };
+        if let Some(segment) = segment
+            && segment
+                .last()
+                .and_then(|oldest| oldest.publication.previous.as_deref())
+                == Some(&*hit.head)
+        {
+            let mut combined = Vec::with_capacity(hit.entries.len() + segment.len());
+            combined.extend(hit.entries.iter().cloned());
+            combined.extend(segment.into_iter().rev());
+            if verify_chain(&combined).is_ok()
+                && verify_root(&combined).is_ok()
+                && let Ok(index) = SourceIdentityIndex::build(head.to_string(), combined)
+            {
+                write_cache(common, &index);
+                let shared = std::sync::Arc::new(index);
+                store_process_cache(common, shared.clone());
+                return Ok(shared);
+            }
+        }
     }
     if let Some(index) = read_cached(repo, head, fetch_blobs)? {
         let shared = std::sync::Arc::new(index);
-        process_cache()
-            .lock()
-            .expect("source identity cache")
-            .insert(key, shared.clone());
+        store_process_cache(common, shared.clone());
         return Ok(shared);
     }
     let mut entries = read_segment(repo, head, None, fetch_blobs)?;
@@ -1065,26 +1109,33 @@ fn load_full_uncached(
     let index = match SourceIdentityIndex::build(head.to_string(), entries) {
         Ok(index) => index,
         Err(error) => {
-            refusal_cache()
+            let mut refusals = refusal_cache()
                 .lock()
-                .expect("source identity refusal cache")
-                .insert(key, format!("{error:#}"));
+                .expect("source identity refusal cache");
+            if refusals.len() >= REFUSAL_CACHE_MAX {
+                refusals.clear();
+            }
+            refusals.insert(refusal_key, format!("{error:#}"));
             return Err(error);
         }
     };
     write_cache(common, &index);
     let shared = std::sync::Arc::new(index);
-    process_cache()
-        .lock()
-        .expect("source identity cache")
-        .insert(key, shared.clone());
+    store_process_cache(common, shared.clone());
     Ok(shared)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CacheEntry {
+#[derive(serde::Deserialize)]
+struct RawCacheEntry {
     sha: String,
-    publication: serde_json::Value,
+    publication: RawPublication,
+}
+
+#[derive(serde::Deserialize)]
+struct RawCacheFile {
+    schema: String,
+    head: String,
+    entries: Vec<RawCacheEntry>,
 }
 
 /// Read the on-disk cache: exact head, every record revalidated, chain and
@@ -1103,37 +1154,25 @@ fn read_cached(
         Ok(bytes) => bytes,
         Err(_) => return Ok(None),
     };
-    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
+    let parsed: RawCacheFile = match serde_json::from_slice(&bytes) {
+        Ok(parsed) => parsed,
         Err(_) => return Ok(None),
     };
-    let obj = match value.as_object() {
-        Some(obj) => obj,
-        None => return Ok(None),
-    };
-    if obj.get("schema").and_then(|v| v.as_str()) != Some(SOURCE_IDENTITY_CACHE_SCHEMA) {
+    if parsed.schema != SOURCE_IDENTITY_CACHE_SCHEMA {
         return Ok(None);
     }
-    let cached_head = obj.get("head").and_then(|v| v.as_str()).unwrap_or_default();
-    let raw_entries = match obj.get("entries").and_then(|v| v.as_array()) {
-        Some(entries) => entries,
-        None => return Ok(None),
-    };
-    let mut entries = Vec::with_capacity(raw_entries.len());
-    for raw in raw_entries {
-        let parsed: CacheEntry = match serde_json::from_value(raw.clone()) {
-            Ok(parsed) => parsed,
-            Err(_) => return Ok(None),
-        };
-        if !is_sha40(&parsed.sha) {
+    let cached_head = parsed.head;
+    let mut entries = Vec::with_capacity(parsed.entries.len());
+    for raw in parsed.entries {
+        if !is_sha40(&raw.sha) {
             return Ok(None);
         }
-        let publication = match read_publication(&parsed.publication.to_string()) {
+        let publication = match validate_publication(raw.publication) {
             Ok(publication) => publication,
             Err(_) => return Ok(None),
         };
         entries.push(Entry {
-            sha: parsed.sha,
+            sha: raw.sha.into_boxed_str(),
             publication,
         });
     }
@@ -1154,7 +1193,7 @@ fn read_cached(
         return Ok(Some(index));
     }
     // head moved: the cached prefix only holds when the new segment connects.
-    let segment = match read_segment(repo, head, Some(cached_head), fetch_blobs) {
+    let segment = match read_segment(repo, head, Some(&cached_head), fetch_blobs) {
         Ok(segment) => segment,
         Err(error) if error.is::<RecordFetchError>() => return Err(error),
         Err(_) => return Ok(None),
@@ -1162,7 +1201,7 @@ fn read_cached(
     let Some(oldest) = segment.last() else {
         return Ok(None);
     };
-    if oldest.publication.previous.as_deref() != Some(cached_head) {
+    if oldest.publication.previous.as_deref() != Some(cached_head.as_str()) {
         return Ok(None);
     }
     // cached prefix is oldest-first; the new segment arrives newest-first.
@@ -1179,19 +1218,45 @@ fn read_cached(
     Ok(Some(index))
 }
 
-/// one cache entry: the record exactly as `read_publication` validates it. the schema rides along because revalidation requires it and `IdentityPublication` carries none; without it the cache could never hit.
-fn cache_entry(entry: &Entry) -> CacheEntry {
-    let mut publication =
-        serde_json::to_value(&entry.publication).unwrap_or(serde_json::Value::Null);
-    if let Some(obj) = publication.as_object_mut() {
-        obj.insert(
-            "schema".to_string(),
-            serde_json::Value::from(SOURCE_IDENTITY_SCHEMA),
-        );
-    }
-    CacheEntry {
-        sha: entry.sha.clone(),
-        publication,
+/// borrowed view of one publication with `schema` included so `write_cache`
+/// serializes directly without building intermediate `serde_json::Value` DOMs.
+#[derive(serde::Serialize)]
+struct PublicationRef<'a> {
+    schema: &'static str,
+    at: &'a str,
+    previous: Option<&'a str>,
+    #[serde(rename = "previousMain")]
+    previous_main: &'a str,
+    main: &'a str,
+    retained: &'a [Box<str>],
+    tickets: &'a [IdentityTicket],
+}
+
+#[derive(serde::Serialize)]
+struct CacheEntryRef<'a> {
+    sha: &'a str,
+    publication: PublicationRef<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct CacheFileRef<'a> {
+    schema: &'static str,
+    head: &'a str,
+    entries: Vec<CacheEntryRef<'a>>,
+}
+
+fn cache_entry_ref(entry: &Entry) -> CacheEntryRef<'_> {
+    CacheEntryRef {
+        sha: &entry.sha,
+        publication: PublicationRef {
+            schema: SOURCE_IDENTITY_SCHEMA,
+            at: &entry.publication.at,
+            previous: entry.publication.previous.as_deref(),
+            previous_main: &entry.publication.previous_main,
+            main: &entry.publication.main,
+            retained: &entry.publication.retained,
+            tickets: &entry.publication.tickets,
+        },
     }
 }
 
@@ -1200,16 +1265,15 @@ fn write_cache(common: &str, index: &SourceIdentityIndex) {
     let Some(path) = cache_file(common) else {
         return;
     };
-    let entries: Vec<CacheEntry> = index.entries.iter().map(cache_entry).collect();
-    let value = serde_json::json!({
-        "schema": SOURCE_IDENTITY_CACHE_SCHEMA,
-        "head": index.head,
-        "entries": entries,
-    });
+    let payload = CacheFileRef {
+        schema: SOURCE_IDENTITY_CACHE_SCHEMA,
+        head: &index.head,
+        entries: index.entries.iter().map(cache_entry_ref).collect(),
+    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec(&value) {
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
         let _ = crate::paths::atomic_write_private(&path, &bytes);
     }
 }
@@ -1372,7 +1436,7 @@ pub(crate) fn publication_times(
                 .iter()
                 .flat_map(|ticket| &ticket.pairs)
             {
-                remaining.insert(pair.landed.as_str());
+                remaining.insert(&pair.landed);
             }
         }
     }
@@ -1387,7 +1451,7 @@ pub(crate) fn publication_times(
             .tickets
             .iter()
             .flat_map(|ticket| &ticket.pairs)
-            .filter(|pair| remaining.contains(pair.landed.as_str()))
+            .filter(|pair| remaining.contains(&*pair.landed))
             .collect();
         if matches.is_empty() {
             continue;
@@ -1404,8 +1468,8 @@ pub(crate) fn publication_times(
             return Ok(HashMap::new());
         };
         for pair in matches {
-            if remaining.remove(pair.landed.as_str()) {
-                times.insert(pair.landed.clone(), ms);
+            if remaining.remove(&*pair.landed) {
+                times.insert(pair.landed.to_string(), ms);
             }
         }
     }
@@ -1460,7 +1524,7 @@ mod tests {
 
     fn entry(fill: char, body: &str) -> Entry {
         Entry {
-            sha: sha(fill),
+            sha: sha(fill).into_boxed_str(),
             publication: read_publication(body).expect("test record parses"),
         }
     }
@@ -1518,7 +1582,7 @@ mod tests {
                 )],
             );
             let publication = read_publication(&body).expect("parses");
-            assert_eq!(publication.main, sha('b'));
+            assert_eq!(&*publication.main, sha('b'));
             assert_eq!(publication.tickets.len(), 1);
             let index =
                 SourceIdentityIndex::build(sha('9'), vec![entry('9', &body)]).expect("builds");
@@ -1621,10 +1685,86 @@ mod tests {
                 )],
             );
             let entry = entry('9', &body);
-            let cached = cache_entry(&entry);
+            let cached = cache_entry_ref(&entry);
             // without the schema the revalidation below always fails, the cache
             // never hits, and every lookup falls back to a cold read.
-            read_publication(&cached.publication.to_string()).expect("cached record revalidates");
+            let serialized =
+                serde_json::to_string(&cached.publication).expect("cached record serializes");
+            read_publication(&serialized).expect("cached record revalidates");
+        }
+
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let repo = temp.path();
+            let git = |args: &[&str]| {
+                let output = Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .args(args)
+                    .env("GIT_AUTHOR_NAME", "test")
+                    .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                    .env("GIT_COMMITTER_NAME", "test")
+                    .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                String::from_utf8(output.stdout).unwrap().trim().to_string()
+            };
+            git(&["init", "-q"]);
+            std::fs::write(
+                repo.join(SOURCE_IDENTITY_FILE),
+                record(
+                    "2026-10-29T00:00:00Z",
+                    None,
+                    &sha('a'),
+                    &sha('b'),
+                    vec![ticket(
+                        "t-1",
+                        vec![pair(&sha('1'), &sha('2'), "replay")],
+                        Some(&sha('2')),
+                    )],
+                ),
+            )
+            .unwrap();
+            git(&["add", SOURCE_IDENTITY_FILE]);
+            git(&["commit", "-qm", "identity-1"]);
+            let head1 = git(&["rev-parse", "HEAD"]);
+            let first = load_full(repo, &head1, None).expect("loads head1");
+            assert_eq!(first.entries.len(), 1);
+
+            std::fs::write(
+                repo.join(SOURCE_IDENTITY_FILE),
+                record(
+                    "2026-10-29T01:00:00Z",
+                    Some(&head1),
+                    &sha('b'),
+                    &sha('c'),
+                    vec![ticket(
+                        "t-2",
+                        vec![pair(&sha('3'), &sha('4'), "replay")],
+                        Some(&sha('4')),
+                    )],
+                ),
+            )
+            .unwrap();
+            git(&["add", SOURCE_IDENTITY_FILE]);
+            git(&["commit", "-qm", "identity-2"]);
+            let head2 = git(&["rev-parse", "HEAD"]);
+            let second = load_full(repo, &head2, None).expect("extends to head2");
+            assert_eq!(second.entries.len(), 2);
+            assert_eq!(&*second.head, head2);
+            let common = common_dir(repo).unwrap();
+            let cache = process_cache().lock().unwrap();
+            assert_eq!(
+                cache.keys().filter(|k| k.starts_with(&common)).count(),
+                1,
+                "process cache must replace old head in place instead of leaking per landing"
+            );
+            assert_eq!(&*cache.get(&common).unwrap().head, head2);
         }
 
         {
@@ -1652,7 +1792,7 @@ mod tests {
             );
             let entries = vec![entry('8', &off), entry('9', &ok)];
             let authority = |entry: &Entry| {
-                if entry.sha == sha('8') {
+                if &*entry.sha == sha('8') {
                     RecordAuthority::Excluded
                 } else {
                     RecordAuthority::Included

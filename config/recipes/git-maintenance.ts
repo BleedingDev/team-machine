@@ -554,6 +554,12 @@ export default async function run({ ctx, args }: HookScriptInput): Promise<HookR
       }
     }
     for (const repo of deleted) git(ctx.loginHome, ['config', '--global', '--fixed-value', '--unset-all', 'maintenance.repo', repo])
+    // bound pack-objects/index-pack RAM and CPU on interactive git fetch/push/gc across fleet hosts when unset.
+    for (const [key, value] of [['pack.threads', '2'], ['pack.windowMemory', '256m']] as const) {
+      if (!git(ctx.loginHome, ['config', '--global', '--get', key], [], true).trim()) {
+        git(ctx.loginHome, ['config', '--global', key, value], [], true)
+      }
+    }
     const repos = new Set(repoKeys.flatMap(registered).filter(repo => !deleted.includes(repo)))
     const stateFile = join(ctx.stateDir, 'git-maintenance', 'last-pass.json')
     const previous: PassState | undefined = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : undefined

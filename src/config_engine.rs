@@ -5635,7 +5635,58 @@ fn runtime_snapshots() -> &'static RwLock<BTreeMap<ConfigContextKey, RuntimeSnap
     SNAPSHOTS.get_or_init(|| RwLock::new(BTreeMap::new()))
 }
 
+const PROJECT_BUNDLE_TTL: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(15)
+};
+const PROJECT_BUNDLE_CACHE_MAX: usize = 2_048;
+
+type ProjectBundleCache = RwLock<std::collections::HashMap<PathBuf, (Instant, Option<PathBuf>)>>;
+
+static PROJECT_BUNDLE_CACHE: OnceLock<ProjectBundleCache> = OnceLock::new();
+
+pub(crate) fn forget_project_bundle_cache() {
+    if let Some(cache) = PROJECT_BUNDLE_CACHE.get() {
+        cache.write().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 pub(crate) fn project_config_bundle(cwd: &Path) -> Result<Option<PathBuf>> {
+    project_config_bundle_with_ttl(cwd, PROJECT_BUNDLE_TTL)
+}
+
+fn project_config_bundle_with_ttl(cwd: &Path, ttl: Duration) -> Result<Option<PathBuf>> {
+    if !ttl.is_zero() {
+        let cached = PROJECT_BUNDLE_CACHE
+            .get_or_init(Default::default)
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(cwd)
+            .filter(|(checked, _)| checked.elapsed() < ttl)
+            .map(|(_, root)| root.clone());
+        if let Some(root) = cached {
+            return Ok(root);
+        }
+    }
+    let root = project_config_bundle_uncached(cwd)?;
+    if !ttl.is_zero() {
+        let mut cache = PROJECT_BUNDLE_CACHE
+            .get_or_init(Default::default)
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= PROJECT_BUNDLE_CACHE_MAX {
+            cache.retain(|_, (checked, _)| checked.elapsed() < ttl);
+            if cache.len() >= PROJECT_BUNDLE_CACHE_MAX {
+                cache.clear();
+            }
+        }
+        cache.insert(cwd.to_path_buf(), (Instant::now(), root.clone()));
+    }
+    Ok(root)
+}
+
+fn project_config_bundle_uncached(cwd: &Path) -> Result<Option<PathBuf>> {
     let context = crate::config::config_resolution_cwd(cwd)?;
     let global_root = crate::paths::home_dir()?;
     let Some(bundle) = crate::bundle::find_bundle(&context)
@@ -5684,6 +5735,7 @@ pub(crate) fn trust_repository_for_tests(repo: &Path) {
     if let Some(cache) = REPOSITORY_ROOTS_CACHE.get() {
         cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+    forget_project_bundle_cache();
     let stdout = git(&["rev-list", "--max-parents=0", "HEAD"]).stdout;
     let root = String::from_utf8_lossy(&stdout)
         .lines()
@@ -5868,7 +5920,7 @@ fn global_config_context() -> Result<ConfigContextKey> {
 const REFRESH_DEBOUNCE: Duration = if cfg!(test) {
     Duration::ZERO
 } else {
-    Duration::from_millis(250)
+    Duration::from_secs(2)
 };
 const GLOBAL_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -6189,13 +6241,18 @@ fn refresh_outcome(context: ConfigContextKey, max_age: Duration) -> RefreshOutco
         Ok(None) => {}
         Err(failed) => return failed,
     }
+    let is_global = context.project_root.is_none();
     let report = load_from_roots(&context.global_root, context.project_root.as_deref());
-    runtime_snapshots()
+    let outcome = runtime_snapshots()
         .write()
         .expect("runtime config snapshot lock poisoned")
         .entry(context)
         .or_default()
-        .publish(report, checked_at)
+        .publish(report, checked_at);
+    if is_global {
+        forget_project_bundle_cache();
+    }
+    outcome
 }
 
 fn refresh_runtime_context(context: ConfigContextKey) -> Result<Arc<EffectiveConfigSnapshot>> {
@@ -10107,6 +10164,29 @@ grants:
             "schema: 1\ngrants:\n  - action: session.teleport\n    scope: network\n",
         );
         assert!(session_authorization_snapshot(project.path()).is_err());
+    }
+
+    #[test]
+    fn project_bundle_cache_populates_and_invalidates_without_deadlocking() {
+        let (_guard, _global) = crate::test_env::EnvGuard::temp_state_home();
+        let project = tempfile::tempdir().expect("project");
+        forget_project_bundle_cache();
+
+        let first = project_config_bundle_with_ttl(project.path(), Duration::from_secs(15))
+            .expect("cold lookup");
+        assert_eq!(first, None);
+
+        std::fs::create_dir_all(project.path().join(".team-machine")).expect("bundle");
+        trust_repository_for_tests(project.path());
+        // trust_repository_for_tests invalidates the cache so the newly trusted bundle resolves immediately.
+        let second = project_config_bundle_with_ttl(project.path(), Duration::from_secs(15))
+            .expect("post-invalidation lookup");
+        let expected = project.path().join(".team-machine");
+        assert_eq!(second.as_deref(), Some(expected.as_path()));
+        let cached = project_config_bundle_with_ttl(project.path(), Duration::from_secs(15))
+            .expect("warm lookup");
+        assert_eq!(cached, second);
+        forget_project_bundle_cache();
     }
 }
 

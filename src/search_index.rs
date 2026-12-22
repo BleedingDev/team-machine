@@ -640,7 +640,8 @@ impl SearchIndex {
         let connection =
             Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(std::time::Duration::from_secs(2))?;
-        connection.pragma_update(None, "cache_size", -131072)?;
+        // reader serves interactive searches and already mmaps up to 1 GiB; a 16 MB page cache avoids pinning a second 128 MB pcache alongside the writer.
+        connection.pragma_update(None, "cache_size", -16384)?;
         connection.pragma_update(None, "mmap_size", 1073741824)?;
         Ok(connection)
     }

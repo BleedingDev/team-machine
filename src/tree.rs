@@ -335,35 +335,10 @@ pub(crate) fn project(root: &Path, sources: Option<&mut SourceStamps>) -> Result
     load(&[root.to_path_buf()], Kind::Project, sources)
 }
 
-const PROJECT_ROOT_CACHE_MAX: usize = 2_048;
-
-type ProjectRootCache = std::sync::RwLock<HashMap<PathBuf, (Instant, Option<PathBuf>)>>;
-
-static PROJECT_ROOTS: LazyLock<ProjectRootCache> = LazyLock::new(Default::default);
-
 pub(crate) fn project_root_for(cwd: &Path) -> Option<PathBuf> {
-    if !FRESH.is_zero()
-        && let Ok(cache) = PROJECT_ROOTS.read()
-        && let Some((checked, root)) = cache.get(cwd)
-        && checked.elapsed() < FRESH
-    {
-        return root.clone();
-    }
-    let root = crate::config_engine::project_config_bundle(cwd)
+    crate::config_engine::project_config_bundle(cwd)
         .ok()
-        .flatten();
-    if !FRESH.is_zero()
-        && let Ok(mut cache) = PROJECT_ROOTS.write()
-    {
-        if cache.len() >= PROJECT_ROOT_CACHE_MAX {
-            cache.retain(|_, (checked, _)| checked.elapsed() < FRESH);
-            if cache.len() >= PROJECT_ROOT_CACHE_MAX {
-                cache.clear();
-            }
-        }
-        cache.insert(cwd.to_path_buf(), (Instant::now(), root.clone()));
-    }
-    root
+        .flatten()
 }
 
 /// What policy reads for `cwd`: the user's tree, then the repository's. Each
@@ -452,10 +427,7 @@ pub(crate) fn forget() {
         .write()
         .unwrap_or_else(|error| error.into_inner())
         .clear();
-    PROJECT_ROOTS
-        .write()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
+    crate::config_engine::forget_project_bundle_cache();
 }
 
 fn last_good(roots: &[PathBuf]) -> Option<Arc<Document>> {
@@ -479,19 +451,19 @@ fn load(
         }
     }
     let key = (roots.to_vec(), kind);
-    let entry = CACHE
+    let existing = CACHE
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        .cloned()
-        .unwrap_or_else(|| {
-            CACHE
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(key)
-                .or_default()
-                .clone()
-        });
+        .cloned();
+    let entry = existing.unwrap_or_else(|| {
+        CACHE
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_default()
+            .clone()
+    });
     let mut cached = entry.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, document, checked)) = cached.as_ref()
         && sources.is_none()
@@ -779,4 +751,19 @@ fn compile(
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     serde_json::from_slice(&output.stdout).context("read the compiled tree")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_load_inserts_into_rwlock_cache_without_deadlocking() {
+        let dir = tempfile::tempdir().unwrap();
+        forget();
+        let first = project(dir.path(), None).expect("cold tree load succeeds");
+        let second = project(dir.path(), None).expect("warm tree load succeeds");
+        assert_eq!(first.roots, second.roots);
+        assert_eq!(first.stamp, second.stamp);
+    }
 }
