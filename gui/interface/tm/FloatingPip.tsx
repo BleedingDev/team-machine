@@ -56,7 +56,7 @@ export function useFloatingPip(): FloatingPipApi {
   return NOOP
 }
 
-export function usePipBottomAvoidance(_height: number, _active: boolean, _includeSafeArea = true) {}
+export function usePipBottomAvoidance(_height: number, _active: boolean, _options?: { includeSafeArea?: boolean; ridesKeyboard?: boolean }) {}
 export function usePipTopAvoidance(_height: number, _active: boolean, _left?: number, _right?: number) {}
 export function usePipLeftAvoidance(_width: number, _active: boolean) {}
 export function usePipSheetAvoidance(_height: number, _active: boolean) {}

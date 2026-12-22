@@ -19,7 +19,7 @@ export function SessionTerminalScreen({ sessionId, title }: { sessionId: string;
   const connection = useTeamMachineConnectionValue()
   const { session } = useSession(sessionId)
   const insets = useSafeAreaInsets()
-  usePipBottomAvoidance(KEY_ROW_HEIGHT, useIsFocused())
+  usePipBottomAvoidance(KEY_ROW_HEIGHT, useIsFocused(), { ridesKeyboard: true })
   // the terminal's own ground runs under the bar and the home indicator.
   const ground = getTerminalTheme(useShadowScheme()).bg
   return (

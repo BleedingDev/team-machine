@@ -181,7 +181,7 @@ type FloatingPipItem =
     }
 
 const FloatingPipContext = createContext<FloatingPipApi | null>(null)
-type PipAvoidance = { edge: 'top'; height: number; left: number; right: number } | { edge: 'bottom'; height: number; includeSafeArea: boolean } | { edge: 'left'; width: number } | { edge: 'region'; rect: Rect } | { edge: 'sheet'; height: number } | { edge: 'hide' }
+type PipAvoidance = { edge: 'top'; height: number; left: number; right: number } | { edge: 'bottom'; height: number; includeSafeArea: boolean; ridesKeyboard: boolean } | { edge: 'left'; width: number } | { edge: 'region'; rect: Rect } | { edge: 'sheet'; height: number } | { edge: 'hide' }
 const PipAvoidanceContext = createContext<((id: string, avoidance: PipAvoidance | null) => void) | null>(null)
 
 function samePipAvoidance(current: PipAvoidance | undefined, next: PipAvoidance) {
@@ -193,7 +193,7 @@ function samePipAvoidance(current: PipAvoidance | undefined, next: PipAvoidance)
     case 'top':
       return current.edge === 'top' && current.height === next.height && current.left === next.left && current.right === next.right
     case 'bottom':
-      return current.edge === 'bottom' && current.height === next.height && current.includeSafeArea === next.includeSafeArea
+      return current.edge === 'bottom' && current.height === next.height && current.includeSafeArea === next.includeSafeArea && current.ridesKeyboard === next.ridesKeyboard
     case 'region': {
       if (current.edge !== 'region') return false
       const a = current.rect
@@ -378,6 +378,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
   const leftTop = Math.max(topClearance, ...declaredTops.filter(({ left, right }) => left < leftX + MINI_W && right > leftX).map(({ height }) => height))
   const rightTop = Math.max(topClearance, ...declaredTops.filter(({ left, right }) => left < rightX + MINI_W && right > rightX).map(({ height }) => height))
   const bottomClearance = Math.max(sheetBottom, ...declaredBottoms.map(({ height, includeSafeArea }) => height + (includeSafeArea ? dockFloor : 0)))
+  const keyboardControls = Math.max(0, ...declaredBottoms.map(({ height, ridesKeyboard }) => ridesKeyboard ? height : 0))
   const dockInsets = useMemo(
     () => ({
       top: topClearance,
@@ -422,6 +423,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
   )
   const restingLiftV = useValue(restingLift)
   const bottomClearanceV = useValue(bottomClearance)
+  const keyboardControlsV = useValue(keyboardControls)
   const dockFloorV = useValue(dockFloor)
   const leftOverlapsV = useValue(leftOverlaps ? 1 : 0)
   const rightOverlapsV = useValue(rightOverlaps ? 1 : 0)
@@ -429,6 +431,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
     Values.batch(() => {
       restingLiftV.set(restingLift)
       bottomClearanceV.set(bottomClearance)
+      keyboardControlsV.set(keyboardControls)
       dockFloorV.set(dockFloor)
       leftOverlapsV.set(leftOverlaps ? 1 : 0)
       rightOverlapsV.set(rightOverlaps ? 1 : 0)
@@ -438,6 +441,8 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
     bottomClearanceV,
     dockFloor,
     dockFloorV,
+    keyboardControls,
+    keyboardControlsV,
     leftOverlaps,
     leftOverlapsV,
     restingLift,
@@ -450,7 +455,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
     const keyboardBottom = multiply(add(keyboardHeight, KEYBOARD_GAP), keyboardVisible)
     const composerBottom = max(restingLiftV, keyboardBottom)
     const composerClearance = add(composerClearanceBaseV, composerBottom)
-    const base = max(bottomClearanceV, keyboardBottom)
+    const base = max(bottomClearanceV, add(keyboardBottom, multiply(keyboardControlsV, keyboardVisible)))
     const left = subtract(max(base, multiply(leftOverlapsV, composerClearance)), dockFloorV)
     const right = subtract(max(base, multiply(rightOverlapsV, composerClearance)), dockFloorV)
     return {
@@ -462,6 +467,7 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
     bottomClearanceV,
     composerClearanceBaseV,
     dockFloorV,
+    keyboardControlsV,
     keyboardHeight,
     keyboardVisible,
     leftOverlapsV,
@@ -2105,13 +2111,19 @@ export function useFloatingPip(): FloatingPipApi {
   return ctx
 }
 
-// bottom controls declare their height above the safe area while visible.
-export function usePipBottomAvoidance(height: number, active: boolean, includeSafeArea = true) {
-  usePipAvoidance('bottom', height, active, includeSafeArea)
+// bottom controls declare their height above the safe area while visible, and
+// whether they rise with the keyboard.
+export function usePipBottomAvoidance(height: number, active: boolean, { includeSafeArea = true, ridesKeyboard = false } = {}) {
+  const avoidance = useMemo<PipAvoidance | null>(
+    () => active ? { edge: 'bottom', height, includeSafeArea, ridesKeyboard } : null,
+    [active, height, includeSafeArea, ridesKeyboard],
+  )
+  useRegisterPipAvoidance(avoidance)
 }
 
 export function usePipTopAvoidance(height: number, active: boolean, left = -Infinity, right = Infinity) {
-  usePipAvoidance('top', height, active, false, left, right)
+  const avoidance = useMemo<PipAvoidance | null>(() => active ? { edge: 'top', height, left, right } : null, [active, height, left, right])
+  useRegisterPipAvoidance(avoidance)
 }
 
 // height is measured from the window bottom and includes the safe area.
@@ -2136,14 +2148,6 @@ export function usePipRegionAvoidance(rect: Rect, active: boolean) {
   const avoidance = useMemo<PipAvoidance | null>(() => active && w > 0 && h > 0
     ? { edge: 'region', rect: { x, y, w, h } }
     : null, [active, h, w, x, y])
-  useRegisterPipAvoidance(avoidance)
-}
-
-function usePipAvoidance(edge: 'top' | 'bottom', height: number, active: boolean, includeSafeArea: boolean, left = -Infinity, right = Infinity) {
-  const avoidance = useMemo<PipAvoidance | null>(() => {
-    if (!active) return null
-    return edge === 'top' ? { edge, height, left, right } : { edge, height, includeSafeArea }
-  }, [active, edge, height, includeSafeArea, left, right])
   useRegisterPipAvoidance(avoidance)
 }
 

@@ -44,7 +44,7 @@ export function ChatDock({ bottom }: { bottom: number }) {
 export function TabScene({ children, accessoryHeight = 0 }: { children: ReactNode; accessoryHeight?: number }) {
   const focused = useIsFocused()
   const bottom = useContext(ShellBottomInset) + accessoryHeight
-  usePipBottomAvoidance(bottom, focused, false)
+  usePipBottomAvoidance(bottom, focused, { includeSafeArea: false })
   useMiniToastBottomOffset(bottom, focused)
   return (
     <div {...scene} style={{ '--tab-bar-clearance': `${bottom}px` }}>
