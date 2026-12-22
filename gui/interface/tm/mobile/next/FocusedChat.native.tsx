@@ -83,7 +83,6 @@ import { buildOverview, compactMachineLabels, sessionHeaderIdentity, sessionMeta
 import { SessionRowMeta } from '../../SessionRowMeta'
 import { ChatHeaderMetaChip } from '../ChatHeaderMetaChip'
 import { useSharedMobileComposerOccupiedHeight, useSharedMobileComposerSurface } from '../../SharedMobileComposer'
-import { useOtaWhatsNewOpen } from '~/interface/platform/ota-update-notification'
 import { sessionDisplaySlug, sessionDisplayTitle } from '../../workspaceModel'
 import { dismissMobileKeyboard } from '~/interface/tm/mobile/keyboardControl'
 import { sessionMenuActions, resumeSessionWithFeedback } from '../../sessionMenuActions'
@@ -493,14 +492,11 @@ export function FocusedChatScreen({ routeId }: { routeId: string }) {
       defaultSourceSessionId={resolvedOpenId}
     />
   ), [resolvedOpenId, siblingSheetKey])
-  // yield while a modal sheet (What's New) is up so the dock never presents on
-  // top of it and buries it at opacity 0.
-  const whatsNewOpen = useOtaWhatsNewOpen()
   const coverDisplay = useCoverDisplay()
   // the dock stays put under an open pip: the deck stops at its top instead.
   // on the iPhone Duo's folded cover display, the chat lives inside the tabs
   // stack where the native side rail already holds every tab.
-  const dockShown = !sidebar && !coverDisplay && (!customDock || startup || dockReady) && isFocused && !whatsNewOpen
+  const dockShown = !sidebar && !coverDisplay && (!customDock || startup || dockReady) && isFocused
   // the glass dock is the phone's dock sheet, which declares its own pip avoidance
   usePipSheetAvoidance((barSkin ? TAB_ROW_HEIGHT[barSkin] : BOARD_MIN_HEIGHT) + insets.bottom, dockShown && customDock)
   const [composerLaidOut, setComposerLaidOut] = useState(false)

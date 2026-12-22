@@ -144,10 +144,16 @@ impl Checkpoint {
     }
 }
 
-/// expired entries, then check trees, then everything still in its retention window.
+/// expired entries and check trees by age, then everything still in its retention window.
 fn drain_deadline(unit: &Unit, config: &WorktreeConfig, now: u64) -> (u8, u64) {
-    let Unit::Entry(path) = unit else {
-        return (1, 0);
+    let path = match unit {
+        Unit::Entry(path) => path,
+        // discovery queues only expired check trees. a busy root always has expired entries, so a lower rank never drains.
+        Unit::CheckTree(path) => {
+            let retired_at = path_modified_ms(path).unwrap_or(0);
+            return (0, retired_at.saturating_add(config.trash_expire_ms()));
+        }
+        _ => return (2, u64::MAX),
     };
     let bin = path.parent().and_then(Path::file_name);
     let retention = match bin.and_then(|name| name.to_str()) {
@@ -1215,7 +1221,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_bins_precede_resuming_check_trees() {
+    fn expired_entries_and_check_trees_drain_by_age() {
         let root = tempfile::tempdir().unwrap();
         let entry = |name: &str, retired: u64| {
             let path = root.path().join(name);
@@ -1230,7 +1236,13 @@ mod tests {
         let archive = entry("other/.archive/old", 2);
         let trash = entry(".trash/later", 1);
         let backlog = entry("other/.archive/next", 3);
-        let check = Unit::CheckTree(root.path().join(".tm-retired-check-tree-retry"));
+        let check_path = root.path().join(".tm-retired-check-tree-retry");
+        fs::create_dir(&check_path).unwrap();
+        fs::File::open(&check_path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let check = Unit::CheckTree(check_path);
         let mut state = Checkpoint::default();
         state.enqueue(Unit::Discover(root.path().into()));
         state.enqueue(entry(".archive/young", now_ms()));
@@ -1248,10 +1260,10 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(state.queue[0].unit.key(), archive.key());
-        assert_eq!(state.queue[1].unit.key(), trash.key());
+        assert_eq!(state.queue[1].unit.key(), check.key());
         // the other root's second entry expired earlier, but waits for its next turn.
         assert_eq!(state.queue[2].unit.key(), backlog.key());
-        assert_eq!(state.queue[3].unit.key(), check.key());
+        assert_eq!(state.queue[3].unit.key(), trash.key());
         assert!(matches!(state.queue[4].unit, Unit::Entry(_)));
         assert!(matches!(state.queue[5].unit, Unit::Discover(_)));
     }

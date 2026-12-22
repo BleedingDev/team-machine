@@ -151,10 +151,6 @@ function subscribeWhatsNew(listener: () => void) {
   }
 }
 
-export function useOtaWhatsNewOpen(): boolean {
-  return useSyncExternalStore(subscribeWhatsNew, () => whatsNewView !== null)
-}
-
 function changelogBuildNotes() {
   const commit = runningCommit()
   const buildNotes = buildReleaseNotes

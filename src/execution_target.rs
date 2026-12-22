@@ -735,7 +735,15 @@ pub(crate) fn switch_shell(id: &str) -> Result<i32> {
     let holders = tree_in_use(&root, Some(&session_id))?;
     let managed = crate::worktree_lifecycle::active_managed_root(&root)?;
     if holders.in_use {
-        bail!("another session uses this worktree; switch when you are its only user");
+        match holders.holder {
+            Some(holder) => bail!(
+                "session {holder} holds this worktree; switch after it runs tm git worktree release {}",
+                root.display()
+            ),
+            None => bail!(
+                "another session is working in this worktree; switch when you are its only user"
+            ),
+        }
     }
     let tree = tree_of(&root);
     let binding = if id == "local" {

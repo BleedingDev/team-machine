@@ -4197,6 +4197,7 @@ impl std::error::Error for CustodyChanged {}
 
 pub(crate) struct WorktreeHolders {
     pub(crate) in_use: bool,
+    pub(crate) holder: Option<String>,
     // keep adoption serialized with the adapter's cleanup, not just its census.
     _lock: Option<RepoLock>,
 }
@@ -4215,6 +4216,7 @@ pub(crate) fn registered_holders(path: &Path, except: Option<&str>) -> Result<Wo
         }
         return Ok(WorktreeHolders {
             in_use: false,
+            holder: None,
             _lock: None,
         });
     }
@@ -4225,6 +4227,7 @@ pub(crate) fn registered_holders(path: &Path, except: Option<&str>) -> Result<Wo
     )?;
     let mut holders = WorktreeHolders {
         in_use: false,
+        holder: None,
         _lock: Some(service.lock()?),
     };
     let Some(managed) = service.find_managed_by_path(path)? else {
@@ -4243,6 +4246,7 @@ pub(crate) fn registered_holders(path: &Path, except: Option<&str>) -> Result<Wo
         }
         if live.holder_state(holder)? != HolderState::Dead {
             holders.in_use = true;
+            holders.holder = Some(id.to_owned());
             break;
         }
     }
