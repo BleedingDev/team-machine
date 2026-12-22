@@ -1,4 +1,4 @@
-import { systemColor, useSystemScheme } from 'one'
+import { systemColor, useSystemScheme, useWindowSize } from 'one'
 import { iOS } from 'one/ios'
 import type { MachineResourceSample } from '~/features/tm/zeroSchema'
 import { bytes, percent } from '~/features/dashboard/dashboardModel'
@@ -218,26 +218,28 @@ type ResourceWindow = {
   separateDisks: boolean
 }
 
-export function MachineResourceChart({ points, values, now, separateDisks }: ResourceWindow & { values: MetricValues }) {
+// while the history is still being read the empty plot holds its place
+export function MachineResourceChart({ points, values, now, separateDisks, reading }: ResourceWindow & { values: MetricValues; reading: boolean }) {
   const scheme = useSystemScheme() === 'dark' ? 'dark' : 'light'
   const metrics = resourceMetrics(separateDisks)
   const series = plotSeries(metrics, points, now, scheme)
+  const wide = useWindowSize().width >= 768
   return (
     <Swift.VStack alignment="leading" spacing={10} testID="machine-resource-chart">
-      {[metrics.slice(0, 2), metrics.slice(2)].map((row, index) => (
+      {(wide ? [metrics] : [metrics.slice(0, 2), metrics.slice(2)]).map((row, index) => (
         <Swift.HStack spacing={14} key={index}>
           {row.map(({ key, label }) => (
             <Swift.HStack key={key} spacing={6} swiftStyle={LEGEND_ROW}>
               <Swift.RoundedRectangle cornerRadius={1.5} fill={PALETTE[key][scheme]} swiftStyle={LEGEND_SWATCH} />
               <Swift.Text text={label} swiftStyle={LEGEND_LABEL} />
-              <Swift.Spacer minLength={0} />
+              {wide ? null : <Swift.Spacer minLength={0} />}
               <Swift.Text text={formatMetric(key, values[key])} swiftStyle={LEGEND_VALUE} />
             </Swift.HStack>
           ))}
           {row.length === 1 ? <Swift.Spacer minLength={0} swiftStyle={LEGEND_ROW} /> : null}
         </Swift.HStack>
       ))}
-      {series.length ? (
+      {series.length || reading ? (
         <>
           <ResourcePlot series={series} now={now} />
           <Swift.HStack spacing={0}>

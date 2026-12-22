@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreML
 import FluidAudio
 import Foundation
 import UIKit
@@ -121,6 +122,11 @@ private actor FluidSpeechEngine {
   private var loaded: (model: String, manager: AsrManager)?
   // one load serves the warm-up and the first pass that needs it
   private var loading: (model: String, task: Task<AsrManager, Error>)?
+  // after an install ios can take minutes to prepare the model for the neural engine
+  // again. the cpu is ready in seconds, so it transcribes until then.
+  private var interim: (model: String, manager: AsrManager)?
+  private var loadError: Error?
+  private static let interimDelay: UInt64 = 5_000_000_000
   private var samples: [Float] = []
   private var committedText = ""
   private var lastPartialCount = 0
@@ -133,30 +139,62 @@ private actor FluidSpeechEngine {
     self.buffer = buffer
   }
 
-  func isLoaded(_ id: String) -> Bool { loaded?.model == id }
+  func isLoaded(_ id: String) -> Bool { ready(id) != nil }
+
+  private func ready(_ id: String) -> AsrManager? {
+    if let loaded, loaded.model == id { return loaded.manager }
+    if let interim, interim.model == id { return interim.manager }
+    return nil
+  }
 
   func manager(for id: String) async throws -> AsrManager {
-    if let loaded, loaded.model == id { return loaded.manager }
-    if let loading, loading.model == id { return try await loading.task.value }
+    if loading?.model != id, ready(id) == nil { try load(id) }
+    // whichever is ready first answers.
+    while true {
+      if let manager = ready(id) { return manager }
+      guard let loading, loading.model == id else { throw loadError ?? CancellationError() }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+  }
+
+  private func load(_ id: String) throws {
     let version = try asrVersion(id)
     guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
     else { throw FluidSpeechError.notDownloaded }
-    let task = Task(priority: .utility) {
-      let models = try await AsrModels.loadFromCache(version: version)
-      let manager = AsrManager(config: .default)
-      try await manager.loadModels(models)
-      return manager
-    }
+    loadError = nil
+    let task = Task(priority: .utility) { try await Self.open(version, on: .cpuAndNeuralEngine) }
     loading = (id, task)
-    defer { if loading?.task == task { loading = nil } }
-    let manager = try await task.value
-    if loading?.task == task { loaded = (id, manager) }
+    Task {
+      let result = await task.result
+      guard loading?.task == task else { return }
+      loading = nil
+      switch result {
+      case .success(let manager):
+        loaded = (id, manager)
+        interim = nil
+      case .failure(let error): loadError = error
+      }
+    }
+    Task(priority: .userInitiated) {
+      try await Task.sleep(nanoseconds: Self.interimDelay)
+      guard loading?.task == task else { return }
+      let manager = try await Self.open(version, on: .cpuOnly)
+      if loading?.task == task { interim = (id, manager) }
+    }
+  }
+
+  private static func open(_ version: AsrModelVersion, on units: MLComputeUnits) async throws -> AsrManager {
+    let configuration = AsrModels.defaultConfiguration()
+    configuration.computeUnits = units
+    let manager = AsrManager(config: .default)
+    try await manager.loadModels(AsrModels.loadFromCache(configuration: configuration, version: version))
     return manager
   }
 
   func release() async {
     loading?.task.cancel()
     loading = nil
+    interim = nil
     let previous = loaded
     loaded = nil
     await previous?.manager.cleanup()

@@ -881,6 +881,7 @@ export function SettingsScreen({ subpage }: { subpage?: MobileSettingsSubpage } 
         onPress={() => openPage('telegram')}
       />
       <NavRow
+        leading={paneIcon('hand.wave.fill', '#34C759')}
         title="Welcome"
         onPress={() => {
           reopenOnboarding()

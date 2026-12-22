@@ -1,7 +1,7 @@
 import { requestMachineChats } from '../machineChatFilter'
 import { onTabReselect } from '../tabReselect'
 import { openFocusedChat, showShellChats } from './openFocusedChat'
-import { type Href, One, Stack, style, systemColor, useIsFocused, useRouter, useSafeAreaInsets, type VirtualListHandle } from 'one'
+import { type Href, One, Stack, style, systemColor, useIsFocused, useRouter, useSafeAreaInsets, useWindowSize, type VirtualListHandle } from 'one'
 import { Skinned } from 'one/skin'
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
@@ -282,14 +282,16 @@ const DashboardContent = memo(function DashboardContent({
     hasRows: false,
     awaiting: inTab,
   })
+  // a phone's width fits a tile's figures only two across
+  const tileColumns = useWindowSize().width - insets.left - insets.right < 400 ? 2 : 3
   const items = useMemo((): DashboardListItem[] => {
     if (initialRead === 'loading') return []
     const result: DashboardListItem[] = [{ kind: 'heading', key: 'machines', title: 'Machines' }]
     if (machines.length === 0) {
       result.push({ kind: 'no-machines', key: 'no-machines' })
     }
-    for (let index = 0; index < machines.length; index += TILE_COLUMNS) {
-      const chunk = machines.slice(index, index + TILE_COLUMNS)
+    for (let index = 0; index < machines.length; index += tileColumns) {
+      const chunk = machines.slice(index, index + tileColumns)
       result.push({ kind: 'machines', key: `machines:${chunk[0].machineId}`, machines: chunk, first: index === 0 })
     }
     if (all.length > 0 || accounts.error) result.push({ kind: 'heading', key: 'accounts', title: 'Accounts' })
@@ -301,7 +303,7 @@ const DashboardContent = memo(function DashboardContent({
       }
     })
     return result
-  }, [all, initialRead, machines, requested])
+  }, [all, initialRead, machines, requested, tileColumns])
   const renderMachine = useCallback((machine: OverviewMachine) => (
     <MachineTile
       key={machine.machineId}
@@ -334,7 +336,7 @@ const DashboardContent = memo(function DashboardContent({
           </InsetListRow>
         )
       case 'machines':
-        return <TileRow testID={item.first ? 'dashboard-machines' : undefined}>{item.machines.map(renderMachine)}</TileRow>
+        return <TileRow columns={tileColumns} testID={item.first ? 'dashboard-machines' : undefined}>{item.machines.map(renderMachine)}</TileRow>
       case 'accounts':
         return <TileRow columns={ACCOUNT_COLUMNS} testID={item.first ? 'dashboard-accounts' : undefined}>{item.views.map(renderAccount)}</TileRow>
       case 'provider':
@@ -577,11 +579,10 @@ type DashboardListItem =
 const dashboardItemKey = (item: DashboardListItem) => item.key
 // the inset grouped rows' leading inset: headers, the overview, tile contents
 // and account rows all start on it.
-const CONTENT_INSET = 16
-const dashboardHeading = style({ color: systemColor.secondaryLabel, padding: `12px 0 6px ${CONTENT_INSET}px` })
-const dashboardFooter = style({ color: systemColor.secondaryLabel, padding: `6px ${CONTENT_INSET}px 0` })
+const dashboardHeading = style({ color: systemColor.secondaryLabel, padding: '12px 0 6px' })
+const dashboardFooter = style({ color: systemColor.secondaryLabel, padding: '6px 0 0' })
 
-function TileRow({ testID, columns = TILE_COLUMNS, children }: { testID?: string; columns?: number; children: ReactNode[] }) {
+function TileRow({ testID, columns, children }: { testID?: string; columns: number; children: ReactNode[] }) {
   return (
     <div {...tileRow} data-testid={testID}>
       {children.map((child, index) => (
@@ -840,7 +841,6 @@ const fetchingHeaderItems = () => [{
   element: <Swift.ProgressView testID="dashboard-fetching" swiftStyle={FETCHING} />,
 }]
 const TILE_GAP = 8
-const TILE_COLUMNS = 3
 const ACCOUNT_COLUMNS = 2
 const TILE_MARK_BOX = { width: 14, height: 14, flexShrink: 0 } as const
 const PROGRESS_MUTED = { opacity: 0.4 } as const
@@ -886,10 +886,10 @@ const tileHourPercent = style(singleLine, { fontSize: 12, fontWeight: '500', lin
 const transitionHost = style(column, fill)
 const addAccountRow = style(row, { alignItems: 'center', justifyContent: 'flex-start' })
 const providerLabel = style(row, {
-  padding: `4px 0 ${TILE_GAP}px ${CONTENT_INSET}px`,
+  padding: `4px 0 ${TILE_GAP}px`,
   color: systemColor.secondaryLabel,
 })
-const dashboardOverview = style(column, { gap: 10, padding: `6px ${CONTENT_INSET}px` })
+const dashboardOverview = style(column, { gap: 10, paddingBlock: 6 })
 const CHAT_OVERVIEW_LABEL = { textStyle: 'footnote', foregroundColor: 'secondary', lineLimitWithOptionalInt: 1 } as const
 const TILE_BUTTON = { buttonStyle: 'plain' } as const
 const ROW_SHAPE = { contentShape: 'rect' } as const
@@ -927,7 +927,7 @@ export function MachineScreen({ machineId }: { machineId: string }) {
       ),
     [machineId, machineRow, sessions],
   )
-  const [history] = useQuery(machineResourceHistory, { machine_id: machineId }, { enabled: selected !== undefined })
+  const [history, historyRead] = useQuery(machineResourceHistory, { machine_id: machineId }, { enabled: selected !== undefined })
   const cubeEnabled = useCubeTransitionEnabled()
   const transitionName = useActiveViewTransition(cubeEnabled ? machineTransitionName(machineId) : undefined)
   return (
@@ -944,6 +944,7 @@ export function MachineScreen({ machineId }: { machineId: string }) {
         <MachineDetail
           machine={selected}
           points={history?.points ?? EMPTY_RESOURCE_POINTS}
+          reading={!history && historyRead.type !== 'complete'}
           harnesses={machineHarnessVersions(accounts.rows, selected.machineId)}
         />
       ) : null}
@@ -1176,9 +1177,10 @@ function machineResources(machine: OverviewMachine, points: readonly MachineReso
   }
 }
 
-function MachineDetail({ machine, points, harnesses, swiftStyle, onSessions }: {
+function MachineDetail({ machine, points, reading, harnesses, swiftStyle, onSessions }: {
   machine: OverviewMachine
   points: readonly MachineResourceSample[]
+  reading: boolean
   harnesses: readonly HarnessVersionRow[]
   swiftStyle?: ComponentProps<typeof Swift.List>['swiftStyle']
   onSessions?: () => void
@@ -1228,7 +1230,7 @@ function MachineDetail({ machine, points, harnesses, swiftStyle, onSessions }: {
         <Swift.Button label="Show Screen" systemImage="display" onPress={() => openScreen(machine.label)} />
       </Swift.Section>
       <Swift.Section title="Resources">
-        <MachineResourceChart points={points} now={now} values={values} separateDisks={diskIdentity === false} />
+        <MachineResourceChart points={points} reading={reading} now={now} values={values} separateDisks={diskIdentity === false} />
         <Swift.LabeledContent
           label="Battery"
           systemImage="battery.75percent"

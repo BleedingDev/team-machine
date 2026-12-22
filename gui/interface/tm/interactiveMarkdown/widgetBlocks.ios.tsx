@@ -23,8 +23,8 @@ const TONE_SYMBOL = {
 } as const satisfies Record<WidgetTone, SFSymbolName>
 const stackTint = (index: number) => systemColor[STACK_TINTS[index % STACK_TINTS.length]!]
 
-// tiny and small hold a fixed height so two side by side line up before and after values arrive
-const COMPACT_HEIGHT: Record<string, number> = { tiny: 76, small: 170 }
+// tiny and small stretch to match the one beside them
+const COMPACT_MIN_HEIGHT: Record<string, number> = { tiny: 76, small: 76 }
 
 export function Widget({ size, title, symbol, to, children }: { size?: string; title?: string; symbol?: string; to?: string; children?: ReactNode }) {
   const instance = useWidgetInstance()
@@ -51,7 +51,7 @@ export function Widget({ size, title, symbol, to, children }: { size?: string; t
     )
   }
   const figures = freshness?.dim ? <div {...dimmed}>{parts}</div> : parts
-  const compactHeight = size ? COMPACT_HEIGHT[size] : undefined
+  const compactHeight = size ? COMPACT_MIN_HEIGHT[size] : undefined
   if (compactHeight !== undefined && frame === 'titled') {
     // tiny and small carry their title inside the card, with a non-fresh state marking it
     const mark = freshness && freshness.state !== 'fresh' && freshness.state !== 'waiting' ? freshness : undefined
@@ -67,9 +67,9 @@ export function Widget({ size, title, symbol, to, children }: { size?: string; t
     )
     const label = mark ? `${title}, ${mark.text}` : title
     return open ? (
-      <button type="button" {...compactButton} style={{ height: compactHeight }} aria-label={label} onClick={open}>{inner}</button>
+      <button type="button" {...compactButton} style={{ minHeight: compactHeight }} aria-label={label} onClick={open}>{inner}</button>
     ) : (
-      <div {...compactCard} style={{ height: compactHeight }} aria-label={label}>{inner}</div>
+      <div {...compactCard} style={{ minHeight: compactHeight }} aria-label={label}>{inner}</div>
     )
   }
   const body = (
@@ -321,7 +321,7 @@ const COMPACT_ROW = { gap: 0 } as const
 const ROW_PADDING = { paddingTop: 5, paddingBottom: 5 } as const
 
 // the summary sits on the page's ground, its text aligned with InsetListRow's inner padding
-const ground = style(column, { gap: 12, paddingInline: 16, paddingBottom: 12 })
+const ground = style(column, { gap: 12, paddingBottom: 12 })
 const divider = style({ height: 0.5, backgroundColor: systemColor.separator })
 const dimmed = style(column, { gap: 12, opacity: 0.4 })
 const cardWrap = style(column, { marginBottom: 14 })

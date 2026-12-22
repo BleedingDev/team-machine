@@ -18,7 +18,7 @@ const CODE_FILE_PLACEHOLDER_LINES = ['46%', '88%', '72%', '94%', '60%'] as const
 
 const codeFile = style(column, fill)
 
-const codeLine = style(row, { paddingRight: 12, overflowX: 'auto' })
+const codeLine = style(row, { paddingRight: 12 })
 
 export function useWorkspaceTree(projectId: string | undefined, path: string) {
   return useWorkspaceRead(`tree:${projectId}:${path}`, (client) =>
@@ -141,7 +141,7 @@ export function CodeFileScreen({ projectId, path }: { projectId: string; path: s
           initialRowCount={60}
           overscan={5}
           estimatedRowHeight={LINE_HEIGHT}
-          contentStyle={{ paddingTop: top + 8, paddingBottom: 24 + insets.bottom }}
+          contentStyle={{ paddingTop: top + 8, paddingBottom: 24 + insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}
           renderItem={(tokens, index) => <CodeLine number={index + 1} tokens={tokens} />}
         />
       )}
@@ -209,8 +209,10 @@ const codeNumber = style({
   color: systemColor.tertiaryLabel,
 })
 const codeText = style({
-  flexShrink: 0,
-  whiteSpace: 'pre',
+  flex: 1,
+  minWidth: 0,
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
   fontFamily: 'Menlo',
   fontSize: 12,
   lineHeight: `${LINE_HEIGHT}px`,

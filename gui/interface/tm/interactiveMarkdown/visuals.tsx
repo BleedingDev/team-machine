@@ -528,7 +528,11 @@ function DataChart({ data, range, legend }: { data: string; range?: string; lege
   const value = useWidgetValue<WidgetChartData>(data)
   if (!value) return null
   // the toggle shows only where the markdown binds it to an option
-  return <WidgetChart value={range ? value : { ...value, range: undefined }} legend={legend} />
+  if (range || !value.range) return <WidgetChart value={value} legend={legend} />
+  // with no picker the caption names the period itself
+  const { options, selection } = value.range
+  const period = options.find((option) => option.value === selection)?.label ?? ''
+  return <WidgetChart value={{ ...value, caption: `${value.caption} ${period}`.trim(), range: undefined }} legend={legend} />
 }
 
 const MarkdownChart = memo(function MarkdownChart({

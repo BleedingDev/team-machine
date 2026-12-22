@@ -1339,7 +1339,7 @@ export function CommitScreen({ sha, projectId }: { sha: string; projectId: strin
     <div {...commitScreen} data-testid="commit-screen">
       <Stack.Screen options={{ title: sha.slice(0, 7) }} />
       {state.status === 'loading' || state.status === 'idle' ? (
-        <div {...commitStatus} style={{ marginTop: top + 20, paddingLeft: 20, paddingRight: 20, width: '100%' }}>
+        <div {...commitStatus} style={{ marginTop: top + 20, paddingLeft: insets.left + 20, paddingRight: insets.right + 20, width: '100%' }}>
           <PlaceholderLines widths={DIFF_PLACEHOLDER_LINES} height={11} gap={10} surfaceHeight={92} />
         </div>
       ) : state.status === 'error' ? (
@@ -1348,7 +1348,7 @@ export function CommitScreen({ sha, projectId }: { sha: string; projectId: strin
         </span>
       ) : (
         <div {...commitScroll}>
-          <div {...column} style={{ paddingTop: top, paddingBottom: 24 + insets.bottom }}>
+          <div {...column} style={{ paddingTop: top, paddingBottom: 24 + insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}>
             <span {...commitSubject}>{state.diff.subject}</span>
             {files.length === 0 ? <MobileFileDiffEmpty /> : null}
             {files.map((file) => (

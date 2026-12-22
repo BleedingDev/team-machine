@@ -126,6 +126,8 @@ function useCodeData(options: WidgetOptions, active: boolean) {
       ? own
       : own.length && !all.some((entry) => entry.id === own[0].id) ? [...all, ...own] : all
     if (!series.length) return {}
+    // a series' place picks its color, so a repository keeps its color as others move ahead of it
+    series.sort((a, b) => a.id.localeCompare(b.id))
     const pace = stackedPaceSummary(series, window, at)
     const stacked = series.length > 1
     const commits: WidgetChartData = {

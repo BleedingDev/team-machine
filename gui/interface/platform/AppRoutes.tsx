@@ -7,6 +7,7 @@ import { RETRO_HEADER_OPTIONS } from '~/interface/tm/RetroTimelineChrome'
 import { RETRO_SETTINGS_GROUND } from '~/interface/skins/skinTokens'
 import { useRetroNavigationAppearance } from '~/interface/tm/useRetroUIKit'
 import { FeedProvider } from '~/features/tm/feed/useFeed'
+import { isAppInUse } from '~/features/tm/appInUse'
 import { usePendingSessionLaunch } from '~/features/tm/pendingSessionLaunch'
 import { TeamMachineProvider, useTeamMachineSpeechConfig } from '~/features/tm/store'
 import { loadModel } from '~/features/voice/fluidSpeech'
@@ -114,7 +115,7 @@ function SpeechModelWarmup() {
     if (!isOnDeviceSttEngine(model)) return
     let cause = 'launch'
     const warm = (state: ReturnType<typeof One.AppState.current>) => {
-      if (state !== 'active') return
+      if (!isAppInUse(state)) return
       const at = performance.now()
       const loadCause = cause
       cause = 'resume'

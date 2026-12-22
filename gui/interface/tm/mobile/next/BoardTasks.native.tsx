@@ -436,7 +436,7 @@ const TaskTree = memo(function TaskTree({
     [insets.bottom, insets.top, title],
   )
   const listContentStyle = useMemo(
-    () => ({ paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }),
+    () => ({ paddingLeft: insets.left + 20, paddingRight: insets.right + 20 }),
     [insets.left, insets.right],
   )
   const listRef = useRef<VirtualListHandle>(null)
@@ -679,7 +679,6 @@ function TaskDetail({
   onLeaveCard?: () => void
   onEdit: () => void
 }) {
-  const Section = onLeaveCard ? TransparentTaskSection : Swift.Section
   const bottomInset = usePipContentBottomInset()
   const parent = task.parent_id ? tasks.find((candidate) => candidate.id === task.parent_id) : undefined
   const children = useMemo(() => tasks.filter((candidate) => candidate.parent_id === task.id), [task.id, tasks])
@@ -770,11 +769,12 @@ function TaskDetail({
         scrollContentBackground: 'hidden',
         contentMarginsWithEdgesAndLengthAndPlacement: { edges: 'bottom', length: bottomInset, placement: 'scrollContent' },
       } : {
+        scrollContentBackground: 'hidden',
         // UIKit already insets a pushed list under its transparent bar; only add a small breather.
         contentMarginsWithEdgesAndLengthAndPlacement: { edges: 'top', length: 8, placement: 'scrollContent' },
       }}
     >
-      <Section>
+      <TransparentTaskSection>
         {onLeaveCard ? null : (
           <Swift.Text
             text={task.title}
@@ -787,9 +787,9 @@ function TaskDetail({
         </Swift.HStack>
         {summary ? <Swift.Text text={summary} swiftStyle={{ font: 'subheadline', textSelection: 'enabled' }} /> : null}
         {body ? <ExpandableText text={body} lines={BODY_LINES} /> : null}
-      </Section>
+      </TransparentTaskSection>
       {updates.length > 0 ? (
-        <Section title="Updates">
+        <TransparentTaskSection title="Updates">
           {updates.slice(0, updatesShown).map(({ key, ...update }) => <UpdateRow key={key} {...update} />)}
           {updates.length > updatesShown ? (
             <RowButton
@@ -800,9 +800,9 @@ function TaskDetail({
               onPress={() => setUpdatesShown((shown) => shown + UPDATES_PAGE)}
             />
           ) : null}
-        </Section>
+        </TransparentTaskSection>
       ) : null}
-      <Section>
+      <TransparentTaskSection>
         <NativeChoice label="Status" options={TASK_STATUSES} selection={task.status} onSelect={(status) => setTaskStatus(task.id, status)} />
         <NativeChoice
           label="Priority"
@@ -823,9 +823,9 @@ function TaskDetail({
             onOpen={onOpenTask}
           />
         ) : null}
-      </Section>
+      </TransparentTaskSection>
       {blockers.length > 0 ? (
-        <Section title="Waiting on">
+        <TransparentTaskSection title="Waiting on">
           {blockers.map((id) => (
             <TaskLink
               key={id}
@@ -835,9 +835,9 @@ function TaskDetail({
               onOpen={onOpenTask}
             />
           ))}
-        </Section>
+        </TransparentTaskSection>
       ) : null}
-      <Section title="Actions">
+      <TransparentTaskSection title="Actions">
         {onLeaveCard ? <RowButton label="Edit Task" symbol="pencil" chevron={false} onPress={onEdit} /> : null}
         <RowButton label="Start Agent" subtitle="A new chat with this task as its brief" symbol="sparkles" chevron={false} onPress={startAgent} />
         <RowButton
@@ -855,8 +855,8 @@ function TaskDetail({
           onPress={() => setAdding(({ visit }) => ({ visit: visit + 1, open: true }))}
         />
         <TaskMoreMenu task={task} />
-      </Section>
-      <Section title="People">
+      </TransparentTaskSection>
+      <TransparentTaskSection title="People">
         {people.map(({ id, role, caption, at }) => sessionButton(id, caption, PERSON_SYMBOL[role], at))}
         {assignees.map((name) => (
           <Swift.LabeledContent key={name} label="Assigned" value={name} />
@@ -864,9 +864,9 @@ function TaskDetail({
         {unclaimed ? (
           <Swift.Text text="Nobody has picked this up" swiftStyle={{ foregroundColor: 'secondary' }} />
         ) : null}
-      </Section>
+      </TransparentTaskSection>
       {children.length > 0 || showSlots ? (
-        <Section title="Subtasks">
+        <TransparentTaskSection title="Subtasks">
           {children.map((child) => {
             const zoomId = onLeaveCard ? undefined : `task-detail:${task.id}:child:${child.id}`
             return (
@@ -901,10 +901,10 @@ function TaskDetail({
               onPress={() => openSlots()}
             />
           ) : null}
-        </Section>
+        </TransparentTaskSection>
       ) : null}
       {dependents.length > 0 ? (
-        <Section title="Waiting on this task">
+        <TransparentTaskSection title="Waiting on this task">
           {dependents.map((candidate) => (
             <TaskLink
               key={candidate.id}
@@ -914,7 +914,7 @@ function TaskDetail({
               onOpen={onOpenTask}
             />
           ))}
-        </Section>
+        </TransparentTaskSection>
       ) : null}
     </Swift.List>
     <Swift.Sheet

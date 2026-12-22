@@ -1,5 +1,6 @@
+import { systemColor } from 'one'
 import { createContext, useContext, type ReactNode } from 'react'
-import { DECK_SHEET_RADIUS } from './floatingPipStack'
+import { DECK_ACTION_CELL_H, DECK_ACTIONS_H, DECK_SHEET_RADIUS } from './floatingPipStack'
 import { PIP_BODY_RADIUS, PipSheetGlass } from './PipCardChrome.native'
 import './floating-pip.css'
 
@@ -15,17 +16,21 @@ export function usePipCardFace() {
   return geometry
 }
 
-// a still copy of the expanded card's sheet, header and body at the card's own
-// size; a caller scales it down whole.
-export function PipCardFace({ header, children }: { header: ReactNode; children: ReactNode }) {
+// glass switches off while its card is partly transparent, so a live card, which
+// fades in whole, stands on a solid sheet.
+const LIVE_SHEET = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: systemColor.secondarySystemBackground } as const
+
+// the expanded card's sheet, header and body at the card's own size: a still
+// copy a caller scales down whole, or with its actions as `footer` a live card.
+export function PipCardFace({ header, children, footer }: { header: ReactNode; children: ReactNode; footer?: ReactNode }) {
   const { width, headerH, bodyH } = usePipCardFace()
-  const height = headerH + bodyH
+  const height = headerH + bodyH + (footer ? DECK_ACTIONS_H : 0)
   const sheet = { height, borderRadius: DECK_SHEET_RADIUS, overflow: 'hidden' } as const
   const surface = { top: headerH, height: bodyH, borderRadius: PIP_BODY_RADIUS }
   return (
-    <div style={{ position: 'absolute', top: 0, left: 0, width, height, pointerEvents: 'none' }} aria-hidden>
+    <div style={{ position: 'absolute', top: 0, left: 0, width, height, pointerEvents: footer ? 'auto' : 'none' }} aria-hidden={!footer}>
       <div className="tm-pip-sheet" style={sheet}>
-        <PipSheetGlass />
+        {footer ? <div style={LIVE_SHEET} /> : <PipSheetGlass />}
       </div>
       <div className="tm-pip-sheet-header" style={{ height: headerH }}>{header}</div>
       <div className="tm-pip-sheet" style={{ ...sheet, zIndex: 2 }}>
@@ -34,6 +39,7 @@ export function PipCardFace({ header, children }: { header: ReactNode; children:
       <div className="tm-pip-clip" style={surface}>
         <div className="tm-pip-content" style={{ width, height: bodyH }}>{children}</div>
       </div>
+      {footer ? <div style={{ position: 'absolute', zIndex: 3, top: headerH + bodyH, left: 0, right: 0, height: 2 * DECK_ACTION_CELL_H, display: 'flex', flexDirection: 'column' }}>{footer}</div> : null}
     </div>
   )
 }

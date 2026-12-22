@@ -308,6 +308,7 @@ function transferState(progress: CachedShareFileProgress): ShareFileTransfer {
 
 function loadFailureMessage(item: ShareItem, error: unknown) {
   const detail = errorMessage(error)
+  if (/\b404$/.test(detail)) return 'This file is no longer on the machine that shared it'
   const base = shareIsVideo(item)
     ? 'Couldn’t transfer shared video'
     : 'Couldn’t load file or cached copy'

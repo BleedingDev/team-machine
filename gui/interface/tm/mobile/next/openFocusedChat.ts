@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { markChatTap } from '~/features/tm/perfProbe'
 import { uiState } from '../../uiState'
 import { dismissExpandedPipCards } from '../pipDismiss'
+import { closeFeedPanel } from './feedPanelState'
 import { openPhoneChatRead, releasePhoneChatRead } from '../mobileChatOpenIntent'
 import {
   getMobileOverviewSelectedSessionId,
@@ -82,6 +83,7 @@ export function useListOverChat() {
 // a chat picked from the list starts a fresh history.
 export function selectFocusedChat(sessionId: string) {
   if (!wide) return openFocusedChat(sessionId)
+  closeFeedPanel()
   markChatTap(sessionId)
   setHistory([])
   setMobileOverviewSelectedSessionId(sessionId)
@@ -93,6 +95,7 @@ export async function openFocusedChat(sessionId: string) {
   dismissExpandedPipCards()
   markChatTap(sessionId)
   if (wide) {
+    closeFeedPanel()
     if (routerStore.routeInfo?.pathname !== '/') void showShellChats()
     const current = getMobileOverviewSelectedSessionId()
     if (sessionId === current) return

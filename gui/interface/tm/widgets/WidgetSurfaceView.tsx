@@ -12,14 +12,15 @@ import { SIZE_LABEL, useSurfaceWidgets, widgetActions } from './widgetLayout'
 type Placed = { placement: WidgetPlacement; definition: WidgetDefinition }
 
 // a surface's placed widgets. two tiny or two small widgets in a row share it;
-// with more than one lane (a wide Mac or web window) each row goes to the
-// shortest lane. a long press or right click edits, resizes or removes one.
-export function WidgetSurfaceView({ surface, frame, active, openSession, lanes = 1, gap = 18 }: {
+// with more than one lane (a wide window) each widget goes to the shortest lane,
+// and `stacked` gives each its own row where half the width is too narrow for it. a long press or right click edits, resizes or removes one.
+export function WidgetSurfaceView({ surface, frame, active, openSession, lanes = 1, stacked = false, gap = 18 }: {
   surface: WidgetSurface
   frame: WidgetFrame
   active: boolean
   openSession?: (id: string) => void
   lanes?: number
+  stacked?: boolean
   gap?: number
 }) {
   const placements = useSurfaceWidgets(surface)
@@ -34,9 +35,11 @@ export function WidgetSurfaceView({ surface, frame, active, openSession, lanes =
       </UI.ContextMenu.Popup>
     </UI.ContextMenu.Root>
   )
+  const single = stacked || lanes > 1
+  const grouped = single ? placements.map((entry) => [entry]) : widgetRows(placements)
   // a lone tiny or small widget keeps its half width
-  const rows = widgetRows(placements).map((entry) =>
-    entry.length === 1 && !COMPACT.includes(entry[0]!.placement.size) ? item(entry[0]!) : (
+  const rows = grouped.map((entry) =>
+    single || entry.length === 1 && !COMPACT.includes(entry[0]!.placement.size) ? item(entry[0]!) : (
       <div key={entry.map((part) => part.placement.id).join()} {...pair} style={{ gap: gap * 0.66 }}>
         {entry.map((part) => <div key={part.placement.id} {...pairCell}>{item(part)}</div>)}
         {entry.length === 1 ? <div {...pairCell} /> : null}
@@ -47,7 +50,7 @@ export function WidgetSurfaceView({ surface, frame, active, openSession, lanes =
   return (
     <>
       <div {...laneRow} style={{ gap }}>
-        {packLanes(widgetRows(placements), lanes).map((lane, index) => (
+        {packLanes(grouped, lanes).map((lane, index) => (
           <div key={index} {...laneColumn} style={{ gap }}>{lane.map((at) => rows[at])}</div>
         ))}
       </div>

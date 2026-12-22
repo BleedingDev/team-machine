@@ -1,7 +1,7 @@
 import { deliverReply } from '../../replyDelivery'
 import { resolvedPendingSessionId, usePendingSessionLaunch, useResolvedPendingSessionId } from '~/features/tm/pendingSessionLaunch'
 import { type Href, One, style, systemColor, useRouter } from 'one'
-import { column, cover, fill } from '~/interface/layout'
+import { column, fill } from '~/interface/layout'
 import { CONVERSATION_GUTTER, CONVERSATION_MAX_WIDTH } from '../../style'
 import { Activity, memo, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useWindowSize } from 'one'
@@ -36,6 +36,7 @@ import { pendingChatRequest, useChatNoticesTail, withoutRequestRow } from '../..
 import { sameMachineMoveTargets } from '../sessionPlacementTargets'
 import { setMainSurfacePref, useMainSurfacePref } from '~/features/session/mainSurfacePref'
 import type { MenuAction } from '../../menuActions'
+import { OverviewMoreMenu } from '../overview/OverviewMoreMenu'
 import { useSharedMobileComposerOccupiedHeight, useSharedMobileComposerSurface } from '../../SharedMobileComposer'
 import { sessionDisplaySlug, sessionDisplayTitle } from '../../workspaceModel'
 import { dismissMobileKeyboard } from '~/interface/tm/mobile/keyboardControl'
@@ -241,16 +242,21 @@ export function focusedChatBarStyle(chat: FocusedChatController | undefined) {
 }
 
 // the detail column's toolbar: the last-chat back leads and the chat/terminal
-// flip trails. the chat's session actions live in the sidebar's menu beside it.
+// flip trails. the chat's session actions live in the composer's menu, as on the phone.
 // every item carries a title and a symbol so the system can show it as a label
 // in a side column or fold it into the overflow menu.
-export function focusedChatToolbar(chat: FocusedChatController | undefined) {
+export function focusedChatToolbar(chat: FocusedChatController | undefined, onFeed?: () => void) {
   return (
     <Swift.Toolbar>
       <Swift.Toolbar.Content>
         {chat?.canGoBack ? (
           <Swift.ToolbarItem key="last-chat" placement="cancellationAction">
             <Swift.Button label="Last Chat" systemImage="chevron.left" onPress={chat.goBack} />
+          </Swift.ToolbarItem>
+        ) : null}
+        {onFeed ? (
+          <Swift.ToolbarItem key="feed" placement="topBarTrailing">
+            <Swift.Button label="Feed" systemImage="newspaper" onPress={onFeed} />
           </Swift.ToolbarItem>
         ) : null}
         {chat?.canOpenTerminal ? (
@@ -278,7 +284,13 @@ export const FocusedChatDetail = memo(function FocusedChatDetail({ chat, active:
   const ground = systemColor.systemBackground
   const { width: windowWidth } = useWindowSize()
   const sides = useSideInsets()
-  if (!chat) return <div {...columnFrame} style={{ backgroundColor: ground }} />
+  if (!chat) {
+    return (
+      <UI.SafeArea.Provider style={{ ...overlayAbsoluteFill, backgroundColor: ground }}>
+        <DividerLine />
+      </UI.SafeArea.Provider>
+    )
+  }
   // the column reaches every edge of the window, its sidebar floating over its
   // leading side. the page's own safe-area provider reads the column's insets off
   // the hosting view: the sidebar, the title bar and the Duo's side column.
@@ -286,9 +298,17 @@ export const FocusedChatDetail = memo(function FocusedChatDetail({ chat, active:
     <UI.SafeArea.Provider style={{ ...overlayAbsoluteFill, backgroundColor: ground }}>
       {/* the detail page owns the feed, terminal and composer host for one chat. */}
       <FocusedChatPage key={chat.session.id} chat={chat} ground={ground} active={active} windowWidth={windowWidth} sides={sides} />
+      <DividerLine />
     </UI.SafeArea.Provider>
   )
 })
+
+// the split view draws nothing between its columns. the line marks where they
+// meet, which is also what a finger drags to resize them.
+function DividerLine() {
+  const { left } = useSafeAreaInsets()
+  return left > 0 ? <div {...dividerLine} style={{ left }} aria-hidden /> : null
+}
 
 function FocusedChatPage({
   chat,
@@ -308,7 +328,7 @@ function FocusedChatPage({
   const pendingLaunch = usePendingSessionLaunch(sessionId)
   const starting = !!pendingLaunch && !pendingLaunch.projected
   const commands = useTeamMachineCommands()
-  const { connection } = useTeamMachineConnection()
+  const { connection, reconnect } = useTeamMachineConnection()
   const composerOccupiedHeight = useSharedMobileComposerOccupiedHeight()
   const insets = useSafeAreaInsets()
   const frame = useSafeAreaFrame()
@@ -360,6 +380,18 @@ function FocusedChatPage({
       <Terminal size={18} color={terminalShown ? 'color1' : 'color12'} />
     </div>
   ) : null, [chat.canOpenTerminal, chat.openTerminal, terminalShown])
+  const moreMenu = useMemo(
+    () => (
+      <OverviewMoreMenu
+        variant="chat"
+        sessionActions={chat.menuActions}
+        onRefresh={reconnect}
+        reconnectMenuTitle={connection.status === 'live' ? 'Refresh' : 'Reconnect'}
+        reconnectMenuSubtitle={connection.status === 'live' ? 'Reload sessions' : 'Try connecting again'}
+      />
+    ),
+    [chat.menuActions, connection.status, reconnect],
+  )
   const composerSurface = useMemo(
     () => ({
       active,
@@ -379,11 +411,12 @@ function FocusedChatPage({
       frameLeftInset: Math.max(frame.x + insets.left, sides.left) + readingMargin,
       frameRightInset: Math.max(windowWidth - (frame.x + frame.width) + insets.right, sides.right) + readingMargin,
       floatingTargetContent: terminalControl,
+      sendLeadingContent: moreMenu,
       workflowMenu,
       onWorkflowSelect: handleWorkflowSelect,
       onSubmit,
     }),
-    [active, composerHost, connection.status, frame, handleWorkflowSelect, insets, lift, onSubmit, readingMargin, session, sessionId, sides, terminalControl, windowWidth, workflowMenu],
+    [active, composerHost, connection.status, frame, handleWorkflowSelect, insets, lift, moreMenu, onSubmit, readingMargin, session, sessionId, sides, terminalControl, windowWidth, workflowMenu],
   )
   useSharedMobileComposerSurface('next', composerSurface)
 
@@ -489,5 +522,13 @@ const FocusedChatFeed = memo(function FocusedChatFeed({
 })
 
 const pageFrame = style(column, fill, { position: 'relative' })
-const columnFrame = style(column, cover)
+const dividerLine = style({
+  position: 'absolute',
+  top: 0,
+  bottom: 0,
+  zIndex: 30,
+  width: 'var(--hairline)',
+  backgroundColor: systemColor.separator,
+  pointerEvents: 'none',
+})
 const feedFrame = style(column, { position: 'absolute', top: 0, bottom: 0 })

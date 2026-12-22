@@ -11,6 +11,7 @@ import { clearFeedEntry, saveFeedEntry, useFeedState } from '~/features/tm/feed/
 import { setFeedPinned } from '~/features/tm/feed/pins'
 import { column, fill, lines, row, singleLine, text } from '~/interface/layout'
 import { useFloatingPip } from '../../FloatingPip'
+import { useCoverDisplay } from '../coverDisplay'
 import { DECK_HEADER_H, DECK_SHEET_RADIUS, type PipOrigin } from '../../floatingPipStack'
 import { PIP_BODY_RADIUS, PipDockedHeader, pipTileShadow } from '../../PipCardChrome.native'
 import { usePipCardFace, type PipCardFaceGeometry } from '../../PipCardFace.native'
@@ -375,6 +376,8 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, onAll }: {
   const cardWidth = ROW_CARD_H * face.width / (face.headerH + face.bodyH)
   const stride = cardWidth + ROW_GAP
   // the row can be a sidebar's width, so it counts cards from its own frame.
+  // the cover display's row ends beside its status column, so its last card fades out there
+  const coverDisplay = useCoverDisplay()
   const scroller = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => setWidth(scroller.current?.clientWidth ?? 0), [cardWidth])
@@ -404,6 +407,7 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, onAll }: {
     <div
       {...cardRow}
       ref={scroller}
+      style={coverDisplay ? { maskImage: 'linear-gradient(to right, black calc(100% - 28px), transparent)' } : undefined}
       onScroll={painted < shown.length ? (event) => {
         const count = faceCount(Math.abs(event.currentTarget.scrollLeft))
         if (count > painted) setRevealed(count)

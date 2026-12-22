@@ -58,7 +58,8 @@ import { profileSessionTitle } from '../../overviewModel'
 import { useShellTabBadges } from './useShellTabBadges'
 import { useRecentChats } from '../mobileChatHistory'
 import { useStableValue } from '../useStableMenuActions'
-import { useCoverDisplay } from '../coverDisplay'
+import { useCoverDisplay, useFoldable } from '../coverDisplay'
+import { openFeedPanel, setFeedPanelHosted } from './feedPanelState'
 import { OVERVIEW_HEADER_OPTIONS, OverviewScreen } from '../OverviewScreen.native'
 import { BoardTasks } from './BoardTasks.native'
 import { CodeView } from './CodeView.native'
@@ -199,6 +200,8 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const listOverChat = useListOverChat()
   const hideTabBar = chatsSelected && (onboardingVisible || (listOverChat && selected.length === 0))
   const besideList = wide || detailShown
+  // the open Duo has no Feed tab: its feed shows over the app, from the list's bar.
+  const feedInPanel = useFoldable() && detailShown
   const inDuoChat = coverDisplay && pathname.startsWith('/duo-chat/')
   const hasAccessoryRoom = !onboardingVisible && !inDuoChat && (!besideList || selected.length > 0)
   // mount the overview accessory alongside OverviewScreen during 'warming' so
@@ -225,6 +228,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   usePipBottomAvoidance(bottomOffset, avoidBottomBar)
   useMiniToastBottomOffset(chatsSelected && !hideTabBar ? bottomOffset : BOTTOM_CONTROL_ROW_HEIGHT, avoidBottomBar)
   useLayoutEffect(() => setFocusedShellWide(detailShown), [detailShown])
+  useLayoutEffect(() => setFeedPanelHosted(feedInPanel), [feedInPanel])
   // the cover display pushes its chat as a page. unfolded, or restored unfolded,
   // that chat belongs beside the list, so it becomes the split's selection.
   const coverChatId = pathname.startsWith('/duo-chat/') ? decodeURIComponent(pathname.slice('/duo-chat/'.length)) : ''
@@ -240,8 +244,8 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   // a phone's feed is the dock's Home pane; a split window keeps the Feed tab
   const [dockRaise, setDockRaise] = useState<{ id: DockId }>()
   const openFeed = useMemo(
-    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : besideList ? () => void router.navigate('/feed') : undefined),
-    [besideList, router, sheetDock],
+    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : feedInPanel ? () => openFeedPanel() : besideList ? () => void router.navigate('/feed') : undefined),
+    [besideList, feedInPanel, router, sheetDock],
   )
   const [shellMenu, setShellMenu] = useState<ShellMenu>()
   const [selectionActions, setSelectionActions] = useState<ShellSelectionActions>()
@@ -322,7 +326,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Feed'),
             // a phone keeps five tabs: its feed is Home's card row
-            ...(!besideList && { href: null }),
+            ...((!besideList || feedInPanel) && { href: null }),
             tabBarBadge: tabBadges.feed,
             lazy: warmTabs < 1,
           },

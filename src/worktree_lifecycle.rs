@@ -4150,10 +4150,12 @@ impl SuccessorCustody {
         }
         if !unadopted.is_empty() {
             if let Some((predecessor, request_id)) = staged {
-                bail!(
+                // settling adopts every tree first, so one left over joined since: settle again.
+                return Err(CustodyChanged(format!(
                     "successor `{successor}` is staged pending custody settlement; finish it with `tm session respawn {predecessor} --settle-request {request_id}` on source machine {} instead of adopting from the staged successor (nothing was stopped; the staged successor holds input until its link commits)",
                     crate::machine::this_machine_id().unwrap_or_default(),
-                );
+                ))
+                .into());
             }
             bail!(
                 "successor `{successor}` has no verified custody of {}: run `tm git worktree adopt <path>` --machine {} from that successor for each before stopping the original holder (nothing was stopped)",

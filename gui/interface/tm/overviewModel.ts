@@ -521,7 +521,7 @@ export function buildOverview(
       projectNameForSession(session, checkoutProject, tree),
       tree ? treeDisplayName(tree) : undefined
     )
-    const branch = overviewTreeLabel(checkoutProject, tree)
+    const branch = overviewTreeLabel(checkoutProject, tree, session.worktree_id && !worktrees.length)
     // the row already shows the slug, so a branch named only after it adds nothing
     const treeLabel = branch.slice(branch.lastIndexOf('/') + 1) === sessionDisplaySlug(session) ? '' : branch
     const agent = session.agent ? agents.get(session.agent) : undefined
@@ -655,7 +655,7 @@ export function sessionHeaderIdentity(
 ): { title: string; treeLabel: string } {
   return {
     title: profileSessionTitle(session, agents),
-    treeLabel: overviewTreeLabel(projectForSession(session, projects, worktrees), treeForSession(session, worktrees)),
+    treeLabel: overviewTreeLabel(projectForSession(session, projects, worktrees), treeForSession(session, worktrees), session.worktree_id && !worktrees.length),
   }
 }
 
@@ -666,7 +666,9 @@ export function shortWorktreeBranch(branch: string) {
   return branch.replace(GENERATED_BRANCH_SUFFIX, '')
 }
 
-function overviewTreeLabel(project: ProjectRow | undefined, tree: WorktreeRow | undefined) {
+function overviewTreeLabel(project: ProjectRow | undefined, tree: WorktreeRow | undefined, syncing: unknown) {
+  // before the worktrees sync there is no branch to name; 'main' would flash and move the title
+  if (syncing) return ''
   return shortWorktreeBranch((tree ? treeDisplayName(tree) : project?.branch)?.trim() || 'main')
 }
 

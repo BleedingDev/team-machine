@@ -1354,6 +1354,7 @@ const SessionFeedBody = memo(function SessionFeedBody({
         topPadding={feedTopPadding}
         bottomInset={composerReserve}
         bottomReserve={reserveHeight}
+        maxWidth={contentMaxWidth}
       />
     ) : null
   }
@@ -1590,11 +1591,13 @@ function ConversationLoading({
   topPadding,
   bottomInset,
   bottomReserve,
+  maxWidth,
 }: {
   ground?: string
   topPadding: number
   bottomInset: number
   bottomReserve: Value<number>
+  maxWidth?: number
 }) {
   return (
     <CenteredChatStage
@@ -1604,7 +1607,7 @@ function ConversationLoading({
       ground={ground}
       testId="session-feed-loading"
     >
-      <PlaceholderLines widths={CONVERSATION_PLACEHOLDER_LINES} height={12} gap={10} surfaceHeight={84} style={{ maxWidth: 320 }} />
+      <PlaceholderLines widths={CONVERSATION_PLACEHOLDER_LINES} height={12} gap={10} surfaceHeight={84} style={maxWidth ? { maxWidth, marginInline: -6 } : { maxWidth: 320 }} />
     </CenteredChatStage>
   )
 }

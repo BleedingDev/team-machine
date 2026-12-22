@@ -133,6 +133,8 @@ import {
   type MobileChatOpenRequest,
 } from './mobileChatOpenIntent'
 import { openMobileChat } from './openMobileChat'
+import { useFoldable } from './coverDisplay'
+import { showFeedPanel } from './next/feedPanelState'
 import { isFocusedShellWide, openFocusedChat, selectFocusedChat, setListOverChat, useFocusedChat } from './next/openFocusedChat'
 import { clearMobileNewChatRequest, useMobileNewChatRequest, type MobileNewChatRequest } from './mobileNewChatRequest'
 import { requestComposerFocus } from '../composerFocus'
@@ -245,6 +247,7 @@ const demoMode = storedDemoLaunch()
 const NO_CARDS: OverviewCard[] = []
 const CHATS_LIST_EDGES = { bottom: 'hidden' } as const
 const NO_SESSION_ROWS: SessionRow[] = []
+const NO_MENU_ACTIONS: never[] = []
 
 function useHeldOverviewBuild(
   active: boolean,
@@ -1757,8 +1760,11 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     () => (cards.find((card) => !card.pinned && !isTerminalOnly(card.session)) ?? cards[0])?.sessionId,
     [cards],
   )
+  // the first chat stays put as others move ahead of it, until it leaves the list.
+  const [unpickedChat, setUnpickedChat] = useState(firstChat)
+  if (unpickedChat !== firstChat && !cards.some((card) => card.sessionId === unpickedChat)) setUnpickedChat(firstChat)
   const wideChatController = useFocusedChatController(
-    detailShown ? (wideChat.sessionId ?? (skipWideAutoSelect ? undefined : firstChat)) : undefined,
+    detailShown ? (wideChat.sessionId ?? (skipWideAutoSelect ? undefined : unpickedChat)) : undefined,
     wideChat.history.length > 0,
     cards,
     selectedSession,
@@ -1781,7 +1787,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     setListOverChat(listOverChat)
     return () => setListOverChat(false)
   }, [listOverChat])
-  const wideChatMenuActions = wideChatController?.menuActions
+  const besideChat = !!wideChatController
   const boardSelectedId = detailShown ? (wideChatSessionId ?? selectedId) : undefined
   const attention = useNeedsAttention(boardCards, boardSelectedId, false)
   const attentionMenuActions = attention.getMenuActions
@@ -1984,6 +1990,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   )
   // the feed folds into Home as a row of cards under the title, and its last
   // card opens the whole feed
+  const foldable = useFoldable()
   const feedCards = useMemo(() => <FeedCardRow active={boardActive} onAll={onOpenFeed} />, [boardActive, onOpenFeed])
   const homeHeader = useMemo(
     () => (
@@ -2076,8 +2083,8 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
     () => (
       <Swift.Slot width={42} height={30}>
         <OverviewMoreMenu
-          // beside a wide chat, the list's menu carries that chat's actions.
-          sessionActions={wideChatMenuActions ?? selectedSessionMenuActions}
+          // a chat beside the list has its own menu in its composer.
+          sessionActions={besideChat ? NO_MENU_ACTIONS : selectedSessionMenuActions}
           onOpenConnect={openConnect}
           onOpenSettings={openSettings}
           onOpenHelp={openHelp}
@@ -2088,7 +2095,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         />
       </Swift.Slot>
     ),
-    [handleRefresh, openConnect, openHelp, openSettings, reconnectMenuSubtitle, reconnectMenuTitle, selectedSessionMenuActions, wideChatMenuActions]
+    [handleRefresh, openConnect, openHelp, openSettings, reconnectMenuSubtitle, reconnectMenuTitle, besideChat, selectedSessionMenuActions]
   )
   const compactHeader = !detailShown && !showOnboarding
   const retroHeader = isRetro && compactHeader
@@ -2191,6 +2198,14 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
           <Swift.ToolbarItemGroup placement="topBarLeading">
             {wide ? null : <Swift.Slot width={LOGO_SLOT_WIDTH} height={TOOLBAR_SLOT_SIZE}>{logoMenu}</Swift.Slot>}
             <Swift.Button label="New Chat" systemImage="square.and.pencil" onPress={handleCreateSessionShortcut} />
+            {foldable && wide ? (
+              <Swift.Button
+                testID="overview-feed-button"
+                label="Feed"
+                systemImage="newspaper"
+                onPress={showFeedPanel}
+              />
+            ) : null}
           </Swift.ToolbarItemGroup>
           <Swift.ToolbarItemGroup placement="topBarTrailing">
             <Swift.Button
@@ -2207,7 +2222,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         </Swift.Toolbar.Content>
       </Swift.Toolbar>
     ) : null,
-    [detailShown, handleCreateSessionShortcut, listMoreMenu, logoMenu, openOwnerStatus, openSaved, openSettings, statusLabel, statusSymbol, wide, workspaceFilter],
+    [detailShown, foldable, handleCreateSessionShortcut, listMoreMenu, logoMenu, openOwnerStatus, openSaved, openSettings, statusLabel, statusSymbol, wide, workspaceFilter],
   )
   // held on the board's inputs: the bars drive the insets, and the board and
   // pill only rebuild when their own props move, not on each tick.
@@ -2332,8 +2347,8 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
                       : bars.top + (demoMode ? DEMO_BANNER_INSET : 0),
                     bars.bottom + dockInset + (isChrome ? 74 : 0),
                     hardwareSkin ? 'transparent' : (dark ? '#000000' : '#ffffff'),
-                    detailShown ? feedCards : compactHeader && !retroHeader ? homeHeader : undefined,
-                    detailShown ? FEED_CARD_ROW_HEIGHT : compactHeader && !retroHeader ? 58 + FEED_CARD_ROW_HEIGHT : 0,
+                    detailShown ? (foldable ? undefined : feedCards) : compactHeader && !retroHeader ? homeHeader : undefined,
+                    detailShown ? (foldable ? 0 : FEED_CARD_ROW_HEIGHT) : compactHeader && !retroHeader ? 58 + FEED_CARD_ROW_HEIGHT : 0,
                   )}
                 </OverviewSidebarRowsContext>
               </div>
@@ -2344,7 +2359,7 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
         </BarInsets>
       </UI.SafeArea.Provider>
     ),
-    [barFocused, chromeTopHeader, cloudPill, compactHeader, dark, demoBanner, detailShown, feedCards, hardwareSkin, homeHeader, isChrome, openOwnerStatus, openSaved, openSettings, renderBoard, retroHeader, statusLabel, statusSymbol, wide, dockInset, workspaceFilter]
+    [barFocused, chromeTopHeader, cloudPill, compactHeader, dark, demoBanner, detailShown, feedCards, foldable, hardwareSkin, homeHeader, isChrome, openOwnerStatus, openSaved, openSettings, renderBoard, retroHeader, statusLabel, statusSymbol, wide, dockInset, workspaceFilter]
   )
   const detailActive = isFocused && wideChatController !== undefined
   // held: the split view wrapper re-renders its native view on each new element,
@@ -2371,6 +2386,9 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
             // system's minimized search is one button in the bar that opens the
             // field in place.
             searchToolbarBehavior: 'minimize',
+            // the person drags the open Duo's divider, which the system remembers.
+            // last, since the modifiers above hide the width from the split view.
+            ...(wide && foldable && { navigationSplitViewColumnWidthWithMinAndIdealAndMax: DUO_LIST_WIDTH }),
           }}
         >
           {listToolbar}
@@ -2382,12 +2400,12 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
           {boardColumn}
         </Swift.NavigationSplitView.Sidebar>
         <Swift.NavigationSplitView.Detail swiftStyle={focusedChatBarStyle(wideChatController)}>
-          {focusedChatToolbar(wideChatController)}
+          {focusedChatToolbar(wideChatController, foldable && !wide ? showFeedPanel : undefined)}
           <FocusedChatDetail chat={wideChatController} active={detailActive} />
         </Swift.NavigationSplitView.Detail>
       </Swift.NavigationSplitView>
     ) : null,
-    [boardColumn, columnVisibility, detailActive, detailShown, handleColumnVisibility, listToolbar, searchText, setSearchText, wideChatController]
+    [boardColumn, columnVisibility, detailActive, detailShown, foldable, handleColumnVisibility, listToolbar, searchText, setSearchText, wide, wideChatController]
   )
 
   return (
@@ -2519,6 +2537,7 @@ const PHONE_SIDEBAR_ROWS = { ...SPLIT_SIDEBAR_ROWS, inset: 8 }
 const TOOLBAR_SLOT_SIZE = 36
 const NAV_BAR_HEIGHT = 54
 const SHELL_SPLIT = { flex: 1 }
+const DUO_LIST_WIDTH = { min: 300, ideal: 330, max: 560 }
 
 const logoImage = style({ display: 'block', width: 30, height: 20, objectFit: 'contain' })
 const logoUpdating = style(logoImage, { opacity: 0.45 })

@@ -1,0 +1,49 @@
+/* the open Duo's feed over the app: the app blurs back while the cards fade
+   in from a few points to the left, each a beat after the one before. */
+.tm-feed-panel {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.tm-feed-panel-blur {
+  position: absolute;
+  inset: 0;
+}
+
+.tm-feed-panel-row {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: row;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tm-feed-panel-card {
+  position: relative;
+  flex-shrink: 0;
+  opacity: 0;
+}
+
+.tm-feed-panel[data-ready] .tm-feed-panel-card {
+  animation: tm-feed-panel-card-in 380ms cubic-bezier(0.33, 0, 0.2, 1) both;
+}
+
+.tm-feed-panel[data-closing] {
+  pointer-events: none;
+}
+
+.tm-feed-panel[data-closing] .tm-feed-panel-row {
+  animation: tm-feed-panel-out 180ms ease-in forwards;
+}
+
+@keyframes tm-feed-panel-card-in {
+  from { opacity: 0; transform: translateX(-5px); }
+  to { opacity: 1; transform: translateX(0px); }
+}
+
+@keyframes tm-feed-panel-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
