@@ -862,7 +862,11 @@ fn quiet_blocks_later_heavy(
     policy: &MachinePolicy,
     now_ms: u64,
 ) -> bool {
-    !(light_heavy(heavy) && quiet.noise_wait)
+    // a full-size job still holds the quiet request back, so a short one beside it costs the measurement nothing.
+    let full_size_held = counted_heavy(&state.grants).any(|grant| {
+        !light_heavy(grant) && !grant.service && quiet.successor_of.as_deref() != Some(&grant.id)
+    });
+    !(light_heavy(heavy) && (quiet.noise_wait || full_size_held))
         && (heavy.movable || !quiet_yields_to_heavy(state, quiet, policy, now_ms))
 }
 
@@ -3195,10 +3199,10 @@ mod tests {
                 let mut request = later.clone();
                 request.narrow = mode == 1;
                 request.service = mode == 2;
-                assert!(matches!(
-                    decide(&state, &request, &policy, &measured),
-                    Decision::Wait(_)
-                ));
+                assert_eq!(
+                    decide(&state, &request, &policy, &measured) == Decision::Grant,
+                    request.narrow
+                );
             }
             let mut admitting = policy.clone();
             admitting.quiet_admits_narrow = true;

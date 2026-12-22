@@ -988,11 +988,13 @@ struct CommandLine {
     environment: Vec<Vec<u8>>,
 }
 
-/// macOS `KERN_PROCARGS2` returns `KERN_ARGMAX` (~1 MiB) per call; reusing one pooled scratch buffer eliminates per-call large malloc/free cycles and `_xzm_fork_lock_wait` contention during process scans.
+/// macOS `KERN_PROCARGS2` returns `KERN_ARGMAX` (~1 MiB) per call; pooling scratch buffers eliminates per-call large malloc/free cycles and `_xzm_fork_lock_wait` contention across concurrent process scans.
 #[cfg(target_os = "macos")]
-static PROCARGS2_SCRATCH: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+static PROCARGS2_SCRATCH: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
 #[cfg(target_os = "macos")]
 const PROCARGS2_SCRATCH_MAX_KEEP: usize = 4 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const PROCARGS2_SCRATCH_MAX_POOLED: usize = 4;
 
 #[cfg(target_os = "macos")]
 fn with_macos_procargs2<T>(pid: u32, parse: impl FnOnce(&[u8]) -> io::Result<T>) -> io::Result<T> {
@@ -1002,7 +1004,7 @@ fn with_macos_procargs2<T>(pid: u32, parse: impl FnOnce(&[u8]) -> io::Result<T>)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "pid exceeds pid_t"))?;
     let mut buffer = {
         let mut guard = PROCARGS2_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *guard)
+        guard.pop().unwrap_or_default()
     };
     // KERN_PROCARGS2 is a size-then-fetch pair whose region is rewritten while the target execs, so a fetch in that window returns EIO for a healthy process. retry with backoff to span the microsecond-wide window, because callers treat "unreadable" as a real answer.
     let result = (|| {
@@ -1016,10 +1018,10 @@ fn with_macos_procargs2<T>(pid: u32, parse: impl FnOnce(&[u8]) -> io::Result<T>)
         }
         unreachable!("the final procargs2 attempt returns its error")
     })();
-    if buffer.capacity() <= PROCARGS2_SCRATCH_MAX_KEEP {
+    if buffer.capacity() > 0 && buffer.capacity() <= PROCARGS2_SCRATCH_MAX_KEEP {
         let mut guard = PROCARGS2_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.capacity() < buffer.capacity() {
-            *guard = buffer;
+        if guard.len() < PROCARGS2_SCRATCH_MAX_POOLED {
+            guard.push(buffer);
         }
     }
     result

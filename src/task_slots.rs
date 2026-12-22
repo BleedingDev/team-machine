@@ -474,6 +474,14 @@ fn local_file_rules() -> Result<Vec<(Rule, u64)>> {
     Ok(rules)
 }
 
+pub(crate) fn local_rule_lanes() -> BTreeSet<(PathBuf, String)> {
+    local_file_rules()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(rule, _)| (rule.dir, rule.lane))
+        .collect()
+}
+
 fn valid_slug(slug: &str) -> bool {
     !crate::session_id::is_canonical(slug)
         && crate::title::slugify_explicit(slug).as_deref() == Some(slug)

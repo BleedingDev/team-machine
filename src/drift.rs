@@ -668,11 +668,16 @@ struct ProofRoot {
     store: PathBuf,
 }
 
+type DefaultFetchMap = HashMap<(PathBuf, String), Arc<OnceLock<bool>>>;
+
 pub(crate) struct RemoteRefs {
     scanning_trees: bool,
     /// `None` records a remote that failed this scan, so an unreachable host costs one timeout for the
     /// whole scan. the cell is single-flight: concurrent askers wait on the first round trip.
     by_url: Mutex<HashMap<String, Arc<OnceLock<RemoteShas>>>>,
+    /// lazy single-flight default-branch fetch per `(common_git_dir, url)`, invoked only when local
+    /// objects cannot already prove a tree published.
+    fetched_default: Mutex<DefaultFetchMap>,
     /// object store for this scan's proof roots, outside every scanned repository so the scan never writes
     /// user-visible objects; removed when the scan's `RemoteRefs` drops. `None` remembers a creation failure.
     proof_store: OnceLock<Option<tempfile::TempDir>>,
@@ -691,6 +696,7 @@ impl RemoteRefs {
         Self {
             scanning_trees: false,
             by_url: Mutex::new(HashMap::new()),
+            fetched_default: Mutex::new(HashMap::new()),
             proof_store: OnceLock::new(),
             cache_dir,
         }
@@ -712,7 +718,7 @@ impl RemoteRefs {
             .collect()
     }
 
-    fn shas(&self, path: &Path, remote: &str, url: &str) -> RemoteShas {
+    fn shas(&self, path: &Path, url: &str) -> RemoteShas {
         let cell = self
             .by_url
             .lock()
@@ -731,15 +737,37 @@ impl RemoteRefs {
             }
             crate::worktree_lifecycle::phase("asking the remote which commits it holds");
             let advertisement = ls_remote_shas(&repo, url).ok();
-            if let Some(ref ad) = advertisement {
-                fetch_default_branch_if_behind(&repo, remote, url, ad.head.as_slice());
-            }
             if let Some(dir) = self.cache_dir.as_deref() {
                 write_cached_remote(dir, &repo, url, advertisement.as_ref());
             }
             advertisement.map(Arc::new)
         })
         .clone()
+    }
+
+    fn ensure_default_branches_fetched(
+        &self,
+        path: &Path,
+        targets: &[(String, String, String)],
+    ) -> bool {
+        let Some(repo) = crate::worktree_lifecycle::git_common_dir(path) else {
+            return false;
+        };
+        let mut fetched_any = false;
+        for (remote, url, head_sha) in targets {
+            let cell = self
+                .fetched_default
+                .lock()
+                .expect("drift default fetch")
+                .entry((repo.clone(), url.clone()))
+                .or_default()
+                .clone();
+            let fetched = *cell.get_or_init(|| {
+                fetch_default_branch_if_behind(&repo, remote, url, std::slice::from_ref(head_sha))
+            });
+            fetched_any |= fetched;
+        }
+        fetched_any
     }
 
     /// one commit whose parents are every advertised commit tip, written to this scan's proof store.
@@ -874,30 +902,43 @@ impl RemoteAdvertisement {
 /// tree on an old main stayed unpublished forever). fetch the default branch's objects (no ref is
 /// written) so the walk can see the tip: once per remote per scan, inside the single-flight cell, and
 /// only when the advertised HEAD is missing. a failure leaves the old answer: unproven.
-fn fetch_default_branch_if_behind(path: &Path, remote: &str, url: &str, shas: &[String]) {
+fn fetch_default_branch_if_behind(path: &Path, remote: &str, url: &str, shas: &[String]) -> bool {
     let Ok(missing) = has_missing_remote_tip(path, shas) else {
-        return;
+        return false;
     };
     if !missing {
-        return;
+        return false;
     }
     crate::worktree_lifecycle::phase("fetching the remote default branch to prove publication");
     // fetch through the remote's name, not its url: only a named fetch applies a partial clone's filter and
     // marks the pack promisor (a url fetch wrote main's whole history as a non-promisor pack on every scan).
-    // negotiate from the remote-tracking default branch and this checkout's HEAD; walking every local ref of
-    // a repository with tens of thousands takes minutes.
+    // negotiate from the freshest local tracking refs and HEAD so a stale primary checkout HEAD does not
+    // force GitHub to pack hundreds of commits already present on another tracking ref (e.g. origin/landing).
+    let mut tip_flags: Vec<String> = vec!["--negotiation-tip=HEAD".to_string()];
     let tracking = format!("refs/remotes/{remote}/HEAD");
-    let tracked = git_checked(path, &["rev-parse", "--verify", "--quiet", &tracking]).is_ok();
-    let tracking_tip = format!("--negotiation-tip={tracking}");
-    let mut args = vec![
-        "-c",
-        "fetch.hideRefs=refs/",
-        "fetch",
-        "--negotiation-tip=HEAD",
-    ];
-    if tracked {
-        args.push(&tracking_tip);
+    if git_checked(path, &["rev-parse", "--verify", "--quiet", &tracking]).is_ok() {
+        tip_flags.push(format!("--negotiation-tip={tracking}"));
     }
+    let prefix = format!("refs/remotes/{remote}/");
+    if let Ok(recent) = git_checked(
+        path,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--count=5",
+            "--format=%(refname)",
+            &prefix,
+        ],
+    ) {
+        for refname in recent.lines().map(str::trim).filter(|r| !r.is_empty()) {
+            let flag = format!("--negotiation-tip={refname}");
+            if !tip_flags.contains(&flag) {
+                tip_flags.push(flag);
+            }
+        }
+    }
+    let mut args = vec!["-c", "fetch.hideRefs=refs/", "fetch"];
+    args.extend(tip_flags.iter().map(String::as_str));
     args.extend([
         "--quiet",
         "--no-tags",
@@ -905,7 +946,7 @@ fn fetch_default_branch_if_behind(path: &Path, remote: &str, url: &str, shas: &[
         remote,
         "HEAD",
     ]);
-    let _ = run_remote_git(path, &args, url);
+    run_remote_git(path, &args, url).is_ok()
 }
 
 /// probe one tip at a time and stop at the first miss: missing-object lookups in a partial clone can
@@ -1036,6 +1077,8 @@ struct RemotePublication {
     queue: Vec<(String, String, String, String)>,
     /// each remote's default-branch tip: a subset of `shas`, kept apart for the cheap proof in `unpublished_count`.
     default_heads: Vec<String>,
+    /// `(remote, url, default_head_sha)` for lazy default-branch fetching when local objects cannot prove publication.
+    default_fetch_targets: Vec<(String, String, String)>,
     tag_sources: Vec<Arc<RemoteAdvertisement>>,
     /// the exclusion root for the full walk, if the scan could write one. a missing root leaves publication
     /// unknown, never published.
@@ -1081,11 +1124,12 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
     let mut shas = Vec::new();
     let mut queue = Vec::new();
     let mut default_heads = Vec::new();
+    let mut default_fetch_targets = Vec::new();
     let mut tag_sources = HashMap::new();
     let mut complete = true;
     let replies = remotes.query(&configured, |remote| {
         let url = git_checked(path, &["remote", "get-url", remote]).ok()?;
-        let advertisement = remotes.shas(path, remote, url.trim());
+        let advertisement = remotes.shas(path, url.trim());
         Some((url, advertisement))
     });
     for (remote, reply) in configured.iter().zip(replies) {
@@ -1104,7 +1148,10 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
                     name.clone(),
                 )
             }));
-            default_heads.extend(advertisement.head.iter().cloned());
+            if let Some(head_sha) = advertisement.head.as_ref() {
+                default_heads.push(head_sha.clone());
+                default_fetch_targets.push((remote.to_string(), url.to_string(), head_sha.clone()));
+            }
             if !advertisement.tag_lines.is_empty() {
                 tag_sources.insert(url.to_owned(), advertisement);
             }
@@ -1132,6 +1179,7 @@ fn remote_publication(path: &Path, remotes: &RemoteRefs) -> Option<RemotePublica
         tips,
         queue,
         default_heads,
+        default_fetch_targets,
         tag_sources: tag_sources.into_values().collect(),
         proof,
         has_remotes: !configured.is_empty(),
@@ -1145,9 +1193,15 @@ fn unpublished_count(
     publication: &mut RemotePublication,
     head: &str,
 ) -> Result<Option<u32>> {
-    let by_sha = unpublished_by_sha(path, publication, head)?;
+    let mut by_sha = unpublished_by_sha(path, publication, head)?;
     if by_sha == Some(0) {
         return Ok(by_sha);
+    }
+    if remotes.ensure_default_branches_fetched(path, &publication.default_fetch_targets) {
+        by_sha = unpublished_by_sha(path, publication, head)?;
+        if by_sha == Some(0) {
+            return Ok(by_sha);
+        }
     }
     let commit = format!("{head}^{{commit}}");
     let Ok(source) = git_checked(path, &["rev-parse", "--verify", &commit]) else {
@@ -2517,9 +2571,7 @@ mod tests {
         let cache = root.path().join("cache");
         let first = RemoteRefs::with_cache_dir(Some(cache.clone()));
         assert_eq!(first.unpublished_ref_commits(&repo, "main"), Some(0));
-        let ad = first
-            .shas(&repo, "origin", remote.to_str().unwrap())
-            .unwrap();
+        let ad = first.shas(&repo, remote.to_str().unwrap()).unwrap();
         assert!(ad.tags.get().is_none());
 
         // the same pass must prove the tagged commit from its first advertisement alone.
@@ -2534,6 +2586,72 @@ mod tests {
         assert_eq!(
             RemoteRefs::default().unpublished_ref_commits(&repo, "HEAD"),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn default_branch_fetch_is_lazy_when_local_tips_already_prove_publication() {
+        let root = tempfile::tempdir().expect("root");
+        let remote = root.path().join("remote.git");
+        let repo_a = root.path().join("repo-a");
+        let repo_b = root.path().join("repo-b");
+
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "--initial-branch=main"]);
+
+        init_repo(&repo_a);
+        git(
+            &repo_a,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(&repo_a, &["push", "-q", "-u", "origin", "main"]);
+        git(&repo_a, &["checkout", "-qb", "feature"]);
+        git(&repo_a, &["commit", "--allow-empty", "-qm", "feature work"]);
+        git(&repo_a, &["push", "-q", "-u", "origin", "feature"]);
+
+        git(
+            root.path(),
+            &[
+                "clone",
+                "-q",
+                "-b",
+                "feature",
+                remote.to_str().unwrap(),
+                repo_b.to_str().unwrap(),
+            ],
+        );
+
+        // advance remote main past repo_b (merging feature so commit is reachable from main)
+        git(&repo_a, &["checkout", "-q", "main"]);
+        git(
+            &repo_a,
+            &["merge", "--no-ff", "-qm", "merge feature", "feature"],
+        );
+        git(&repo_a, &["push", "-q", "origin", "main"]);
+        let remote_main_tip = git_checked(&repo_a, &["rev-parse", "main"]).unwrap();
+
+        // repo_b's HEAD is already proven published by origin's `feature` tip: must NOT fetch main
+        assert_eq!(unpublished_local_commits(&repo_b), Some(0));
+        assert!(
+            git_checked(
+                &repo_b,
+                &["cat-file", "-e", &format!("{remote_main_tip}^{{commit}}")]
+            )
+            .is_err(),
+            "already-published worktree must not fetch remote HEAD"
+        );
+
+        // delete `feature` on remote: now repo_b's HEAD is only reachable via remote main,
+        // so the lazy fetch must kick in and still prove publication.
+        git(&repo_a, &["push", "-q", "origin", ":refs/heads/feature"]);
+        assert_eq!(unpublished_local_commits(&repo_b), Some(0));
+        assert!(
+            git_checked(
+                &repo_b,
+                &["cat-file", "-e", &format!("{remote_main_tip}^{{commit}}")]
+            )
+            .is_ok(),
+            "lazy default-branch fetch must bring remote HEAD when local tips cannot prove publication"
         );
     }
 }
