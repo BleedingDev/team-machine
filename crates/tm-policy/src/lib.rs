@@ -6572,6 +6572,27 @@ fn search_reads_env(program: &str, args: &[String]) -> bool {
     paths
 }
 
+// an inline script that serializes a whole environment object prints every value in it.
+fn script_dumps_env(script: &str) -> bool {
+    let script: String = script.chars().filter(|c| !c.is_whitespace()).collect();
+    [
+        "Object.entries(",
+        "Object.values(",
+        "JSON.stringify(",
+        "console.log(",
+        "inspect(",
+    ]
+    .iter()
+    .any(|call| {
+        script.match_indices(call).any(|(at, _)| {
+            script[at + call.len()..]
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '$' | '?')))
+                .next()
+                .is_some_and(|arg| arg.trim_end_matches('?').ends_with(".env"))
+        })
+    })
+}
+
 fn segment_reads_env(segment: &ShellSegment) -> bool {
     let Some((_, start)) = skip_transparent_wrappers(segment) else {
         return false;
@@ -6600,6 +6621,12 @@ fn segment_reads_env(segment: &ShellSegment) -> bool {
                 arg
             };
             is_env_file(path) || is_proc_environ(path)
+        }),
+        "bun" | "node" | "deno" => args.windows(2).any(|pair| {
+            matches!(
+                pair[0].as_str(),
+                "-e" | "--eval" | "-p" | "--print" | "eval"
+            ) && script_dumps_env(&pair[1])
         }),
         "echo" | "printf" | "ls" | "stat" | "test" | "[" | "[[" => false,
         _ => args.iter().any(|arg| is_proc_environ(arg)),
@@ -9162,6 +9189,9 @@ say = "pushing to main is guarded for one — get explicit user permission first
             "sed -f.env public.txt",
             "sh -lc 'cat \"services/my app/.env\"'",
             "true && command cat .e\"nv\"",
+            "bun -e 'console.log(JSON.stringify(process.env))'",
+            "bun -e 'const a = tool(); console.log(Object.entries(a.env ?? {}).filter(([k]) => /DIR/.test(k)))' | tee out.txt",
+            "node -p 'Object.values( process.env )'",
         ] {
             let result = check(command).unwrap_or_else(|| panic!("allowed: {command}"));
             assert_eq!(result["hookSpecificOutput"]["permissionDecision"], "deny");
@@ -9185,6 +9215,8 @@ say = "pushing to main is guarded for one — get explicit user permission first
             "env -u NAME node app.js",
             "env -i",
             "printenv PATH",
+            "bun -e 'console.log(process.env.PATH, Object.keys(process.env))'",
+            "node -e 'spawn(tool, { env: { ...process.env } })'",
             "test -f .env",
             "ls -l /proc/412/environ",
             "printf '%s' 'cat .env; env'",
