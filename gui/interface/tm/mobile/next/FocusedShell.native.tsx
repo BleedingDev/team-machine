@@ -68,7 +68,7 @@ import { Fleet } from './Fleet.native'
 import { ChatsStartup } from './ChatsStartup'
 import { reselectTab } from '../tabReselect'
 import { mainChatReturnSelection } from '../mainChatOrder'
-import { openFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, useListOverChat } from './openFocusedChat'
+import { openFocusedChat, selectFocusedChat, setFocusedShellCoverDisplay, setFocusedShellWide, showShellChats, useListOverChat } from './openFocusedChat'
 import { ChatsTabActive, ShellBottomInset } from './shellListMargin'
 import { usePipBottomAvoidance } from '../../FloatingPip'
 import { BOTTOM_CONTROL_ROW_HEIGHT } from '../bottomControlRow'
@@ -218,12 +218,21 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   const dockAccessory = sheetDock && chatsSelected && accessoryShown && !hideTabBar
   const bottomOffset = sheetDock
     ? DOCK_MIN_HEIGHT + (dockAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
-    : BOTTOM_CONTROL_ROW_HEIGHT + (hasBottomAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
-  const avoidBottomBar = shellVisible && !wide && !coverDisplay
+    : (coverDisplay ? 0 : BOTTOM_CONTROL_ROW_HEIGHT) + (hasBottomAccessory ? ACCESSORY_HEIGHT + ACCESSORY_GAP : 0)
+  // the cover display's tabs run down its side, leaving only the accessory at the bottom.
+  const avoidBottomBar = shellVisible && !wide && (!coverDisplay || (chatsSelected && hasBottomAccessory))
   // uikit shows the next tab before react receives its selection.
   usePipBottomAvoidance(bottomOffset, avoidBottomBar)
   useMiniToastBottomOffset(chatsSelected && !hideTabBar ? bottomOffset : BOTTOM_CONTROL_ROW_HEIGHT, avoidBottomBar)
   useLayoutEffect(() => setFocusedShellWide(detailShown), [detailShown])
+  // the cover display pushes its chat as a page. unfolded, or restored unfolded,
+  // that chat belongs beside the list, so it becomes the split's selection.
+  const coverChatId = pathname.startsWith('/duo-chat/') ? decodeURIComponent(pathname.slice('/duo-chat/'.length)) : ''
+  useLayoutEffect(() => {
+    if (!detailShown || !coverChatId) return
+    selectFocusedChat(coverChatId)
+    void showShellChats()
+  }, [coverChatId, detailShown])
   useLayoutEffect(() => setFocusedShellCoverDisplay(coverDisplay), [coverDisplay])
 
   const newChat = useRef<(() => void) | null>(null)

@@ -16,14 +16,11 @@ import { usePerformanceRecording } from "./rollingProfiler";
 import { setAppFeedbackTarget } from "./appFeedback";
 import type { CloudConnectionMode, CloudSyncState } from "./cloud/cloudConnectionRuntime";
 import { useZeroConnectionState } from "./zeroClient";
+import { isAppInUse } from "./appInUse";
 
 const INITIAL_VERSION_TIMEOUT_MS = 2_000;
 const LIVE_VERSION_TIMEOUT_MS = 5_000;
 const LIVENESS_RETRY_MS = 8_000;
-
-function isForegroundState(state: ReturnType<typeof One.AppState.current>) {
-  return state === "active" || (One.platform === "macos" && state === "inactive");
-}
 
 export function useTeamMachineLivenessPoll({
   fixtureOnly,
@@ -226,7 +223,7 @@ export function useTeamMachineLivenessPoll({
       baseUrl: client.baseUrl,
       disconnected,
     });
-    let active = shouldPoll && isForegroundState(One.AppState.current());
+    let active = shouldPoll && isAppInUse();
     let running = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     function updateRetry() {
@@ -257,7 +254,7 @@ export function useTeamMachineLivenessPoll({
         void runLoad();
       };
       unsubscribe = One.AppState.subscribe((state) => {
-        const nextActive = isForegroundState(state);
+        const nextActive = isAppInUse(state);
         const resumed = !active && nextActive;
         active = nextActive;
         if (resumed && !running) {

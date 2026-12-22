@@ -69,6 +69,7 @@ export const PipDockedHeader = memo(function PipDockedHeader({
     return (
       <div className="tm-pip-deck-header tm-pip-deck-header-compact">
         <div className="tm-pip-deck-title-compact" style={hardware ? { fontFamily: TE_FONT_UI } : undefined}>{text}</div>
+        <div className="tm-pip-deck-detail" style={hardware ? { fontFamily: TE_FONT_MECH, letterSpacing: 0.2 } : undefined}>{subtitle}</div>
         {accessories}
       </div>
     )

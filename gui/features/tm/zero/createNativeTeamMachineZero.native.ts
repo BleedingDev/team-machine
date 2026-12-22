@@ -12,6 +12,7 @@ import type { CloudZeroConnection } from '../cloud/cloudZeroTarget'
 import { isNativeReplicaResetResponse } from '../zeroClientHelpers'
 import { teamMachineZeroSchema } from '../zeroSchema'
 import { forgetLiveWake, gateLiveWake } from './scrollUpdates'
+import { isAppInUse } from '../appInUse'
 import { rewriteDirectDaemonPullBody } from './daemonQueryTransform'
 import { manageNativeZeroConnection } from './nativeZeroConnection'
 import { markSyncRequest } from '../perfProbe'
@@ -147,16 +148,15 @@ export async function createNativeTeamMachineZero(options: {
   })
   const recovery = manageNativeZeroConnection(adapter)
   let syncEnabled = !options.deferSync
-  const setForeground = (state: ReturnType<typeof One.AppState.current>) => {
-    if (!syncEnabled) return
-    recovery.setForeground(state === 'active' || (One.platform === 'macos' && state === 'inactive'))
+  const setForeground = (state?: ReturnType<typeof One.AppState.current>) => {
+    if (syncEnabled) recovery.setForeground(isAppInUse(state))
   }
   const unsubscribe = One.AppState.subscribe(setForeground)
-  setForeground(One.AppState.current())
+  setForeground()
   const enableSync = () => {
     if (syncEnabled) return
     syncEnabled = true
-    setForeground(One.AppState.current())
+    setForeground()
   }
   const dispose = () => {
     unsubscribe()
@@ -178,5 +178,9 @@ export async function createNativeTeamMachineZero(options: {
     orez = route(next)
     void recovery.reconnect(auth).catch(() => {})
   }
-  return Object.assign(adapter, { reconnect: recovery.reconnect, enableSync, setServer })
+  const reconnect = (next?: string) => {
+    setForeground()
+    return recovery.reconnect(next)
+  }
+  return Object.assign(adapter, { reconnect, enableSync, setServer })
 }

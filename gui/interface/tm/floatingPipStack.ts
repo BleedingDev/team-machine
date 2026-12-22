@@ -20,7 +20,8 @@ import {
 export const EXP_MARGIN = 12
 // the expanded deck's actions are a glass sheet tucked under
 // the card, the card's width, with flat cells edge to edge. two rows of
-// labeled cells upright; one thin row of icons when the phone is on its side.
+// labeled cells; one thin row of icons in a window too short for them, a phone on its side.
+const COMPACT_MAX_HEIGHT = 500
 export const DECK_ACTION_CELL_H = 50
 export const DECK_ACTION_COMPACT_H = 44
 // the outer glass rounds about 15% less than the card.
@@ -29,7 +30,7 @@ export function pipDeckHost(stackKey: number, part: 'actions' | 'reply') {
   return `pip-deck-${stackKey}-${part}`
 }
 export function deckActionsCompact(screen: Screen) {
-  return screen.w > screen.h
+  return screen.w > screen.h && screen.h < COMPACT_MAX_HEIGHT
 }
 export function deckActionsHeight(screen: Screen) {
   return deckActionsCompact(screen) ? DECK_ACTION_COMPACT_H : 2 * DECK_ACTION_CELL_H

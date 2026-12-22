@@ -1,3 +1,4 @@
+import { One } from 'one'
 import type { ComponentProps } from 'react'
 import type { Context, LogLevel, LogSink } from '@rocicorp/logger'
 import { app } from 'limesync:app'
@@ -708,6 +709,7 @@ function ZeroRuntimeBridge({
     recordDiagnosticEvent('zero.connection', {
       state: state.name,
       reason,
+      appState: One.AppState.current(),
     })
     if (state.name === 'connected') {
       sharedReMintAttempts = 0

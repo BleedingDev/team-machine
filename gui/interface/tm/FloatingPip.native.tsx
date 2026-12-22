@@ -1591,14 +1591,14 @@ export function FloatingPipProvider({ children }: { children: ReactNode }) {
             {items.length > 0 ? (
               <div
                 className="tm-pip-backdrop"
-                style={{ left: dockInsets.left, right: dockInsets.right, zIndex: shareBaseZ - 100 }}
+                style={{ zIndex: shareBaseZ - 100 }}
                 motion={backdropMotion}
               />
             ) : null}
             {savedDeckActive ? (
               <div
                 className="tm-pip-backdrop"
-                style={{ left: dockInsets.left, right: dockInsets.right, zIndex: savedBaseZ - 100 }}
+                style={{ zIndex: savedBaseZ - 100 }}
                 motion={savedBackdropMotion}
               />
             ) : null}

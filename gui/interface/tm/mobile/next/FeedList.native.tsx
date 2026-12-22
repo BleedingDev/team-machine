@@ -2,17 +2,17 @@ import { One, style, systemColor, useHeaderHeight, useSafeAreaInsets, useWindowS
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
 import { Values } from 'one/values'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { downloadOrShareItem } from '~/features/share/shareDownload'
 import { useHoldFeedSession } from '~/features/tm/feed/focus'
 import { useFeedCleared } from '~/features/tm/feed/cleared'
 import { isFeedCleared, type FeedEntry } from '~/features/tm/feed/model'
 import { clearFeedEntry, saveFeedEntry, useFeedState } from '~/features/tm/feed/useFeed'
 import { setFeedPinned } from '~/features/tm/feed/pins'
-import { column, fill, row, singleLine, text } from '~/interface/layout'
+import { column, fill, lines, row, singleLine, text } from '~/interface/layout'
 import { useFloatingPip } from '../../FloatingPip'
-import { DECK_SHEET_RADIUS, type PipOrigin } from '../../floatingPipStack'
-import { pipTileShadow } from '../../PipCardChrome.native'
+import { DECK_HEADER_H, DECK_SHEET_RADIUS, type PipOrigin } from '../../floatingPipStack'
+import { PIP_BODY_RADIUS, PipDockedHeader, pipTileShadow } from '../../PipCardChrome.native'
 import { usePipCardFace, type PipCardFaceGeometry } from '../../PipCardFace.native'
 import { FeedPipFace } from '../../feedPipFace.native'
 import { feedDayHeadings, feedShareKindLabel, filterFeedEntries, type FeedFilter as SharedFeedFilter } from '../../feedPip'
@@ -226,9 +226,10 @@ const FeedListContent = memo(function FeedListContent({
         {gridRow.heading ? <div {...gridDayHeading} style={DAY_HEADING_FONT}>{gridRow.heading}</div> : null}
         <div {...feedGridRowLine}>
           {gridRow.items.map(({ entry, time }) => (
-            <FeedMiniPipTile
+            <FeedCardTile
               key={entry.key}
               entry={entry}
+              Face={GridCardFace}
               time={time}
               width={gridMetrics.tileWidth}
               done={isFeedCleared(entry, cleared)}
@@ -373,7 +374,10 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, onAll }: {
   const face = usePipCardFace()
   const cardWidth = ROW_CARD_H * face.width / (face.headerH + face.bodyH)
   const stride = cardWidth + ROW_GAP
-  const { width } = useWindowSize()
+  // the row can be a sidebar's width, so it counts cards from its own frame.
+  const scroller = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => setWidth(scroller.current?.clientWidth ?? 0), [cardWidth])
   // keep a full card beyond the trailing edge and retain each viewer once reached.
   const [revealed, setRevealed] = useState(0)
   const faceCount = (offset: number) => Math.ceil((width + offset) / stride) + 1
@@ -399,16 +403,17 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, onAll }: {
   return (
     <div
       {...cardRow}
+      ref={scroller}
       onScroll={painted < shown.length ? (event) => {
         const count = faceCount(Math.abs(event.currentTarget.scrollLeft))
         if (count > painted) setRevealed(count)
       } : undefined}
     >
       {shown.map((entry, index) => (
-        <FeedMiniPipTile
+        <FeedCardTile
           key={entry.key}
           entry={entry}
-          paint={index < painted}
+          Face={index < painted ? LiveCardFace : undefined}
           time={relativeTime(entry.timestamp, now)}
           width={cardWidth}
           done={isFeedCleared(entry, cleared)}
@@ -539,12 +544,59 @@ type RowSurfaces = {
   origin: (key: string) => PipOrigin | undefined
 }
 
-// a feed card as its PiP card drawn small: the expanded card's own header,
-// body and shadow at the card's size, scaled whole to the tile's width, so
-// opening it only grows the same picture.
-const FeedMiniPipTile = memo(function FeedMiniPipTile({
+type CardFaceProps = { entry: FeedEntry; time: string; width: number }
+
+// Home's few cards are their PiP card drawn small: the expanded card's own live
+// header and body, scaled whole, so opening one only grows the same picture.
+const LiveCardFace = memo(function LiveCardFace({ entry, time, width }: CardFaceProps) {
+  const face = usePipCardFace()
+  const item = entry.share
+  return (
+    <div
+      {...miniPipFace}
+      style={{ width: face.width, height: face.headerH + face.bodyH, transform: `scale(${width / face.width})` }}
+    >
+      <FeedPipFace
+        entry={entry}
+        time={time}
+        page={item ? <PortraitSharePreview item={item} look={shareLook(item)} containImage /> : null}
+      />
+    </div>
+  )
+})
+
+// the Feed tab pages through the whole history, so its cards are a still
+// preview: a title, who sent it, and a picture or the first lines.
+const GridCardFace = memo(function GridCardFace({ entry, time }: CardFaceProps) {
+  const item = entry.share
+  const originLabel = shareOriginLabel(entry.title, entry.sessionId)
+  const title = item?.title || originLabel || 'Share'
+  const subtitle = [
+    originLabel !== title ? originLabel : item && feedShareKindLabel(item.kind),
+    entry.needsReply ? 'Needs you' : time,
+  ].filter(Boolean).join(', ')
+  const excerpt = item ? undefined : rowExcerptOf(entry.question?.body || entry.body || '', entry.question?.title)
+  return (
+    <div {...gridFace}>
+      <div {...gridFaceHeader}>
+        <PipDockedHeader title={{ title, subtitle }} compact={false} />
+      </div>
+      <div className="tm-pip-body" style={gridFaceBody}>
+        {item ? <PortraitSharePreview item={item} look={shareLook(item)} containImage /> : (
+          <div {...gridFaceWords}>
+            {excerpt?.subject ? <div {...gridFaceSubject}>{excerpt.subject}</div> : null}
+            {excerpt?.preview ? <div {...gridFaceExcerpt}>{excerpt.preview}</div> : null}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+})
+
+// what every feed card does whichever face it shows: open, zoom, and its menu.
+const FeedCardTile = memo(function FeedCardTile({
   entry,
-  paint = true,
+  Face,
   time,
   width,
   done,
@@ -553,7 +605,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
   surfaces,
 }: {
   entry: FeedEntry
-  paint?: boolean
+  Face?: ComponentType<CardFaceProps>
   time: string
   width: number
   done: boolean
@@ -563,8 +615,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
 }) {
   const face = usePipCardFace()
   const scale = width / face.width
-  const faceHeight = face.headerH + face.bodyH
-  const height = faceHeight * scale
+  const height = (face.headerH + face.bodyH) * scale
   const radius = DECK_SHEET_RADIUS * scale
   const item = entry.share
   const body = [entry.question?.title ?? entry.secret?.title, entry.question?.body || entry.body].filter(Boolean).join('\n\n')
@@ -603,8 +654,6 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
       ) : null}
     </div>
   ) : null
-  const page = item ? <PortraitSharePreview item={item} look={shareLook(item)} containImage /> : null
-  const faceStyle = useMemo(() => ({ width: face.width, height: faceHeight, transform: `scale(${scale})` }), [face.width, faceHeight, scale])
 
   return (
     <div
@@ -618,9 +667,7 @@ const FeedMiniPipTile = memo(function FeedMiniPipTile({
         <UI.ContextMenu.Trigger render={<div {...miniPipPress} style={{ borderRadius: radius }} />} onClick={open}>
           <div {...miniPipShadow} style={{ borderRadius: radius, boxShadow: pipTileShadow(1) }} />
           <div {...miniPipClip} style={{ borderRadius: radius, ...(done ? DONE : undefined) }}>
-            <div {...miniPipFace} style={faceStyle}>
-              {paint ? <FeedPipFace entry={entry} time={time} page={page} /> : null}
-            </div>
+            {Face ? <Face entry={entry} time={time} width={width} /> : null}
           </div>
           {status}
         </UI.ContextMenu.Trigger>
@@ -691,6 +738,54 @@ const miniPipFace = style({
   left: 0,
   transformOrigin: 'top left',
   pointerEvents: 'none',
+})
+const GRID_CHROME_SCALE = 0.62
+const GRID_HEADER_H = DECK_HEADER_H * GRID_CHROME_SCALE
+const GRID_BODY_RADIUS = PIP_BODY_RADIUS * GRID_CHROME_SCALE
+const gridFace = style({
+  position: 'absolute',
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+  backgroundColor: systemColor.secondarySystemBackground,
+})
+const gridFaceHeader = style(column, {
+  position: 'absolute',
+  top: 0,
+  left: 0,
+  width: `${100 / GRID_CHROME_SCALE}%`,
+  height: DECK_HEADER_H,
+  transform: `scale(${GRID_CHROME_SCALE})`,
+  transformOrigin: 'top left',
+})
+const gridFaceBody = {
+  top: GRID_HEADER_H,
+  bottom: 0,
+  borderTopLeftRadius: GRID_BODY_RADIUS,
+  borderTopRightRadius: GRID_BODY_RADIUS,
+} as const
+const gridFaceWords = style(column, fill, {
+  padding: '8px 9px 6px',
+  gap: 4,
+  minWidth: 0,
+  minHeight: 0,
+  overflow: 'hidden',
+  maskImage: 'linear-gradient(to bottom, black 74%, transparent 100%)',
+})
+const gridFaceSubject = style(text, lines[2], {
+  fontFamily: 'var(--f-family)',
+  fontSize: 10.5,
+  lineHeight: '13.5px',
+  fontWeight: 700,
+  color: systemColor.label,
+})
+const gridFaceExcerpt = style(text, {
+  display: 'block',
+  fontFamily: 'var(--f-family)',
+  fontSize: 9.5,
+  lineHeight: '13px',
+  color: systemColor.secondaryLabel,
 })
 const miniPipStatus = style(row, {
   position: 'absolute',
