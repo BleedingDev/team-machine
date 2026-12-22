@@ -21,7 +21,7 @@ pub(super) async fn chunks_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
     Query(q): Query<ChunksQuery>,
-) -> Result<axum::Json<ChunksResponse>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     require_actor(
         &actor,
@@ -43,10 +43,10 @@ pub(super) async fn chunks_handler(
             crate::fleet::MAX_FETCH_BODY_BYTES,
         )
         .await?;
-        return Ok(axum::Json(redact_response(ChunksResponse {
+        return redact_json_response(&ChunksResponse {
             chunks: resp.chunks,
             next_seq: resp.next_seq,
-        })?));
+        });
     }
     let body = tokio::task::spawn_blocking(move || -> Result<ChunksResponse, anyhow::Error> {
         let record = session::load_record(&id)?;
@@ -59,7 +59,7 @@ pub(super) async fn chunks_handler(
     .await
     .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
     .map_err(|e| ApiError::not_found(format!("{e:#}")))?;
-    Ok(axum::Json(redact_response(body)?))
+    redact_json_response(&body)
 }
 
 #[utoipa::path(post, path = "/api/sessions/{id}/chunks", tag = "sessions",
@@ -905,6 +905,16 @@ pub(super) struct TranscriptResponse {
     pub(super) tail: Option<crate::transcript::TailProvenance>,
 }
 
+fn redact_transcript_response(body: TranscriptResponse) -> Result<RedactedJsonResponse, ApiError> {
+    if body.raw.is_none() {
+        return redact_json_response(&body);
+    }
+    let redacted = redact_response(body)?;
+    serde_json::to_vec(&redacted)
+        .map(RedactedJsonResponse)
+        .map_err(ApiError::from_serde)
+}
+
 /// Rendered (denoised, harness-aware) transcript lens.
 /// `since` is a line cursor so a polling client resumes where it left off,
 /// mirroring the cursor-as-resume model the WS surface uses.
@@ -916,7 +926,7 @@ pub(super) async fn transcript_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
     Query(q): Query<TranscriptQuery>,
-) -> Result<axum::Json<TranscriptResponse>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     q.validate()
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let id = resolve_session_ref(&state, &id).await?;
@@ -926,7 +936,7 @@ pub(super) async fn transcript_handler(
         &session_authorization_resource(&state, &id).await,
     )?;
     if is_remote_session(&state, &id).await {
-        let body = read_remote_session(
+        let body: TranscriptResponse = read_remote_session(
             &state,
             &actor,
             &id,
@@ -936,13 +946,13 @@ pub(super) async fn transcript_handler(
             crate::fleet::MAX_FETCH_BODY_BYTES,
         )
         .await?;
-        return Ok(axum::Json(redact_response(body)?));
+        return redact_transcript_response(body);
     }
     let body = tokio::task::spawn_blocking(move || build_transcript_response(&id, q))
         .await
         .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
         .map_err(|e| ApiError::not_found(format!("{e:#}")))?;
-    Ok(axum::Json(redact_response(body)?))
+    redact_transcript_response(body)
 }
 
 #[cfg(test)]
@@ -1305,7 +1315,7 @@ pub(super) async fn turns_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
     Query(query): Query<crate::turns::TurnsWindow>,
-) -> Result<axum::Json<Vec<crate::turns::Turn>>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     require_actor(
         &actor,
@@ -1324,7 +1334,7 @@ pub(super) async fn turns_handler(
         if query.limit.is_none() {
             crate::turns::keep_last(&mut body, query.last);
         }
-        return Ok(axum::Json(redact_response(body)?));
+        return redact_json_response(&body);
     }
     let body =
         tokio::task::spawn_blocking(move || -> Result<Vec<crate::turns::Turn>, anyhow::Error> {
@@ -1337,7 +1347,7 @@ pub(super) async fn turns_handler(
         .await
         .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
         .map_err(|e| ApiError::not_found(format!("{e:#}")))?;
-    Ok(axum::Json(redact_response(body)?))
+    redact_json_response(&body)
 }
 
 #[utoipa::path(get, path = "/api/sessions/{id}/output", tag = "sessions",
@@ -1347,7 +1357,7 @@ pub(super) async fn output_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
-) -> Result<axum::Json<Option<crate::turns::FinalOutput>>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     require_actor(
         &actor,
@@ -1361,7 +1371,7 @@ pub(super) async fn output_handler(
                 .map_err(|err| err.api(StatusCode::BAD_GATEWAY, "remote output read failed"))?;
         let output: Option<crate::turns::FinalOutput> =
             serde_json::from_value(payload).map_err(ApiError::from_serde)?;
-        return Ok(axum::Json(redact_response(output)?));
+        return redact_json_response(&output);
     }
     let body = tokio::task::spawn_blocking(
         move || -> Result<Option<crate::turns::FinalOutput>, anyhow::Error> {
@@ -1374,7 +1384,7 @@ pub(super) async fn output_handler(
     .await
     .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
     .map_err(|e| ApiError::not_found(format!("{e:#}")))?;
-    Ok(axum::Json(redact_response(body)?))
+    redact_json_response(&body)
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -1405,7 +1415,7 @@ pub(super) async fn timeline_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
     Query(q): Query<TimelineQuery>,
-) -> Result<axum::Json<crate::turns::Timeline>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     require_actor(
         &actor,
@@ -1413,7 +1423,7 @@ pub(super) async fn timeline_handler(
         &session_authorization_resource(&state, &id).await,
     )?;
     if is_remote_session(&state, &id).await {
-        let body = read_remote_session(
+        let body: crate::turns::Timeline = read_remote_session(
             &state,
             &actor,
             &id,
@@ -1423,7 +1433,7 @@ pub(super) async fn timeline_handler(
             crate::fleet::MAX_FETCH_BODY_BYTES,
         )
         .await?;
-        return Ok(axum::Json(redact_response(body)?));
+        return redact_json_response(&body);
     }
     let event_cursor = state.fanouts.read().await.get(&id).map(|fanout| {
         *fanout
@@ -1443,7 +1453,7 @@ pub(super) async fn timeline_handler(
     .await
     .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
     .map_err(|e| ApiError::not_found(format!("{e:#}")))?;
-    Ok(axum::Json(redact_response(body)?))
+    redact_json_response(&body)
 }
 
 pub(super) fn build_timeline_response(
@@ -1572,7 +1582,7 @@ pub(super) async fn changes_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
-) -> Result<axum::Json<Vec<crate::turns::Change>>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     require_actor(
         &actor,
@@ -1585,8 +1595,9 @@ pub(super) async fn changes_handler(
             route_remote_data_request(&state, &actor, &id, DataRequestKind::Changes, Json::Null)
                 .await
                 .map_err(|err| err.api(StatusCode::BAD_GATEWAY, "remote changes read failed"))?;
-        let body = serde_json::from_value(payload).map_err(ApiError::from_serde)?;
-        return Ok(axum::Json(redact_response(body)?));
+        let body: Vec<crate::turns::Change> =
+            serde_json::from_value(payload).map_err(ApiError::from_serde)?;
+        return redact_json_response(&body);
     }
     let body = tokio::task::spawn_blocking(
         move || -> Result<Vec<crate::turns::Change>, anyhow::Error> {
@@ -1598,7 +1609,7 @@ pub(super) async fn changes_handler(
     .await
     .map_err(|e| ApiError::internal(format!("blocking task join: {e}")))?
     .map_err(|e| ApiError::not_found(format!("{e:#}")))?;
-    Ok(axum::Json(redact_response(body)?))
+    redact_json_response(&body)
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -1787,7 +1798,7 @@ pub(super) async fn diff_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
     Query(q): Query<DiffQuery>,
-) -> Result<axum::Json<crate::turns::ChangeSet>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     require_actor(
         &actor,
@@ -1795,7 +1806,7 @@ pub(super) async fn diff_handler(
         &session_authorization_resource(&state, &id).await,
     )?;
     if is_remote_session(&state, &id).await {
-        let body = read_remote_session(
+        let body: crate::turns::ChangeSet = read_remote_session(
             &state,
             &actor,
             &id,
@@ -1805,7 +1816,7 @@ pub(super) async fn diff_handler(
             crate::fleet::MAX_FETCH_BODY_BYTES,
         )
         .await?;
-        return Ok(axum::Json(redact_response(body)?));
+        return redact_json_response(&body);
     }
     let cache_key = format!("sess:{id}:{q:?}");
     let body = state
@@ -1817,7 +1828,7 @@ pub(super) async fn diff_handler(
                 .map_err(|e| ApiError::not_found(format!("{e:#}")))
         })
         .await?;
-    Ok(axum::Json(redact_response((*body).clone())?))
+    redact_json_response(body.as_ref())
 }
 
 pub(super) fn build_session_diff_response(
@@ -1877,7 +1888,7 @@ pub(super) async fn session_git_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(id): Path<String>,
     Query(q): Query<CommitsQuery>,
-) -> Result<axum::Json<crate::attribution::SessionGitActivity>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let id = resolve_session_ref(&state, &id).await?;
     let limit = q.bounded_limit();
     let self_only = q.self_only == Some(true);
@@ -1924,7 +1935,7 @@ pub(super) async fn session_git_handler(
             .map_err(|error| ApiError::not_found(format!("{error:#}")))
         })
         .await?;
-    Ok(axum::Json(redact_response((*body).clone())?))
+    redact_json_response(body.as_ref())
 }
 
 /// Commits attributed to the session.

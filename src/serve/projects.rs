@@ -1240,7 +1240,7 @@ pub(super) async fn worktree_diff_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Query(q): Query<WorktreeDiffQuery>,
     Path(id): Path<String>,
-) -> Result<axum::Json<crate::turns::ChangeSet>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     let sessions = gather_live_sessions(&state, SessionKindFilter::Worker).await;
     let projects = combined_projects(&state).await;
     let worktree = crate::worktrees::find_worktree(&id, &projects, &sessions)
@@ -1265,7 +1265,7 @@ pub(super) async fn worktree_diff_handler(
         if let Some(path) = &q.path {
             args["path"] = serde_json::json!(path);
         }
-        let body = fetch_remote_target(
+        let body: crate::turns::ChangeSet = fetch_remote_target(
             &state,
             crate::fleet::CapabilityTarget {
                 machine_id,
@@ -1276,7 +1276,7 @@ pub(super) async fn worktree_diff_handler(
             crate::fleet::MAX_FETCH_BODY_BYTES,
         )
         .await?;
-        return Ok(axum::Json(redact_response(body)?));
+        return redact_json_response(&body);
     }
     // the GUI polls this in bursts and the diff costs hundreds of ms: coalesce near-repeat polls onto one
     // computation, with the whole resolve+diff inside the cache.
@@ -1310,7 +1310,7 @@ pub(super) async fn worktree_diff_handler(
             .map_err(|e| ApiError::not_found(format!("{e:#}")))
         })
         .await?;
-    Ok(axum::Json(redact_response((*body).clone())?))
+    redact_json_response(body.as_ref())
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]

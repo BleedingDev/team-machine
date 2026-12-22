@@ -1251,7 +1251,7 @@ pub(super) async fn machine_history_page_handler(
     Extension(actor): Extension<crate::authorization::Actor>,
     Path(machine_id): Path<String>,
     Query(q): Query<SessionsQuery>,
-) -> Result<axum::Json<SessionHistoryPage>, ApiError> {
+) -> Result<RedactedJsonResponse, ApiError> {
     paths::validate_machine_id(&machine_id)
         .map_err(|err| ApiError::bad_request(format!("{err:#}")))?;
     require_actor(
@@ -1314,7 +1314,7 @@ pub(super) async fn machine_history_page_handler(
         view.record.machine_id = Some(machine_id.clone());
     }
     project_session_views_for_actor(&actor, &mut response.sessions);
-    Ok(axum::Json(redact_response(response)?))
+    redact_json_response(&response)
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]

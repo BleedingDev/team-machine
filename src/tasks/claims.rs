@@ -1269,7 +1269,7 @@ pub(crate) fn active_ownership_for_stop(
                 if is_git_timeout(&error)
                     && cache_matches_task_refs(
                         &lane,
-                        &scan_complete_shared(&project, &TaskFilter::everything())?,
+                        &scan_files_listed_cached(&project, true, &Cell::new(false))?,
                     )?
                 {
                     crate::tm_eprintln!(
@@ -1290,7 +1290,7 @@ pub(crate) fn active_ownership_for_stop(
     }
     let mut owned = cached;
     for dir in dirs {
-        let mut held = scan_files_stamped(&dir, &holds)?;
+        let mut held = scan_files_stamped_open(&dir, &holds)?;
         held.sort_by(TaskRecord::cmp_newest_first);
         owned.extend(held.into_iter().map(|record| (dir.clone(), record)));
     }
@@ -1333,8 +1333,11 @@ pub(super) fn read_owned_lane(project: &Path, lane: &GitTaskLane) -> Result<()> 
 
 pub(super) fn verify_cache_files(dir: &Path, snapshot: Option<&LaneInputs>) -> Result<()> {
     match snapshot {
-        Some(inputs) => scan_inputs_files(dir, inputs, &|_| false).map(drop),
-        None => scan_files_with(dir, true, None, &Cell::new(false), &|_| false).map(drop),
+        Some(inputs) => scan_inputs_files(dir, inputs, &|_| false, &|_| false).map(drop),
+        None => {
+            scan_files_listed_matching(dir, true, None, &Cell::new(false), &|_| false, &|_| false)
+                .map(drop)
+        }
     }
 }
 
@@ -1344,6 +1347,7 @@ pub(super) fn verify_cache_files(dir: &Path, snapshot: Option<&LaneInputs>) -> R
 pub(super) fn scan_inputs_files(
     dir: &Path,
     inputs: &LaneInputs,
+    keep_cached: &dyn Fn(&CachedTask) -> bool,
     keep: &dyn Fn(&TaskRecord) -> bool,
 ) -> Result<Vec<TaskRecord>> {
     let mut candidates = Vec::with_capacity(inputs.files.len());
@@ -1355,7 +1359,14 @@ pub(super) fn scan_inputs_files(
         candidates.push(dir.join(name));
         fingerprints.push(Some(fingerprint));
     }
-    scan_fingerprinted_files(candidates, fingerprints, true, &Cell::new(false), keep)
+    scan_fingerprinted_files(
+        candidates,
+        fingerprints,
+        true,
+        &Cell::new(false),
+        keep_cached,
+        keep,
+    )
 }
 
 /// Whether the cache views `cached` match the lane's task refs: for every
@@ -1365,24 +1376,21 @@ pub(super) fn scan_inputs_files(
 /// ref'd blobs; no fetch, merge or cache write.
 pub(super) fn cache_matches_task_refs(
     lane: &GitTaskLane,
-    cached: &[Arc<TaskRecord>],
+    cached: &[CachedTaskEntry],
 ) -> Result<bool> {
     let cached: std::collections::HashMap<_, _> = cached
         .iter()
-        .map(|record| (record.id.as_str(), record.as_ref()))
+        .map(|(_, _, entry)| (entry.id(), entry))
         .collect();
-    let matches = |id: &str, record: &TaskRecord| {
-        cached
-            .get(id)
-            .is_some_and(|local| matches_owner_view(record, local))
-    };
     let mut refs: Vec<(String, String)> = task_ref_oids(lane)?.into_iter().collect();
     // a blob the object cache already parsed compares in place, uncloned
     let mut stale = false;
-    if let Ok(objects) = task_object_cache().lock() {
+    if let Ok(objects) = task_object_cache().read() {
         refs.retain(|(id, oid)| match objects.get(oid) {
-            Some(record) if record.id == *id => {
-                stale |= !matches(id, record);
+            Some(entry) if entry.id() == id => {
+                stale |= !cached
+                    .get(id.as_str())
+                    .is_some_and(|local| entry.matches_owner_view(local));
                 false
             }
             _ => true,
@@ -1392,7 +1400,10 @@ pub(super) fn cache_matches_task_refs(
         return Ok(false);
     }
     for (id, record, _) in shared_records_for_refs(lane, refs, true, &Cell::new(false))? {
-        if !matches(&id, &record) {
+        if !cached
+            .get(id.as_str())
+            .is_some_and(|local| local.matches_record_owner_view(&record))
+        {
             return Ok(false);
         }
     }
@@ -1416,8 +1427,8 @@ pub(super) fn foreign_cache_ownership(
     if covered.iter().any(|dir| dir == &cache) {
         return Ok(ForeignCache::Held(Vec::new()));
     }
-    let records = if cache.is_dir() {
-        scan_complete_shared(&cache, &TaskFilter::everything())?
+    let entries = if cache.is_dir() {
+        scan_files_listed_cached(&cache, true, &Cell::new(false))?
     } else {
         Vec::new()
     };
@@ -1426,16 +1437,39 @@ pub(super) fn foreign_cache_ownership(
         git_dir: git_dir?,
         remote: None,
     };
-    if !cache_matches_task_refs(&lane, &records)? {
+    if !cache_matches_task_refs(&lane, &entries)? {
+        let mut mentioned = Vec::new();
+        for (path, fingerprint, entry) in entries {
+            if !entry.mentions_owner(owner) {
+                continue;
+            }
+            match entry {
+                CachedTask::Full(record) => mentioned.push(record),
+                CachedTask::Terminal(_) => {
+                    if let Some(record) = read_task_file_uncached(
+                        &path,
+                        fingerprint,
+                        true,
+                        &Cell::new(false),
+                        &|_| true,
+                    )? {
+                        mentioned.push(record);
+                    }
+                }
+            }
+        }
         return Ok(ForeignCache::Stale(CacheSnapshot {
             owner: owner.to_string(),
-            mentioned: records
-                .into_iter()
-                .filter(|record| mentions_owner(record, owner))
-                .collect(),
+            mentioned,
         }));
     }
-    let mut held: Vec<_> = records.into_iter().filter(|record| holds(record)).collect();
+    let mut held: Vec<_> = entries
+        .into_iter()
+        .filter_map(|(_, _, entry)| match entry {
+            CachedTask::Full(record) if holds(&record) => Some(record),
+            _ => None,
+        })
+        .collect();
     held.sort_by(|a, b| a.cmp_newest_first(b));
     Ok(ForeignCache::Held(
         held.into_iter()
@@ -1942,24 +1976,110 @@ pub(super) fn claim_should_release(
     }
 }
 
-/// scans `dir` and auto-releases claims the lease no longer covers, writing reverted files back; returns the reconciled record set (post-release) which the daemon projects to Zero. `holder` decides liveness (the daemon passes [`holder_liveness`], tests a fake); `self_machine` is this machine's id and `machine_revoked` reports fleet revocation (the daemon snapshots [`crate::cloud_fleet::revoked_machine_ids`] per tick).
-/// this is the whole liveness-lease: no TTL, no heartbeat. a claim is valid exactly while its session is live on its home machine, and the home machine's sweep evaporates it on the next tick; peers never judge a holder they don't know.
-pub fn scan_and_release_dead_claims(
+#[derive(Clone)]
+pub(crate) struct MirrorEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) fingerprint: Option<(u64, u128)>,
+    pub(crate) project: Option<Arc<str>>,
+    pub(super) task: CachedTask,
+}
+
+impl MirrorEntry {
+    pub(crate) fn id(&self) -> &str {
+        self.task.id()
+    }
+
+    pub(crate) fn status(&self) -> TaskStatus {
+        self.task.status()
+    }
+
+    pub(crate) fn updated_at(&self) -> u64 {
+        self.task.updated_at()
+    }
+
+    pub(crate) fn parent_id(&self) -> Option<&str> {
+        self.task.parent_id()
+    }
+
+    pub(crate) fn claimed_by(&self) -> Option<&str> {
+        self.task.claimed_by()
+    }
+
+    pub(crate) fn claimed_by_machine(&self) -> Option<&str> {
+        self.task.claimed_by_machine()
+    }
+
+    pub(crate) fn has_slot_rule(&self) -> bool {
+        self.task.has_slot_rule()
+    }
+
+    pub(crate) fn is_cloud_authority(&self) -> bool {
+        self.task.is_cloud_authority(self.project.as_deref())
+    }
+
+    pub(crate) fn as_full(&self) -> Option<&Arc<TaskRecord>> {
+        match &self.task {
+            CachedTask::Full(record) => Some(record),
+            CachedTask::Terminal(_) => None,
+        }
+    }
+
+    pub(crate) fn cmp_newest_first(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .updated_at()
+            .cmp(&self.updated_at())
+            .then_with(|| self.id().cmp(other.id()))
+    }
+
+    /// Materializes a full `TaskRecord` for this entry: O(1) `Arc::clone` for
+    /// open tasks, or an on-demand file parse for terminal tasks without
+    /// retaining the full record in the static cache.
+    pub(crate) fn materialize(&self) -> Result<Arc<TaskRecord>> {
+        if let CachedTask::Full(record) = &self.task {
+            return Ok(Arc::clone(record));
+        }
+        let Some(record) = read_task_file_uncached(
+            &self.path,
+            self.fingerprint,
+            false,
+            &Cell::new(false),
+            &|_| true,
+        )?
+        else {
+            bail!(
+                "task file {} vanished during mirror projection",
+                self.path.display()
+            );
+        };
+        if let Some(project) = self.project.as_deref()
+            && record.project.as_deref() != Some(project)
+        {
+            let mut copy = Arc::unwrap_or_clone(record);
+            copy.project = Some(project.to_string());
+            return Ok(Arc::new(copy));
+        }
+        Ok(record)
+    }
+}
+
+/// scans `dir` and auto-releases claims the lease no longer covers, writing reverted files back; returns the reconciled entry set (full records for open tasks, compact summaries for terminal tasks) which the daemon projects to Zero.
+pub(crate) fn scan_and_release_dead_claims_entries(
     dir: &Path,
     project: Option<&str>,
     holder: &dyn Fn(&str) -> HolderLiveness,
     self_machine: Option<&str>,
     machine_revoked: &dyn Fn(&str) -> bool,
-) -> std::sync::Arc<Vec<std::sync::Arc<TaskRecord>>> {
+) -> std::sync::Arc<Vec<MirrorEntry>> {
     let scan = mirror_scan(dir, project);
     let mut records = scan.records.clone();
     // the scan is shared with the mirror's next unchanged tick, so only a
     // release copies it.
     for &index in &scan.claimed {
-        let record = &records[index];
-        let claimer = record.claimed_by.as_deref().expect("indexed claim");
+        let entry = &records[index];
+        let claimer = entry.claimed_by().expect("indexed claim");
+        let claimed_by_machine = entry.claimed_by_machine();
         if !claim_should_release(
-            record.claimed_by_machine.as_deref(),
+            claimed_by_machine,
             &holder(claimer),
             self_machine,
             machine_revoked,
@@ -1971,7 +2091,7 @@ pub fn scan_and_release_dead_claims(
         };
         if crate::launch_attempt::session_resume_pending(claimer).unwrap_or(true)
             || !claim_should_release(
-                record.claimed_by_machine.as_deref(),
+                claimed_by_machine,
                 &holder(claimer),
                 self_machine,
                 machine_revoked,
@@ -1979,17 +2099,32 @@ pub fn scan_and_release_dead_claims(
         {
             continue;
         }
-        let recorded = shown_claim(record);
-        match mutate_record(dir, &record.id, |current| {
-            if shown_claim(current) != recorded {
+        let recorded = (
+            entry.claimed_by().map(str::to_string),
+            entry.claimed_by_machine().map(str::to_string),
+        );
+        let id = entry.id().to_string();
+        match mutate_record(dir, &id, |current| {
+            let current_claim = (
+                current.claimed_by.clone(),
+                current.claimed_by_machine.clone(),
+            );
+            if current_claim != recorded {
                 return Ok(false);
             }
             revert_claim_in_place(current);
             Ok(true)
         }) {
-            Ok(updated) => std::sync::Arc::make_mut(&mut records)[index] = Arc::new(updated),
+            Ok(mut updated) => {
+                if let Some(project) = project {
+                    updated.project = Some(project.to_string());
+                }
+                let slot = &mut std::sync::Arc::make_mut(&mut records)[index];
+                slot.fingerprint = task_file_fingerprint(&slot.path);
+                slot.task = CachedTask::from_record(Arc::new(updated));
+            }
             Err(error) => {
-                tracing::warn!(task = %record.id, holder = %claimer, "release exited holder: {error:#}")
+                tracing::warn!(task = %id, holder = %claimer, "release exited holder: {error:#}")
             }
         }
     }
@@ -2011,7 +2146,7 @@ pub(super) struct MirrorScanMemo {
 }
 
 pub(super) struct MirrorScan {
-    pub(super) records: Arc<Vec<Arc<TaskRecord>>>,
+    pub(super) records: Arc<Vec<MirrorEntry>>,
     claimed: Vec<usize>,
 }
 
@@ -2076,32 +2211,41 @@ pub(super) fn mirror_scan(dir: &Path, project: Option<&str>) -> Arc<MirrorScan> 
         .map(|seen| seen.stamped)
         .unwrap_or_default();
     let mut stamped = std::collections::HashMap::new();
-    let mut records =
-        scan_task_listing_shared(&listing, false, &Cell::new(false), &|_| true).unwrap_or_default();
-    if let Some(project) = project {
-        for record in &mut records {
-            if record.project.as_deref() == Some(project) {
-                continue;
-            }
-            let copy = match previous.remove(&record.id) {
-                Some((source, copy)) if Arc::ptr_eq(&source, record) => copy,
-                _ => {
-                    let mut copy = TaskRecord::clone(record);
-                    copy.project = Some(project.to_string());
-                    Arc::new(copy)
+    let project_arc: Option<Arc<str>> = project.map(Arc::from);
+    let mut records: Vec<MirrorEntry> =
+        scan_task_listing_cached(&listing, false, &Cell::new(false))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(path, fingerprint, mut task)| {
+                if let (Some(project), CachedTask::Full(record)) = (project, &mut task)
+                    && record.project.as_deref() != Some(project)
+                {
+                    let copy = match previous.remove(&record.id) {
+                        Some((source, copy)) if Arc::ptr_eq(&source, record) => copy,
+                        _ => {
+                            let mut copy = TaskRecord::clone(record);
+                            copy.project = Some(project.to_string());
+                            Arc::new(copy)
+                        }
+                    };
+                    stamped.insert(
+                        copy.id.clone(),
+                        (std::mem::replace(record, copy.clone()), copy),
+                    );
                 }
-            };
-            stamped.insert(
-                copy.id.clone(),
-                (std::mem::replace(record, copy.clone()), copy),
-            );
-        }
-    }
-    records.sort_by(|a, b| a.cmp_newest_first(b));
+                MirrorEntry {
+                    path,
+                    fingerprint,
+                    project: project_arc.clone(),
+                    task,
+                }
+            })
+            .collect();
+    records.sort_by(MirrorEntry::cmp_newest_first);
     let claimed = records
         .iter()
         .enumerate()
-        .filter_map(|(index, record)| record.claimed_by.is_some().then_some(index))
+        .filter_map(|(index, entry)| entry.claimed_by().is_some().then_some(index))
         .collect();
     let scan = Arc::new(MirrorScan {
         records: Arc::new(records),

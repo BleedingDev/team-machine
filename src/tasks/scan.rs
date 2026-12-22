@@ -312,11 +312,12 @@ pub(crate) fn scan_complete_shared(
     dir: &Path,
     filter: &TaskFilter,
 ) -> Result<Vec<Arc<TaskRecord>>> {
-    scan_files_listed_shared(
+    scan_files_listed_matching(
         dir,
         true,
         filter.ids.as_deref(),
         &Cell::new(false),
+        &|cached| cached.keep_filter(filter),
         &|task| filter.keep(task),
     )
 }
@@ -514,23 +515,6 @@ pub(super) fn scan_durable_with_scope(
     };
     let cache_dir = lane_cache_dir(&lane);
     let from_snapshot = snapshot.is_some();
-    let mut cache = match snapshot {
-        Some(snapshot) => {
-            anyhow::ensure!(
-                only.is_none() && owner == Some(snapshot.owner.as_str()),
-                "cache snapshot does not match its census"
-            );
-            snapshot.mentioned
-        }
-        None => scan_files_listed_shared(&cache_dir, true, only, &Cell::new(false), &|_| true)?,
-    };
-    // this lane's refs hold the claims it last accepted; the cache fold must not re-pick another lineage's owner over them.
-    let read_refs = |prefix: &str| {
-        let gaps = Cell::new(false);
-        let refs = listed_task_refs(&lane, prefix, true, only, &gaps)?;
-        shared_records_for_refs(&lane, refs, true, &gaps)
-    };
-    let local = read_refs(lane.task_prefix())?;
     let output = git_output(
         &lane,
         &[
@@ -561,19 +545,114 @@ pub(super) fn scan_durable_with_scope(
             prefixes.insert(format!("{remote}/{leaf}/"));
         }
     }
-    let mut remote = Vec::new();
-    for prefix in prefixes {
-        remote.extend(read_refs(&prefix)?);
-    }
-    // a merge can revive a historical claim or combine an assignment with another copy's status, so keep every copy of any task mentioning the owner (claim history included), then fold normally.
-    let candidates = owner.map(|owner| {
-        cache
-            .iter()
-            .chain(local.iter().chain(&remote).map(|(_, record, _)| record))
-            .filter(|record| mentions_owner(record, owner))
-            .map(|record| record.id.clone())
-            .collect::<BTreeSet<_>>()
-    });
+    // when scoping to one owner without an explicit id set, inspect compact cached summaries first so tens of thousands of unrelated terminal tasks never re-parse from disk or git blobs.
+    let (mut cache, local, remote, candidates) = if let (Some(owner), None) = (owner, only) {
+        let mut candidate_ids = BTreeSet::new();
+        let mut cache_records = Vec::new();
+        match snapshot {
+            Some(snapshot) => {
+                anyhow::ensure!(
+                    snapshot.owner == owner,
+                    "cache snapshot does not match its census"
+                );
+                for record in snapshot.mentioned {
+                    if mentions_owner(&record, owner) {
+                        candidate_ids.insert(record.id.clone());
+                    }
+                    cache_records.push(record);
+                }
+            }
+            None => {
+                for (_, _, entry) in scan_files_listed_cached(&cache_dir, true, &Cell::new(false))?
+                {
+                    if entry.mentions_owner(owner) {
+                        candidate_ids.insert(entry.id().to_string());
+                    }
+                }
+            }
+        }
+        let read_cached_refs = |prefix: &str| {
+            let gaps = Cell::new(false);
+            let refs = listed_task_refs(&lane, prefix, true, None, &gaps)?;
+            shared_cached_for_refs(&lane, refs, true, &gaps)
+        };
+        let local_cached = read_cached_refs(lane.task_prefix())?;
+        let mut remote_cached = Vec::new();
+        for prefix in &prefixes {
+            remote_cached.extend(read_cached_refs(prefix)?);
+        }
+        for (id, entry, _) in local_cached.iter().chain(&remote_cached) {
+            if entry.mentions_owner(owner) {
+                candidate_ids.insert(id.clone());
+            }
+        }
+        let materialize_refs = |entries: Vec<(String, CachedTask, String)>| {
+            let mut out = Vec::new();
+            let mut missing = Vec::new();
+            for (id, entry, oid) in entries {
+                if !candidate_ids.contains(&id) {
+                    continue;
+                }
+                match entry {
+                    CachedTask::Full(record) => out.push((id, record, oid)),
+                    CachedTask::Terminal(_) => missing.push((id, oid)),
+                }
+            }
+            if !missing.is_empty() {
+                out.extend(shared_records_for_refs(
+                    &lane,
+                    missing,
+                    true,
+                    &Cell::new(false),
+                )?);
+            }
+            Ok::<_, anyhow::Error>(out)
+        };
+        let local = materialize_refs(local_cached)?;
+        let remote = materialize_refs(remote_cached)?;
+        if !from_snapshot && !candidate_ids.is_empty() {
+            cache_records = scan_files_listed_shared(
+                &cache_dir,
+                true,
+                Some(&candidate_ids),
+                &Cell::new(false),
+                &|_| true,
+            )?;
+        }
+        (cache_records, local, remote, Some(candidate_ids))
+    } else {
+        let cache = match snapshot {
+            Some(snapshot) => {
+                anyhow::ensure!(
+                    only.is_none() && owner == Some(snapshot.owner.as_str()),
+                    "cache snapshot does not match its census"
+                );
+                snapshot.mentioned
+            }
+            None => scan_files_listed_shared(&cache_dir, true, only, &Cell::new(false), &|_| true)?,
+        };
+        // this lane's refs hold the claims it last accepted; the cache fold must not re-pick another lineage's owner over them.
+        let read_refs = |prefix: &str| {
+            let gaps = Cell::new(false);
+            let refs = listed_task_refs(&lane, prefix, true, only, &gaps)?;
+            shared_records_for_refs(&lane, refs, true, &gaps)
+        };
+        let local = read_refs(lane.task_prefix())?;
+        let mut remote = Vec::new();
+        for prefix in prefixes {
+            remote.extend(read_refs(&prefix)?);
+        }
+        // a merge can revive a historical claim or combine an assignment with another copy's status, so keep every copy of any task mentioning the owner (claim history included), then fold normally.
+        let candidates = owner.map(|owner| {
+            cache
+                .iter()
+                .chain(local.iter().chain(&remote).map(|(_, record, _)| record))
+                .filter(|record| mentions_owner(record, owner))
+                .map(|record| record.id.clone())
+                .collect::<BTreeSet<_>>()
+        });
+        (cache, local, remote, candidates)
+    };
     if from_snapshot {
         // a ref copy can name the owner where its cache copy does not; read those cache files by path.
         let held: BTreeSet<String> = cache.iter().map(|record| record.id.clone()).collect();
@@ -654,14 +733,14 @@ impl TaskFilter {
             && self.parent_ids.is_empty()
     }
 
-    pub(super) fn keep_fields(
+    pub(super) fn keep_fields<S: AsRef<str>>(
         &self,
         status: TaskStatus,
-        assignees: &[String],
+        assignees: &[S],
         claimed_by: Option<&str>,
-        labels: &[String],
+        labels: &[S],
         parent_id: Option<&str>,
-        sessions: &[String],
+        sessions: &[S],
     ) -> bool {
         if !self.parent_ids.is_empty()
             && !self
@@ -671,7 +750,11 @@ impl TaskFilter {
         {
             return false;
         }
-        if !self.labels.iter().all(|label| labels.contains(label)) {
+        if !self
+            .labels
+            .iter()
+            .all(|label| labels.iter().any(|item| item.as_ref() == label))
+        {
             return false;
         }
         match self.status {
@@ -680,16 +763,16 @@ impl TaskFilter {
             _ => {}
         }
         (self.assignees.is_empty() && self.released_by.is_none())
-            || self
-                .assignees
-                .iter()
-                .any(|who| assignees.contains(who) || claimed_by == Some(who.as_str()))
+            || self.assignees.iter().any(|who| {
+                assignees.iter().any(|item| item.as_ref() == who)
+                    || claimed_by == Some(who.as_str())
+            })
             || (claimed_by.is_none()
                 && !status.is_terminal()
                 && self
                     .released_by
                     .as_ref()
-                    .is_some_and(|id| sessions.contains(id)))
+                    .is_some_and(|id| sessions.iter().any(|item| item.as_ref() == id)))
     }
 
     pub(crate) fn keep(&self, task: &TaskRecord) -> bool {

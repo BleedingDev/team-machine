@@ -554,7 +554,7 @@ async fn mirror_tasks_to_sync(
         let revoked = revoked.clone();
         let lease_machine = self_machine.clone();
         let scanned = tokio::task::spawn_blocking(move || {
-            crate::tasks::scan_and_release_dead_claims(
+            crate::tasks::scan_and_release_dead_claims_entries(
                 &dir,
                 project.as_deref(),
                 &crate::tasks::holder_liveness,
@@ -563,8 +563,8 @@ async fn mirror_tasks_to_sync(
             )
         })
         .await;
-        let records = match scanned {
-            Ok(records) => records,
+        let entries = match scanned {
+            Ok(entries) => entries,
             Err(error) => {
                 // skip prune when a scan failed so missing rows are not deleted
                 tracing::warn!("task mirror: a task dir scan failed ({error}); skipping prune");
@@ -573,11 +573,45 @@ async fn mirror_tasks_to_sync(
             }
         };
         if in_inventory {
-            scans.push((task_dir, records));
+            scans.push((task_dir, entries));
         }
     }
     if slots.receiver_count() > 0 {
-        slots.send_replace(scans.clone());
+        // task_slots only inspects open tasks, slot-rule tasks, and terminal
+        // blockers/parents/children of open tasks; never materialize tens of
+        // thousands of unrelated closed tasks.
+        let mut slot_scans = Vec::with_capacity(scans.len());
+        for (dir, entries) in &scans {
+            let mut open_ids: HashSet<&str> = HashSet::new();
+            let mut referenced_ids: HashSet<String> = HashSet::new();
+            for entry in entries.iter() {
+                if let Some(record) = entry.as_full() {
+                    open_ids.insert(record.id.as_str());
+                    if let Some(parent) = record.parent_id.as_deref() {
+                        referenced_ids.insert(parent.to_string());
+                    }
+                    for blocker in record.blockers() {
+                        referenced_ids.insert(blocker);
+                    }
+                }
+            }
+            let mut rows = Vec::with_capacity(open_ids.len() + 32);
+            for entry in entries.iter() {
+                if let Some(record) = entry.as_full() {
+                    rows.push(Arc::clone(record));
+                } else if (entry.has_slot_rule()
+                    || referenced_ids.contains(entry.id())
+                    || entry
+                        .parent_id()
+                        .is_some_and(|parent| open_ids.contains(parent)))
+                    && let Ok(record) = entry.materialize()
+                {
+                    rows.push(record);
+                }
+            }
+            slot_scans.push((dir.clone(), Arc::new(rows)));
+        }
+        slots.send_replace(slot_scans);
     }
     let closed_days = config
         .as_ref()
@@ -585,33 +619,34 @@ async fn mirror_tasks_to_sync(
     let closed_cutoff_ms = (closed_days > 0)
         .then(|| crate::events::now_ms().saturating_sub(closed_days.saturating_mul(86_400_000)));
     // project only the newest copy per id across lanes; cloud authority stays with the owning lane
-    let capacity = scans.iter().map(|(_, records)| records.len()).sum();
+    let capacity = scans.iter().map(|(_, entries)| entries.len()).sum();
     let mut newest = MirroredTasks::with_capacity(capacity);
-    for (_, records) in &scans {
-        for record in records.iter() {
-            let (latest, owned) = newest.entry(record.id.as_str()).or_insert((record, false));
-            *owned |= record.is_cloud_authority();
-            if record.updated_at > latest.updated_at {
-                *latest = record;
+    for (_, entries) in &scans {
+        for entry in entries.iter() {
+            let (latest, owned) = newest.entry(entry.id()).or_insert((entry, false));
+            *owned |= entry.is_cloud_authority();
+            if entry.updated_at() > latest.updated_at() {
+                *latest = entry;
             }
         }
     }
     let mut ancestors = HashSet::new();
-    for record in newest
+    for entry in newest
         .values()
-        .map(|&(record, _)| record)
-        .filter(|record| !record.status.is_terminal())
+        .map(|&(entry, _)| entry)
+        .filter(|entry| !entry.status().is_terminal())
     {
-        let mut parent = record.parent_id.as_deref();
+        let mut parent = entry.parent_id();
         while let Some(id) = parent.filter(|id| ancestors.insert(*id)) {
-            parent = newest
-                .get(id)
-                .and_then(|&(record, _)| record.parent_id.as_deref());
+            parent = newest.get(id).and_then(|&(entry, _)| entry.parent_id());
         }
     }
     let hot = launch_tasks(&newest);
     let mut counts = crate::sync::writer::TaskCounts::default();
-    for &(record, _) in newest.values() {
+    for &(entry, _) in newest.values() {
+        let Some(record) = entry.as_full() else {
+            continue;
+        };
         match record.status {
             crate::tasks::TaskStatus::Open => counts.open += 1,
             crate::tasks::TaskStatus::InProgress => counts.in_progress += 1,
@@ -628,8 +663,8 @@ async fn mirror_tasks_to_sync(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(counts);
     // keep closed ancestors while open children need their titles
     if let Some(cutoff) = closed_cutoff_ms {
-        newest.retain(|id, (record, _)| {
-            !record.status.is_terminal() || record.updated_at >= cutoff || ancestors.contains(id)
+        newest.retain(|id, (entry, _)| {
+            !entry.status().is_terminal() || entry.updated_at() >= cutoff || ancestors.contains(id)
         });
     }
     let task_cloud_authority = state.sync_writer.task_cloud_authority();
@@ -638,29 +673,31 @@ async fn mirror_tasks_to_sync(
     let mut pending = Vec::new();
     {
         let projected = state.task_projection_fingerprints.lock().await;
-        for &(record, owned) in newest.values() {
-            keep.push(record.id.clone());
+        for &(entry, owned) in newest.values() {
+            keep.push(entry.id().to_string());
             if owned {
-                cloud_keep.push(record.id.clone());
+                cloud_keep.push(entry.id().to_string());
             }
             let authoritative = owned && task_cloud_authority;
             let flags = crate::sync::writer::TaskListFlags {
-                active_ancestor: ancestors.contains(record.id.as_str()),
-                hot: hot.contains(record.id.as_str()),
+                active_ancestor: ancestors.contains(entry.id()),
+                hot: hot.contains(entry.id()),
             };
-            // parse cache preserves Arc pointer equality for unchanged task files
-            if projected.get(&record.id).is_some_and(|held| {
-                Arc::ptr_eq(&held.record, record)
+            if projected.get(entry.id()).is_some_and(|held| {
+                held.key.matches_entry(entry)
                     && held.authoritative == authoritative
                     && held.flags == flags
             }) {
                 continue;
             }
-            pending.push((record, authoritative, flags));
+            pending.push((entry, authoritative, flags));
         }
     }
-    for (record, authoritative, flags) in pending {
-        let fingerprint = serde_json::to_vec(&**record).ok().map(|encoded| {
+    for (entry, authoritative, flags) in pending {
+        let Ok(record) = entry.materialize() else {
+            continue;
+        };
+        let fingerprint = serde_json::to_vec(&*record).ok().map(|encoded| {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             encoded.hash(&mut hasher);
@@ -673,7 +710,7 @@ async fn mirror_tasks_to_sync(
             state
                 .sync_writer
                 .write_task_upsert_with_authority(
-                    record,
+                    &record,
                     Some(&self_machine),
                     authoritative,
                     Some(flags),
@@ -682,7 +719,7 @@ async fn mirror_tasks_to_sync(
             continue;
         };
         let projection = TaskProjection {
-            record: Arc::clone(record),
+            key: ProjectedTaskKey::from_entry(entry),
             authoritative,
             flags,
             fingerprint,
@@ -699,7 +736,7 @@ async fn mirror_tasks_to_sync(
         if state
             .sync_writer
             .write_task_upsert_with_authority(
-                record,
+                &record,
                 Some(&self_machine),
                 authoritative,
                 Some(flags),
@@ -1226,25 +1263,21 @@ fn owner_waiting(record: &crate::tasks::TaskRecord) -> bool {
     })
 }
 
-type MirroredTasks<'a> = HashMap<&'a str, (&'a Arc<crate::tasks::TaskRecord>, bool)>;
+type MirroredTasks<'a> = HashMap<&'a str, (&'a crate::tasks::MirrorEntry, bool)>;
 
 /// active tasks shown before any list is opened (in-motion work, two-level slot children, and ancestors)
 fn launch_tasks<'a>(newest: &MirroredTasks<'a>) -> HashSet<&'a str> {
-    let parent_of = |id: &str| {
-        newest
-            .get(id)
-            .and_then(|&(record, _)| record.parent_id.as_deref())
-    };
+    let parent_of = |id: &str| newest.get(id).and_then(|&(entry, _)| entry.parent_id());
     let lanes: HashSet<&str> = newest
         .values()
-        .map(|&(record, _)| record)
+        .filter_map(|&(entry, _)| entry.as_full())
         .filter(|record| !record.status.is_terminal() && record.slot_rule().is_some())
         .map(|record| record.id.as_str())
         .collect();
     let mut hot = HashSet::new();
     for record in newest
         .values()
-        .map(|&(record, _)| record)
+        .filter_map(|&(entry, _)| entry.as_full())
         .filter(|record| !record.status.is_terminal())
     {
         let parent = record.parent_id.as_deref();

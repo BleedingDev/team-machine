@@ -28,16 +28,6 @@ export function useTaskCounts(): TaskCounts | undefined {
   }, [key])
 }
 
-// narrow scalar selector for tab badges so volatile machine telemetry ticks
-// do not re-render the shell when the badge count did not change.
-export function useWaitingOnOwnerTaskCount(): number {
-  return useTeamMachineMachineRowsSelector(selectWaitingOnOwnerTaskCount)
-}
-
-function selectWaitingOnOwnerTaskCount(machines: readonly MachineRow[]): number {
-  return bestTaskCounts(machines)?.waiting_on_owner ?? 0
-}
-
 function total(counts: TaskCounts) {
   return counts.open + counts.in_progress + counts.blocked
 }

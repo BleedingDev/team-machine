@@ -335,10 +335,35 @@ pub(crate) fn project(root: &Path, sources: Option<&mut SourceStamps>) -> Result
     load(&[root.to_path_buf()], Kind::Project, sources)
 }
 
+const PROJECT_ROOT_CACHE_MAX: usize = 2_048;
+
+type ProjectRootCache = std::sync::RwLock<HashMap<PathBuf, (Instant, Option<PathBuf>)>>;
+
+static PROJECT_ROOTS: LazyLock<ProjectRootCache> = LazyLock::new(Default::default);
+
 pub(crate) fn project_root_for(cwd: &Path) -> Option<PathBuf> {
-    crate::config_engine::project_config_bundle(cwd)
+    if !FRESH.is_zero()
+        && let Ok(cache) = PROJECT_ROOTS.read()
+        && let Some((checked, root)) = cache.get(cwd)
+        && checked.elapsed() < FRESH
+    {
+        return root.clone();
+    }
+    let root = crate::config_engine::project_config_bundle(cwd)
         .ok()
-        .flatten()
+        .flatten();
+    if !FRESH.is_zero()
+        && let Ok(mut cache) = PROJECT_ROOTS.write()
+    {
+        if cache.len() >= PROJECT_ROOT_CACHE_MAX {
+            cache.retain(|_, (checked, _)| checked.elapsed() < FRESH);
+            if cache.len() >= PROJECT_ROOT_CACHE_MAX {
+                cache.clear();
+            }
+        }
+        cache.insert(cwd.to_path_buf(), (Instant::now(), root.clone()));
+    }
+    root
 }
 
 /// What policy reads for `cwd`: the user's tree, then the repository's. Each
@@ -415,15 +440,20 @@ type CacheEntry = Arc<Mutex<Option<Cached>>>;
 const FRESH: Duration = if cfg!(test) {
     Duration::ZERO
 } else {
-    Duration::from_secs(5)
+    Duration::from_secs(15)
 };
-static CACHE: LazyLock<Mutex<HashMap<CacheKey, CacheEntry>>> = LazyLock::new(Default::default);
+static CACHE: LazyLock<std::sync::RwLock<HashMap<CacheKey, CacheEntry>>> =
+    LazyLock::new(Default::default);
 static LAST_GOOD: LazyLock<Mutex<HashMap<Vec<PathBuf>, Arc<Document>>>> =
     LazyLock::new(Default::default);
 
 pub(crate) fn forget() {
     CACHE
-        .lock()
+        .write()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+    PROJECT_ROOTS
+        .write()
         .unwrap_or_else(|error| error.into_inner())
         .clear();
 }
@@ -448,12 +478,20 @@ fn load(
             crate::test_env::tree_fixture::convert_if_legacy(root);
         }
     }
+    let key = (roots.to_vec(), kind);
     let entry = CACHE
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
-        .entry((roots.to_vec(), kind))
-        .or_default()
-        .clone();
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| {
+            CACHE
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(key)
+                .or_default()
+                .clone()
+        });
     let mut cached = entry.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, document, checked)) = cached.as_ref()
         && sources.is_none()

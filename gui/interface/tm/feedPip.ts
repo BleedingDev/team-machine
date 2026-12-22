@@ -17,15 +17,6 @@ export function feedNeedsYou(
   return waiting.concat(unread)
 }
 
-export function countFeedNeedsYou(
-  entries: readonly FeedEntry[],
-  cleared: Readonly<Record<string, number>>
-): number {
-  let count = 0
-  for (const entry of entries) if (needsAttention(entry, cleared)) count += 1
-  return count
-}
-
 export function feedSaved(entries: readonly FeedEntry[]): FeedEntry[] {
   return entries.filter((entry) => entry.saved)
 }

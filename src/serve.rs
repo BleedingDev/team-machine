@@ -157,8 +157,37 @@ const LOCAL_RECORD_IDENTITY_CACHE_CAP: usize = 4_096;
 const REFERENCE_PROJECTION_INTERVAL: Duration = Duration::from_secs(30);
 const RECENT_EXITED_RECONCILE_LIMIT: usize = 4_096;
 
+enum ProjectedTaskKey {
+    /// Unchanged open task verified via `Arc`/`Weak` pointer identity.
+    Full(std::sync::Weak<crate::tasks::TaskRecord>),
+    /// Unchanged terminal task verified via file path + live fingerprint, so
+    /// the projection map pins zero full `TaskRecord` bytes in memory.
+    Terminal(PathBuf, Option<(u64, u128)>),
+}
+
+impl ProjectedTaskKey {
+    fn from_entry(entry: &crate::tasks::MirrorEntry) -> Self {
+        match entry.as_full() {
+            Some(record) => Self::Full(Arc::downgrade(record)),
+            None => Self::Terminal(entry.path.clone(), entry.fingerprint),
+        }
+    }
+
+    fn matches_entry(&self, entry: &crate::tasks::MirrorEntry) -> bool {
+        match (self, entry.as_full()) {
+            (Self::Full(weak), Some(record)) => {
+                weak.strong_count() > 0 && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(record))
+            }
+            (Self::Terminal(path, fingerprint), None) => {
+                fingerprint.is_some() && path == &entry.path && *fingerprint == entry.fingerprint
+            }
+            _ => false,
+        }
+    }
+}
+
 struct TaskProjection {
-    record: Arc<crate::tasks::TaskRecord>,
+    key: ProjectedTaskKey,
     authoritative: bool,
     flags: crate::sync::writer::TaskListFlags,
     fingerprint: u64,

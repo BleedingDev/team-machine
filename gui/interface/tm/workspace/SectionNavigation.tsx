@@ -110,21 +110,16 @@ const sectionStripDot = style(column, {
 // in a compact window, where the bar replaces the sidebar's section strip
 export function WebTabBar({ tab: routeTab, onSelect }: { tab: ShellTab; onSelect(tab: ShellTab): void }) {
   const tab = useShownSection(routeTab)
-  const { entries } = useFeed()
-  const cleared = useFeedCleared()
-  const feedBadge = feedNeedsYou(entries, cleared).length
   const router = useRouter()
   const skinId = useAppSkinId()
   const isChrome = skinId === 'chrome'
   const retro = skinId === 'retro'
   // retro and hardware sit their tabs on a solid strip, edge to edge, as on the iPhone
   const solidBar = retro || skinId === 'hardware'
-  const badgeOf = (id: ShellTab) => (id === 'feed' && feedBadge > 0 ? tabBadge(feedBadge) : '')
   const items = (
     <>
       {workspaceSections.map(({ id, label, icon: Icon }) => {
         const active = tab === id
-        const badge = badgeOf(id)
         return (
           <UI.Button
             key={id}
@@ -138,7 +133,6 @@ export function WebTabBar({ tab: routeTab, onSelect }: { tab: ShellTab; onSelect
           >
             <Icon size={retro ? 22 : 26} color={retro ? (active ? RETRO_TAB_ACTIVE : RETRO_TAB_IDLE) : active ? (isChrome ? CHROME_ACID : 'var(--blue10)') : 'color12'} strokeWidth={1.75} />
             {retro ? <span {...retroWebTabLabel} style={{ color: active ? '#ffffff' : RETRO_TAB_IDLE }}>{label}</span> : null}
-            {badge ? <span {...webTabBadge}>{badge}</span> : null}
           </UI.Button>
         )
       })}
@@ -158,10 +152,6 @@ export function WebTabBar({ tab: routeTab, onSelect }: { tab: ShellTab; onSelect
       )}
     </div>
   )
-}
-
-function tabBadge(badge: unknown) {
-  return typeof badge === 'number' ? (badge > 99 ? '99+' : String(badge)) : typeof badge === 'string' ? badge : ''
 }
 
 const webTabBarFrame = style(column, compactOnly, {
@@ -193,23 +183,6 @@ const webTab = style(column, fill, {
 const activeWebTab = style(webTab, {
   backgroundColor: 'light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.12))',
 })
-const webTabBadge = style({
-  position: 'absolute',
-  top: 6,
-  left: '55%',
-  minWidth: 18,
-  height: 18,
-  paddingInline: 5,
-  borderRadius: 9,
-  backgroundColor: 'var(--red10)',
-  color: 'white',
-  fontSize: 11,
-  fontWeight: '600',
-  lineHeight: '18px',
-  textAlign: 'center',
-  fontVariantNumeric: 'tabular-nums',
-})
-
 export function SectionStrip({ tab: routeTab, compact = false, onSelect }: {
   tab: ShellTab
   compact?: boolean

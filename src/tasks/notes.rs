@@ -591,8 +591,20 @@ pub(super) fn flush(
     inputs: Option<&LaneInputs>,
 ) -> Result<bool> {
     let mut snapshot = match inputs {
-        Some(inputs) => scan_inputs_files(dir, inputs, &has_pending)?,
-        None => scan_files_with(dir, true, None, &Cell::new(false), &has_pending)?,
+        Some(inputs) => {
+            scan_inputs_files(dir, inputs, &CachedTask::has_pending_notes, &has_pending)?
+        }
+        None => scan_files_listed_matching(
+            dir,
+            true,
+            None,
+            &Cell::new(false),
+            &CachedTask::has_pending_notes,
+            &has_pending,
+        )?
+        .into_iter()
+        .map(Arc::unwrap_or_clone)
+        .collect(),
     };
     snapshot.sort_by_cached_key(|record| {
         std::cmp::Reverse(

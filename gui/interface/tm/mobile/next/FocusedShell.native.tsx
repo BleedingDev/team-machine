@@ -58,7 +58,6 @@ import { SubscriptionGate } from '~/features/tm/liveSubscriptionGate'
 import { ZeroQueryVisibility } from '~/features/tm/zeroClient'
 import { useOverviewAgentPresentations } from '../overview/useOverviewAgentPresentations'
 import { profileSessionTitle } from '../../overviewModel'
-import { useShellTabBadges } from './useShellTabBadges'
 import { useRecentChats } from '../mobileChatHistory'
 import { useStableValue } from '../useStableMenuActions'
 import { useCoverDisplay, useFoldable } from '../coverDisplay'
@@ -164,19 +163,12 @@ function sameTitles(a: Record<string, string>, b: Record<string, string>) {
   return keys.length === Object.keys(b).length && keys.every((id) => a[id] === b[id])
 }
 
-// keep fleet subscriptions outside the navigator so unchanged badges and dock entries preserve its render.
+// keep fleet subscriptions outside the navigator so unchanged dock entries preserve its render.
 export function FocusedShell({ renderTabs }: { renderTabs(config: WorkspaceTabConfig): ReactNode }) {
   const { width } = useWindowSize()
   const wide = width >= SHELL_WIDE_WIDTH
   const liveIds = useTeamMachineSessionsSelector(selectShellRoster, sameShellRoster)
   const activeLiveRows = useMemo(() => [...liveIds].map((id) => ({ id })), [liveIds])
-  const badges = useShellTabBadges()
-  // an iPad's floating tab bar draws badges red whatever the item's badge color,
-  // so a wide window shows none.
-  const tabBadges = useMemo(
-    () => (wide ? NO_TAB_BADGES : badges),
-    [badges, wide],
-  )
   const dockEntries = useDock(activeLiveRows)
   const agents = useStableValue(
     useMemo(
@@ -184,17 +176,15 @@ export function FocusedShell({ renderTabs }: { renderTabs(config: WorkspaceTabCo
       [dockEntries],
     ),
   )
-  return <FocusedShellChrome wide={wide} tabBadges={tabBadges} agents={agents} renderTabs={renderTabs} />
+  return <FocusedShellChrome wide={wide} agents={agents} renderTabs={renderTabs} />
 }
 
 const FocusedShellChrome = memo(function FocusedShellChrome({
   wide,
-  tabBadges,
   agents,
   renderTabs,
 }: {
   wide: boolean
-  tabBadges: typeof NO_TAB_BADGES
   agents: readonly Extract<DockEntry, { sessionId: string }>[]
   renderTabs(config: WorkspaceTabConfig): ReactNode
 }) {
@@ -316,7 +306,6 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
           // a pushed page's bar returns under it, with the tab, as the page closes
           tabBarHiddenTransition: 'attached',
           tabBarMinimizeBehavior: 'none',
-          tabBarBadgeStyle: SUBTLE_BADGE_STYLE,
         },
         tabBar: barSkin
           ? ({ selectedTab }) => (
@@ -324,20 +313,18 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
               skin={barSkin}
               activeGroup={selectedTab}
               atRoot={isTabPath(pathname)}
-              tabBadges={tabBadges}
               agents={agents}
               accessory={barAccessory ? renderAccessory() : null}
             />
           )
           : isChrome
-            ? ({ selectedTab }) => <ChromeShellTabDock activeGroup={selectedTab} tabBadges={tabBadges} onNewChat={openNewChat} />
+            ? ({ selectedTab }) => <ChromeShellTabDock activeGroup={selectedTab} onNewChat={openNewChat} />
             : undefined,
         options: {
           chats: {
             ...OVERVIEW_HEADER_OPTIONS,
             ...tabLabel('Chats'),
             headerShown: !detailShown && !isChrome && !onboardingVisible,
-            tabBarBadge: tabBadges.chats,
             tabBarHidden: sheetDock || hideTabBar || restoringChat ? true : undefined,
             tabBarBottomAccessory: accessoryShown && !barSkin && !sheetDock ? renderAccessory : undefined,
           },
@@ -346,7 +333,6 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
             ...tabLabel('Feed'),
             // a phone keeps five tabs: its feed is Home's card row
             ...((!besideList || feedInPanel) && { href: null }),
-            tabBarBadge: tabBadges.feed,
             lazy: warmTabs < 1,
           },
           dashboard: {
@@ -357,7 +343,6 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
           tasks: {
             ...TAB_STACK_HEADER_OPTIONS,
             ...tabLabel('Tasks'),
-            tabBarBadge: tabBadges.tasks,
             lazy: warmTabs < 3,
           },
           code: {
@@ -426,11 +411,9 @@ const CHROME_TABS: readonly { id: ShellTab; group: string; label: string; symbol
 
 const ChromeShellTabDock = memo(function ChromeShellTabDock({
   activeGroup,
-  tabBadges,
   onNewChat,
 }: {
   activeGroup: string | undefined
-  tabBadges: typeof NO_TAB_BADGES
   onNewChat: () => void
 }) {
   const router = useRouter()
@@ -468,7 +451,6 @@ const ChromeShellTabDock = memo(function ChromeShellTabDock({
       >
         {CHROME_TABS.map((tab) => {
           const active = activeGroup === tab.group
-          const badge = shellTabBadge(tabBadges, tab.id)
           return (
             <button
               key={tab.id}
@@ -477,7 +459,6 @@ const ChromeShellTabDock = memo(function ChromeShellTabDock({
               aria-selected={active}
               onClick={() => pressShellTab(router, tab.id, active)}
               style={{
-                position: 'relative',
                 width: 48,
                 height: 36,
                 borderRadius: 11,
@@ -503,28 +484,6 @@ const ChromeShellTabDock = memo(function ChromeShellTabDock({
                   foregroundColor: active ? 'green' : 'primary',
                 }}
               />
-              {badge ? (
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: -2,
-                    right: 1,
-                    minWidth: 16,
-                    height: 15,
-                    paddingLeft: 4,
-                    paddingRight: 4,
-                    borderRadius: 999,
-                    backgroundColor: active ? CHROME_ACID : dark ? '#2a313a' : '#4a544d',
-                    color: active ? '#0b1405' : '#f0f5ee',
-                    fontSize: 10,
-                    fontWeight: '700',
-                    lineHeight: '15px',
-                    textAlign: 'center',
-                  }}
-                >
-                  {badge}
-                </span>
-              ) : null}
             </button>
           )
         })}
@@ -562,23 +521,16 @@ function pressShellTab(router: ReturnType<typeof useRouter>, tab: ShellTab, acti
   else router.navigate(workspaceTabRoutes[tab].href as Href)
 }
 
-function shellTabBadge(badges: typeof NO_TAB_BADGES, tab: ShellTab) {
-  return tab === 'chats' ? badges.chats : tab === 'feed' ? badges.feed : tab === 'tasks' ? badges.tasks : undefined
-}
-
-
 const ShellTabBar = memo(function ShellTabBar({
   skin,
   activeGroup,
   atRoot,
-  tabBadges,
   agents,
   accessory,
 }: {
   skin: BarSkin
   activeGroup: string | undefined
   atRoot: boolean
-  tabBadges: typeof NO_TAB_BADGES
   agents: readonly Extract<DockEntry, { sessionId: string }>[]
   accessory: ReactNode
 }) {
@@ -597,7 +549,6 @@ const ShellTabBar = memo(function ShellTabBar({
               key={id}
               label={label}
               symbol={symbolOf(icon)}
-              badge={shellTabBadge(tabBadges, id)}
               active={active}
               onPress={() => pressShellTab(router, id, active, atRoot)}
             />
@@ -711,16 +662,11 @@ export const FocusedCodeTab = memo(function FocusedCodeTab() {
   )
 })
 
-const NO_TAB_BADGES: { chats?: string; feed?: string; tasks?: string } = {}
 const TAB_STACK_HEADER_OPTIONS = {
   headerShown: true,
   headerTransparent: true,
   headerShadowVisible: false,
   scrollEdgeEffects: { top: 'soft' as const, bottom: 'soft' as const },
-} as const
-const SUBTLE_BADGE_STYLE = {
-  backgroundColor: systemColor.systemGray3,
-  color: systemColor.label,
 } as const
 
 function WarmTabQueries({ active, children }: { active: boolean; children: ReactNode }) {

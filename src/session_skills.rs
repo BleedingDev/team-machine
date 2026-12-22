@@ -175,7 +175,11 @@ fn frontmatter_description(text: &str) -> Option<String> {
 }
 
 /// sessions in different checkouts still share home and ancestor skill dirs.
-const FINGERPRINT_REUSE: Duration = Duration::from_secs(5);
+const FINGERPRINT_REUSE: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(30)
+};
 const FINGERPRINT_CAPACITY: usize = 4096;
 
 pub fn fingerprint(dirs: &[PathBuf]) -> u64 {
