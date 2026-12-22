@@ -1,12 +1,10 @@
 import { useSyncExternalStore } from 'react'
 import { One } from 'one'
 import { dismissKeyboard } from '../keyboardControl'
-import type { FeedEntry } from '~/features/tm/feed/model'
 
 // the open Duo shows the feed as a row of cards over the tab in front instead of a
-// tab of its own. `hosted` is whether the window has that place for it, and
-// `entry` the card it opens on.
-export type FeedPanelState = { hosted: boolean; open: boolean; entry?: FeedEntry }
+// tab of its own. `hosted` is whether the window has that place for it.
+export type FeedPanelState = { hosted: boolean; open: boolean }
 
 let state: FeedPanelState = { hosted: false, open: false }
 const listeners = new Set<() => void>()
@@ -27,13 +25,9 @@ export function setFeedPanelHosted(hosted: boolean) {
   if (state.hosted !== hosted) write({ hosted, open: false })
 }
 
-export function feedPanelHosted() {
-  return state.hosted
-}
-
-export function openFeedPanel(entry?: FeedEntry) {
+export function openFeedPanel() {
   dismissKeyboard()
-  write({ hosted: state.hosted, open: true, entry })
+  write({ hosted: state.hosted, open: true })
 }
 
 export function showFeedPanel() {

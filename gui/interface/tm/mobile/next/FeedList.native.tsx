@@ -2,7 +2,7 @@ import { One, style, systemColor, useHeaderHeight, useSafeAreaInsets, useWindowS
 import * as UI from 'one/ui'
 import { iOS } from 'one/ios'
 import { Values } from 'one/values'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { downloadOrShareItem } from '~/features/share/shareDownload'
 import { useHoldFeedSession } from '~/features/tm/feed/focus'
 import { useFeedCleared } from '~/features/tm/feed/cleared'
@@ -380,7 +380,14 @@ export const FeedCardRow = memo(function FeedCardRow({ active = true, onAll }: {
   const coverDisplay = useCoverDisplay()
   const scroller = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
-  useLayoutEffect(() => setWidth(scroller.current?.clientWidth ?? 0), [cardWidth])
+  // reading the width here would lay the whole page out twice as the phone folds.
+  useEffect(() => {
+    const node = scroller.current
+    if (!node) return
+    const observer = new ResizeObserver(([entry]) => entry && setWidth(entry.target.clientWidth))
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
   // keep a full card beyond the trailing edge and retain each viewer once reached.
   const [revealed, setRevealed] = useState(0)
   const faceCount = (offset: number) => Math.ceil((width + offset) / stride) + 1

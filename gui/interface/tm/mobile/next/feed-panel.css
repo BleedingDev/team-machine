@@ -34,6 +34,22 @@
   pointer-events: none;
 }
 
+.tm-feed-panel-newest {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+
+.tm-feed-panel-newest[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .tm-feed-panel[data-closing] .tm-feed-panel-row {
   animation: tm-feed-panel-out 180ms ease-in forwards;
 }

@@ -901,6 +901,13 @@ pub(crate) enum BackgroundAcquire {
     Denied(BackgroundDenial),
 }
 
+fn quiet_starting(state: &WindowState, policy: &MachinePolicy, now: u64) -> bool {
+    state.pending.iter().any(|entry| {
+        entry.queued_quiet(policy, now)
+            && (entry.noise_wait || !quiet_is_draining(state, entry, policy))
+    })
+}
+
 fn background_denial(
     state: &WindowState,
     policy: &MachinePolicy,
@@ -909,16 +916,20 @@ fn background_denial(
     mode: BackgroundMode,
 ) -> Option<BackgroundDenial> {
     let capped = !matches!(mode, BackgroundMode::Light | BackgroundMode::Scheduled);
-    // scheduled hooks apply their own scripted quiet-defer/maintenance gate; let
-    // them through while quiet waiters are only draining behind a held heavy job,
+    // scheduled hooks and cleanup children apply their own quiet gate; let them
+    // through while quiet waiters are only draining behind a held heavy job,
     // while keeping full exclusion during held quiet grants and active sampling.
-    let allow_during_heavy_drain = matches!(mode, BackgroundMode::Scheduled);
-    let blocked_by_pending_quiet = state.pending.iter().any(|entry| {
-        entry.queued_quiet(policy, now)
-            && (!allow_during_heavy_drain
-                || entry.noise_wait
-                || !quiet_is_draining(state, entry, policy))
-    });
+    let blocked_by_pending_quiet = if matches!(
+        mode,
+        BackgroundMode::Scheduled | BackgroundMode::Child { .. }
+    ) {
+        quiet_starting(state, policy, now)
+    } else {
+        state
+            .pending
+            .iter()
+            .any(|entry| entry.queued_quiet(policy, now))
+    };
     if heavy_quiet_wait(state, now).is_some()
         || blocked_by_pending_quiet
         || (capped
@@ -2350,6 +2361,18 @@ pub(crate) fn quiet_active() -> bool {
 pub(crate) fn quiet_held() -> bool {
     recover_quiet_pause();
     snapshot().is_ok_and(|state| state.grants.iter().any(WindowEntry::quiet_barrier))
+}
+
+/// a quiet run is held or next to start, not one still waiting behind a heavy job.
+pub(crate) fn quiet_held_or_starting() -> bool {
+    recover_quiet_pause();
+    let Ok(policy) = configured_local_policy() else {
+        return quiet_active();
+    };
+    let now = crate::events::now_ms();
+    snapshot().is_ok_and(|state| {
+        heavy_quiet_wait(&state, now).is_some() || quiet_starting(&state, &policy, now)
+    })
 }
 
 pub(crate) fn quiet_launch_blocker(owners: &[String]) -> Option<String> {

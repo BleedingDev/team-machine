@@ -1779,8 +1779,24 @@ const OverviewScreenContent = memo(function OverviewScreenContent({
   const [columnVisibility, setColumnVisibility] = useState<SplitVisibility>(restingVisibility)
   const handleColumnVisibility = useStableCallback((next: SplitVisibility) => {
     // folded, the split shows one column and reports the other as hidden
-    if (detailShown) setColumnVisibility(next === 'detailOnly' && !wide ? 'automatic' : next)
+    if (!detailShown) return
+    if (next === 'detailOnly') listHiddenAt.current = Date.now()
+    setColumnVisibility(next === 'detailOnly' && !wide ? 'automatic' : next)
   })
+  // folding the Duo hides the list too. with the app away, or leaving as the
+  // Duo closes, that report reads as a tap on the toggle, so coming back undoes it.
+  const listHiddenAt = useRef(0)
+  const restoreList = useStableCallback(() => setColumnVisibility(restingVisibility))
+  useEffect(() => {
+    let leftAt = Infinity
+    return One.AppState.subscribe((state) => {
+      if (state !== 'active') leftAt = Math.min(leftAt, Date.now())
+      else {
+        if (listHiddenAt.current > leftAt - FOLD_LEAVE_MS) restoreList()
+        leftAt = Infinity
+      }
+    })
+  }, [restoreList])
   useLayoutEffect(() => setColumnVisibility(restingVisibility), [detailShown, restingVisibility, wideChatSessionId])
   // upright, anything but automatic is the list open over the chat.
   const listOverChat = !wide && detailShown && columnVisibility !== 'automatic'
@@ -2508,6 +2524,8 @@ const DEMO_BANNER_INSET = 46
 const DEMO_PAIR_BUTTON = { buttonStyle: 'borderedProminent', controlSize: 'small', tint: systemColor.systemBlue } as const
 const DEMO_EXIT_BUTTON = { buttonStyle: 'plain', controlSize: 'small', foregroundStyle: systemColor.secondaryLabel } as const
 
+// how long after hiding the list a closing Duo can take to send the app away
+const FOLD_LEAVE_MS = 1500
 type SplitVisibility = NonNullable<ComponentProps<typeof Swift.NavigationSplitView>['columnVisibility']>
 // a menu trigger hosted in the shell's toolbar, square like the system's own items.
 // the native sidebar's selected cell: secondarySystemFill in a rounded rect

@@ -24,6 +24,7 @@ import {
   THROW_CORNER,
   THROW_EDGE,
   THROW_EDGE_HEIGHT,
+  MINI_MARGIN,
   computeTuckedSlotTarget,
   deckExpandedFrame,
   DECK_SHEET_RADIUS,
@@ -130,6 +131,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   instanceKey,
   screen,
   dockInsets,
+  beside,
   pos,
   stackCount = 1,
   stackDepth = 0,
@@ -202,7 +204,7 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   const scheme = useSystemScheme()
   const dark = scheme === 'dark' ? 1 : 0
   const { color12 } = themes[scheme]
-  const ef = useMemo(() => deckExpandedFrame(screen, dockInsets), [screen, dockInsets])
+  const ef = useMemo(() => deckExpandedFrame(screen, dockInsets, beside), [screen, dockInsets, beside])
   const expandedTitle = bandTitle ?? compactTitle
   const headerH = expandedTitle ? deckHeaderHeight(screen) : 0
   const frameTop = ef.y - headerH
@@ -215,6 +217,9 @@ export const FloatingPipCard = memo(function FloatingPipCard({
   const miniHeight = Math.min(frameH * miniScale, MINI_H)
   const bodyCutoff = frameH - miniHeight / miniScale
   const dockIconSize = deckActionsCompact(screen) ? 26 : 15 / miniScale
+  // the docked card's buttons are a thin strip a thumb lands low on, so their
+  // touch area runs on through the gap under the card.
+  const dockReach = MINI_MARGIN / miniScale
   const dismissRegions = useMemo(
     () => [
       { top: 0, left: dockInsets.left, width: screen.w - dockInsets.left - dockInsets.right, height: frameTop },
@@ -1412,9 +1417,9 @@ export const FloatingPipCard = memo(function FloatingPipCard({
       className="tm-pip-host"
       style={{ zIndex: baseZ - stackDepth, pointerEvents: returning ? 'none' : undefined }}
       motion={motion.dropped}
-      aria-modal={!minimized && stackActive}
+      aria-modal={!beside && !minimized && stackActive}
     >
-      {stackActive && !minimized
+      {stackActive && !minimized && !beside
         ? dismissRegions.map((region, index) => (
             <div
               key={index}
@@ -1511,11 +1516,11 @@ export const FloatingPipCard = memo(function FloatingPipCard({
                       motion={motion.compactBand}
                       aria-hidden={!minimized}
                     >
-                      <div className="tm-pip-dock-action" role="button" aria-label={onPrevious ? 'Next floating card' : 'Expand floating card'} onClick={onPrevious ?? expandFromTap}>
+                      <div className="tm-pip-dock-action" style={{ '--one-hit-slop-bottom': `${dockReach}px` }} role="button" aria-label={onPrevious ? 'Next floating card' : 'Expand floating card'} onClick={onPrevious ?? expandFromTap}>
                         {onPrevious ? <ChevronLeft size={dockIconSize} color={color12} /> : <ChevronUp size={dockIconSize} color={color12} />}
                       </div>
                       <div className="tm-pip-dock-divider" aria-hidden />
-                      <PipDockClose label={closeLabel} onClose={close} onCloseAll={onCloseAll} live={minimized} color={color12} size={dockIconSize} />
+                      <PipDockClose label={closeLabel} onClose={close} onCloseAll={onCloseAll} live={minimized} color={color12} size={dockIconSize} reach={dockReach} />
                     </div>
                   </div>
                   {/* keep the composer's keyboard geometry in screen coordinates. */}

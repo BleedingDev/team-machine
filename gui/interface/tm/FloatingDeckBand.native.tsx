@@ -26,6 +26,7 @@ import {
   DECK_COMPOSER_SIDE_INSET,
   deckExpandedFrame,
   sharedItemReply,
+  type CardSide,
   type FloatingPipStackPosition,
   type PipDeckActions,
 } from './floatingPipStack'
@@ -40,6 +41,7 @@ export const PipDeckHiddenContext = createContext(false)
 export const FloatingDeckBand = memo(function FloatingDeckBand({
   screen,
   dockInsets,
+  beside,
   pos,
   stackKey,
   stackCount,
@@ -52,6 +54,7 @@ export const FloatingDeckBand = memo(function FloatingDeckBand({
 }: {
   screen: Screen
   dockInsets: Insets
+  beside?: CardSide
   pos: FloatingPipStackPosition
   stackKey: number
   stackCount: number
@@ -63,7 +66,7 @@ export const FloatingDeckBand = memo(function FloatingDeckBand({
   cardId: string
 }) {
   const commands = useTeamMachineCommands()
-  const ef = useMemo(() => deckExpandedFrame(screen, dockInsets), [screen, dockInsets])
+  const ef = useMemo(() => deckExpandedFrame(screen, dockInsets, beside), [screen, dockInsets, beside])
   const closeCard = useCallback(() => onArchive(cardId, false), [onArchive, cardId])
   // sideways throws page the deck; the X runs the drop. no downward throw.
   const { rowPan, archive: close } = useFloatingPipRow({
@@ -294,9 +297,9 @@ export const FloatingDeckBand = memo(function FloatingDeckBand({
           morphProgress={effectiveMorph}
           // inside the card, at the bottom of its content (see DECK_COMPOSER_CARD_INSET).
           lift={screen.h - (ef.y + ef.h) + DECK_COMPOSER_CARD_INSET}
-          sideInset={DECK_COMPOSER_SIDE_INSET}
-          frameLeftInset={dockInsets.left}
-          frameRightInset={dockInsets.right}
+          sideInset={beside ? DECK_COMPOSER_CARD_INSET : DECK_COMPOSER_SIDE_INSET}
+          frameLeftInset={beside ? ef.x : dockInsets.left}
+          frameRightInset={beside ? screen.w - ef.x - ef.w : dockInsets.right}
           sessionId={actions.replyOnly ? cardId : chatSessionId}
           session={reply ? undefined : chatSession}
           replyReady={actions.replyReady}

@@ -7,6 +7,7 @@ import type { FloatingPipStackProps } from './floatingPipStack'
 import { AssistantMarkdown } from './mobile/ChatMarkdown'
 import { relativeTime } from './textUtils'
 import { useSharesByIds } from '~/features/share/useShare'
+import { useZeroScrollActivity } from '~/features/tm/zero/scrollUpdates'
 import { AttachmentGallery, AttachmentGroupView } from './AttachmentGroupView'
 import { buildAttachmentFeedGroups } from './sessionAttachments'
 import { shareIsImage } from './shareMedia'
@@ -55,8 +56,13 @@ export const ShareMessage = memo(function ShareMessage({ entry, bottomInset, top
   bottomInset: number
   topInset?: number
 }) {
+  const trackScroll = useZeroScrollActivity(true)
   return (
-    <div {...shareScroll} data-testid={`feed-pip:${entry.key}`}>
+    <div
+      {...shareScroll}
+      onScroll={() => trackScroll('scroll')}
+      data-testid={`feed-pip:${entry.key}`}
+    >
       <ShareDecision question={entry.question} />
       <ShareCaption entry={entry} topInset={entry.question ? 0 : topInset} bottomInset={bottomInset} />
     </div>

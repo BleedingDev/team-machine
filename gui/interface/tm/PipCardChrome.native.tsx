@@ -157,6 +157,7 @@ export function PipDockClose({
   live,
   color,
   size,
+  reach,
 }: {
   label: string
   onClose: () => void
@@ -164,6 +165,7 @@ export function PipDockClose({
   live: boolean
   color: string
   size: number
+  reach: number
 }) {
   const handleLongPressCloseAll = useStableCallback(() => onCloseAll?.())
   const hasCloseAll = !!onCloseAll
@@ -177,6 +179,7 @@ export function PipDockClose({
       ref={hold}
       className="tm-pip-dock-action"
       data-one-id="pip-dock-close"
+      style={{ '--one-hit-slop-bottom': `${reach}px`, '--one-hit-slop-right': `${reach / 2}px` }}
       role="button"
       aria-label={label}
       aria-description={onCloseAll ? 'Hold to close every card' : undefined}

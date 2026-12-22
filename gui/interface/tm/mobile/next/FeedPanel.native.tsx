@@ -8,6 +8,7 @@ import { isFeedCleared, type FeedEntry } from '~/features/tm/feed/model'
 import { setFeedPinned } from '~/features/tm/feed/pins'
 import { clearFeedEntry, saveFeedEntry, useFeedState } from '~/features/tm/feed/useFeed'
 import { useTeamMachineConnectionValue } from '~/features/tm/store'
+import { cancelScrollUpdate, deferWhileScrolling } from '~/features/tm/zero/scrollUpdates'
 import { useSites } from '~/features/site/useSite'
 import { openExternalUrl } from '~/interface/platform/siteActions'
 import { displayPath } from '../../displayPath'
@@ -24,6 +25,8 @@ import { useNowTick } from '../../useNowTick'
 import { useShareQuickLook } from '../../useShareQuickLook.native'
 import type { ShellTab } from '../../workspace/sections'
 import { useIsTabActive } from '../../workspace/workspaceSignals'
+import { WorkspaceGlassButton } from '~/ui/WorkspaceGlass'
+import { scheduleWhenIdle } from '~/interface/platform/scheduleWhenIdle'
 import { closeFeedPanel, useFeedPanel } from './feedPanelState'
 import { openFocusedChat } from './openFocusedChat'
 import './feed-panel.css'
@@ -38,6 +41,8 @@ const ENTER_MS = 380
 const CLOSE_MS = 180
 const BLUR_INTENSITY = 60
 const LIMIT = 60
+// cards built ahead on each side of the ones in view
+const AHEAD = 5
 // the cards run to the window's edges, under the side bar
 const UNDER_BARS = { ignoresSafeAreaWithSafeAreaRegions: 'container' } as const
 const BLUR_FILL = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const
@@ -49,7 +54,6 @@ export const FeedPanel = memo(function FeedPanel({ tab }: { tab: ShellTab }) {
   const active = useIsTabActive(tab)
   const panel = useFeedPanel()
   const open = panel.open && active
-  const { entry } = panel
   const shown = useRef(false)
   useEffect(() => {
     if (shown.current && !active) closeFeedPanel()
@@ -62,7 +66,7 @@ export const FeedPanel = memo(function FeedPanel({ tab }: { tab: ShellTab }) {
     const timer = setTimeout(() => setMounted(false), CLOSE_MS)
     return () => clearTimeout(timer)
   }, [mounted, open])
-  return mounted ? <FeedPanelRow closing={!open} opened={entry} /> : null
+  return mounted ? <FeedPanelRow closing={!open} /> : null
 })
 
 // apple's blur loses its blur while it is partly transparent, so its strength
@@ -86,7 +90,22 @@ function PanelBlur({ shown }: { shown: boolean }) {
   return <UI.Blur tint="systemThinMaterial" intensity={intensity} style={BLUR_FILL} />
 }
 
-function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntry }) {
+// the row keeps the order it opened in. a card shared meanwhile joins at the left,
+// one from before the oldest card at the right, and a cleared one leaves.
+function holdOrder(held: readonly string[], feed: readonly FeedEntry[]) {
+  const byKey = new Map(feed.map((entry) => [entry.key, entry]))
+  const kept = held.filter((key) => byKey.has(key))
+  const oldest = Math.min(...kept.map((key) => byKey.get(key)!.timestamp))
+  const known = new Set(kept)
+  const added = feed.slice(0, LIMIT).filter((entry) => !known.has(entry.key))
+  return [
+    ...added.filter((entry) => entry.timestamp > oldest).map((entry) => entry.key),
+    ...kept,
+    ...added.filter((entry) => entry.timestamp <= oldest).map((entry) => entry.key),
+  ]
+}
+
+function FeedPanelRow({ closing }: { closing: boolean }) {
   const { entries, loaded } = useFeedState()
   const cleared = useFeedCleared()
   const now = useNowTick(30_000, true)
@@ -99,24 +118,51 @@ function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntr
     () => ({ width: CARD_W, headerH: DECK_HEADER_H, bodyH: height - DECK_HEADER_H - DECK_ACTIONS_H, compact: false }),
     [height],
   )
-  // what needs you leads, then the newest. a card opened from elsewhere shows
-  // even when it was cleared or is older than the feed reaches.
-  const shown = useMemo(() => {
-    const live = entries.filter((entry) => !isFeedCleared(entry, cleared) || entry.key === opened?.key)
+  // what needs you leads, then the newest.
+  const feed = useMemo(() => {
+    const live = entries.filter((entry) => !isFeedCleared(entry, cleared))
     const needs = filterFeedEntries(live, cleared, 'needs-you')
     const needed = new Set(needs.map((entry) => entry.key))
-    const ordered = [...needs, ...live.filter((entry) => !needed.has(entry.key))].slice(0, LIMIT)
-    return opened && !ordered.some((entry) => entry.key === opened.key) ? [opened, ...ordered] : ordered
-  }, [cleared, entries, opened])
+    return [...needs, ...live.filter((entry) => !needed.has(entry.key))]
+  }, [cleared, entries])
+  // cards join only while the row is at rest, so they never move it under a finger.
+  const [moving, setMoving] = useState(false)
+  const [order, setOrder] = useState<readonly string[]>([])
+  if (loaded && !moving) {
+    const next = holdOrder(order, feed)
+    if (next.length !== order.length || next.some((key, index) => key !== order[index])) setOrder(next)
+  }
+  const shown = useMemo(() => {
+    const byKey = new Map(feed.map((entry) => [entry.key, entry]))
+    return order.flatMap((key) => byKey.get(key) ?? [])
+  }, [feed, order])
   const stride = CARD_W + CARD_GAP
-  const target = opened ? Math.max(0, shown.findIndex((entry) => entry.key === opened.key)) : 0
-  const targetRef = useRef(target)
-  targetRef.current = target
-  const [first, setFirst] = useState(target)
+  const visible = Math.ceil((frame.width - insets.left) / stride) + 1
+  const [built, setBuilt] = useState<ReadonlySet<string>>(new Set())
+  const inView = (left: number, margin: number) => {
+    const first = Math.max(0, Math.floor(left / stride))
+    return shown.slice(Math.max(0, first - margin), first + visible + margin).map((entry) => entry.key)
+  }
+  const buildInView = (left: number) => {
+    const keys = inView(left, 1)
+    setBuilt((prev) => (keys.every((key) => prev.has(key)) ? prev : new Set([...prev, ...keys])))
+  }
+  const [away, setAway] = useState(false)
+  const placed = useRef(shown)
+  // the card at the left edge, or the next one still here, stays where it was.
   useLayoutEffect(() => {
-    if (row.current) row.current.scrollLeft = targetRef.current * stride
-    setFirst(targetRef.current)
-  }, [opened?.key, stride])
+    const before = placed.current
+    placed.current = shown
+    const node = row.current
+    if (!node || (before === shown && built.size)) return
+    if (before.length === 0) return buildInView(node.scrollLeft)
+    const edge = Math.min(before.length - 1, Math.max(0, Math.floor(node.scrollLeft / stride)))
+    const at = new Map(shown.map((entry, index) => [entry.key, index]))
+    const anchor = before.slice(edge).findIndex((entry) => at.has(entry.key))
+    const shift = anchor < 0 ? 0 : at.get(before[edge + anchor].key)! - edge
+    if (shift) node.scrollLeft += shift * stride
+    buildInView(node.scrollLeft)
+  }, [shown, stride])
   // building the cards takes several frames, so they build unseen and the
   // motion starts once they are on screen.
   const [ready, setReady] = useState(false)
@@ -133,7 +179,32 @@ function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntr
     })
     return () => cancelAnimationFrame(frame)
   }, [])
-  const visible = Math.ceil((frame.width - insets.left) / stride) + 1
+  // building a card takes longer than a frame, so the ones to come are built one
+  // by one while the row is still, and pages load only then.
+  const [paged, setPaged] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    if (moving || !settled || !row.current) return
+    const left = row.current.scrollLeft
+    const keys = inView(left, 1)
+    if (keys.length !== paged.size || keys.some((key) => !paged.has(key))) setPaged(new Set(keys))
+    // the first cards stay built for the way back to the newest.
+    const near = [...new Set([...inView(left, AHEAD), ...inView(0, 1)])]
+    const kept = near.filter((key) => built.has(key))
+    const centre = near.indexOf(keys[keys.length >> 1])
+    const missing = near
+      .filter((key) => !built.has(key))
+      .sort((a, b) => Math.abs(near.indexOf(a) - centre) - Math.abs(near.indexOf(b) - centre))
+    if (!missing.length && kept.length === built.size) return
+    const build = () => setBuilt(new Set([...kept, ...missing.slice(0, 1)]))
+    // a card being read scrolls too, and building beside it would drop its frames.
+    const cancel = scheduleWhenIdle(() => {
+      if (!deferWhileScrolling(build)) build()
+    })
+    return () => {
+      cancel()
+      cancelScrollUpdate(build)
+    }
+  }, [built, moving, paged, settled, shown])
   return (
     <div className="tm-feed-panel" data-ready={ready || undefined} data-closing={closing || undefined} data-testid="feed-panel">
       <PipCardFaceContext.Provider value={face}>
@@ -166,9 +237,12 @@ function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntr
               if (event.target === event.currentTarget) closeFeedPanel()
             }}
             onScroll={(event) => {
-              const next = Math.max(0, Math.floor(event.currentTarget.scrollLeft / stride))
-              if (next !== first) setFirst(next)
+              const left = event.currentTarget.scrollLeft
+              buildInView(left)
+              setAway(left > EDGE)
+              setMoving(true)
             }}
+            onScrollEnd={() => setMoving(false)}
           >
             {shown.map((entry, index) => (
               <div
@@ -179,11 +253,11 @@ function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntr
                   height,
                   borderRadius: DECK_SHEET_RADIUS,
                   boxShadow: pipTileShadow(1),
-                  animationDelay: `${Math.min(Math.max(index - target, 0), 5) * STAGGER_MS}ms`,
+                  animationDelay: `${Math.min(index, 5) * STAGGER_MS}ms`,
                 }}
               >
-                {index >= first - 1 && index <= first + visible ? (
-                  <FeedPanelCard entry={entry} time={relativeTime(entry.timestamp, now)} settled={settled} />
+                {built.has(entry.key) ? (
+                  <FeedPanelCard entry={entry} time={relativeTime(entry.timestamp, now)} paged={paged.has(entry.key)} />
                 ) : null}
               </div>
             ))}
@@ -196,13 +270,27 @@ function FeedPanelRow({ closing, opened }: { closing: boolean; opened?: FeedEntr
               />
             ) : null}
           </div>
+          <div className="tm-feed-panel-newest" data-shown={away || undefined} style={{ left: insets.left + EDGE }}>
+            <WorkspaceGlassButton
+              testID="feed-panel-newest"
+              label="Back to newest"
+              systemImage="chevron.left"
+              size={44}
+              onPress={() => {
+                buildInView(0)
+                row.current?.scrollTo({ left: 0, behavior: 'smooth' })
+              }}
+            >
+              {null}
+            </WorkspaceGlassButton>
+          </div>
         </Swift.NavigationStack>
       </PipCardFaceContext.Provider>
     </div>
   )
 }
 
-const FeedPanelCard = memo(function FeedPanelCard({ entry, time, settled }: { entry: FeedEntry; time: string; settled: boolean }) {
+const FeedPanelCard = memo(function FeedPanelCard({ entry, time, paged }: { entry: FeedEntry; time: string; paged: boolean }) {
   const connection = useTeamMachineConnectionValue()
   const item = entry.share
   const web = shareFloatingSurface(item) === 'web'
@@ -216,7 +304,7 @@ const FeedPanelCard = memo(function FeedPanelCard({ entry, time, settled }: { en
   const words = [entry.question?.title, entry.question?.body || entry.body].filter(Boolean).join('\n\n')
   const copyText = (url ?? (item ? displayPath(item.path) : words))?.trim()
   const sessionId = entry.sessionId?.trim()
-  const page = web && settled && resolved?.site ? (
+  const page = web && paged && resolved?.site ? (
     <MiniWebView
       url={item?.url || resolved.site.url}
       proxyUrl={resolved.proxyUrl}

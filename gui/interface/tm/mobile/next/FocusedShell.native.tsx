@@ -252,7 +252,7 @@ const FocusedShellChrome = memo(function FocusedShellChrome({
   // a phone's feed is the dock's Home pane; a split window keeps the Feed tab
   const [dockRaise, setDockRaise] = useState<{ id: DockId }>()
   const openFeed = useMemo(
-    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : feedInPanel ? () => openFeedPanel() : besideList ? () => void router.navigate('/feed') : undefined),
+    () => (sheetDock ? () => setDockRaise({ id: 'home' }) : feedInPanel ? openFeedPanel : besideList ? () => void router.navigate('/feed') : undefined),
     [besideList, feedInPanel, router, sheetDock],
   )
   const [shellMenu, setShellMenu] = useState<ShellMenu>()

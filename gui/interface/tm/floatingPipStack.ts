@@ -61,8 +61,22 @@ export const DECK_HEADER_COMPACT_H = 40
 export function deckHeaderHeight(screen: Screen) {
   return deckActionsCompact(screen) ? DECK_HEADER_COMPACT_H : DECK_HEADER_H
 }
-export function deckExpandedFrame(screen: Screen, insets: Insets): Rect {
+// the open Duo has room for the app beside an open card, so the card keeps the
+// feed's narrower shape against the edge it is docked on.
+export const BESIDE_CARD_W = 340
+const BESIDE_MARGIN = 16
+export type CardSide = 'left' | 'right'
+export function deckExpandedFrame(screen: Screen, insets: Insets, beside?: CardSide): Rect {
   const bottom = insets.safeBottom ?? insets.bottom
+  if (beside) {
+    const y = Math.max(insets.safeTop ?? insets.top, BESIDE_MARGIN) + deckHeaderHeight(screen)
+    return {
+      x: beside === 'left' ? insets.left + MINI_MARGIN : screen.w - insets.right - MINI_MARGIN - BESIDE_CARD_W,
+      y,
+      w: BESIDE_CARD_W,
+      h: screen.h - y - deckActionsHeight(screen) - deckSheetFoot(screen) - Math.max(bottom, BESIDE_MARGIN),
+    }
+  }
   // the Duo's cover display keeps its status and tabs in a side rail, with no
   // bar above or below, so its card takes the whole height beside the rail.
   if (screen.w < screen.h && (insets.left > 0 || insets.right > 0)) {
@@ -474,6 +488,8 @@ export type PipDeckActions = {
 export type FloatingPipStackProps = {
   screen: Screen
   dockInsets: Insets
+  // the edge an open card sits against on the open Duo, leaving the app usable beside it.
+  beside?: CardSide
   pos: FloatingPipStackPosition
   onArchive: () => void
   onClose: () => void

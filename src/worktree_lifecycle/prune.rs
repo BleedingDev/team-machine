@@ -401,7 +401,7 @@ fn run_mode(
         // quantum per pass cannot keep up with a volume archiving several large worktrees an hour.
         if state.queue.is_empty()
             && cleanup_remaining > 0
-            && !crate::windows::quiet_active()
+            && !crate::windows::quiet_held_or_starting()
             && deadline.saturating_duration_since(Instant::now()) >= MIN_SCHEDULED_DRAIN_BUDGET
         {
             let mut rest = Vec::new();
@@ -436,7 +436,7 @@ fn run_mode(
             break;
         }
         // git status and fetch under a unit cost cores a measurement must not share.
-        if !manual && crate::windows::quiet_active() {
+        if !manual && crate::windows::quiet_held_or_starting() {
             break;
         }
         if state
