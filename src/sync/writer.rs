@@ -5154,40 +5154,40 @@ impl SyncWriter {
     }
 }
 
-/// The sessions an upsert's rows belong to. `session` rows name theirs by
-/// their key, timeline rows by `session_id`; every other table belongs to no
-/// session a move touches. The roster keys by the session id exactly like the
-/// session table, so a move covers both rows together.
-fn upsert_session_ids<'a>(rows: &'a Upsert<'_>) -> impl Iterator<Item = &'a str> {
-    let column = if rows.table == "session" || rows.table == "session_roster" {
-        Some(rows.key)
-    } else if matches!(
-        rows.table,
-        "message" | "transcript_part" | "turn" | "summary_chunk"
-    ) {
-        Some("session_id")
-    } else {
-        None
+/// Whether an upsert carries rows this machine holds for a session `moved` matches.
+/// `session` and `session_roster` rows name their session by their key, timeline
+/// rows by `session_id`; every other table belongs to no session a move touches.
+/// A row naming another machine is its owner's live copy, not one a move leaves here.
+fn upsert_holds_moved_session(rows: &Upsert<'_>, moved: fn(&str) -> bool) -> bool {
+    let column = match rows.table {
+        "session" | "session_roster" => rows.key,
+        "message" | "transcript_part" | "turn" | "summary_chunk" => "session_id",
+        _ => return false,
     };
-    rows.rows
-        .iter()
-        .flat_map(|row| row.iter())
-        .filter(move |(name, _)| Some(*name) == column)
-        .filter_map(|(_, value)| value.as_str())
+    rows.rows.iter().any(|row| {
+        let value = |name: &str| {
+            row.iter()
+                .find(|(column, _)| *column == name)
+                .and_then(|(_, value)| value.as_str())
+        };
+        value(column).is_some_and(moved)
+            && value("machine_id").is_none_or(|owner| {
+                crate::machine::this_machine_id().is_none_or(|this_machine| this_machine == owner)
+            })
+    })
 }
 
 /// Whether an upsert carries rows for a session whose move has not landed.
 /// Any match withholds the whole upsert: mirrors project one session per call,
 /// and the safe direction is to keep a row local.
 fn upsert_session_withheld(rows: &Upsert<'_>) -> bool {
-    upsert_session_ids(rows).any(crate::session_move::cloud_publish_withheld)
+    upsert_holds_moved_session(rows, crate::session_move::cloud_publish_withheld)
 }
 
-/// Whether an upsert carries rows for a session this machine finalized away.
-/// Those rows belong to the target now: they reach neither the cloud nor the
-/// local store.
+/// Whether an upsert carries this machine's rows for a session it finalized away.
+/// The target owns the session now: they reach neither the cloud nor the local store.
 fn upsert_session_retired(rows: &Upsert<'_>) -> bool {
-    upsert_session_ids(rows).any(crate::session_move::is_retired)
+    upsert_holds_moved_session(rows, crate::session_move::is_retired)
 }
 
 fn sqlite_value(value: Value) -> SqlValue {

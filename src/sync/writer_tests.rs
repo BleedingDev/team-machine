@@ -1994,3 +1994,26 @@ async fn plugin_values_reach_every_machine_and_the_newest_publish_wins() {
         _ = checks => {}
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_moved_away_shows_from_its_new_machine_only() {
+    let mut env = crate::test_env::EnvGuard::new();
+    let home = TempDir::new().unwrap();
+    env.set_var("TM_HOME", home.path());
+    let moves = home.path().join("moves");
+    std::fs::create_dir(&moves).unwrap();
+    std::fs::write(moves.join("p-moved.retired"), "mc-target").unwrap();
+
+    let store = Store::open();
+    let mut record = roster_record("p-moved", home.path().join("unused.jsonl"));
+    record.machine_id = crate::machine::this_machine_id();
+    store.writer.write_session_upsert(&record).await;
+    assert!(store.ids("SELECT id FROM session").await.is_empty());
+
+    record.machine_id = Some("mc-target".into());
+    store.writer.write_session_upsert(&record).await;
+    for table in ["session", "session_roster"] {
+        let owners = store.ids(&format!("SELECT machine_id FROM {table}")).await;
+        assert_eq!(owners, ["mc-target"], "{table}");
+    }
+}

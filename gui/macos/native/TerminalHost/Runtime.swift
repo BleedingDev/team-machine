@@ -130,6 +130,8 @@ final class GhosttyRuntime {
       "grapheme-width-method = unicode",
       "cursor-style = block",
       "cursor-style-blink = true",
+      // agents draw for a dark screen; on a light one their white and pastel text would vanish
+      "minimum-contrast = 3",
       "clipboard-read = deny",
       "clipboard-write = deny",
       "copy-on-select = false",
