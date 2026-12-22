@@ -208,6 +208,14 @@ pub(crate) fn scan_subtree_indexed(
     if let Some(lane) = git_lane(dir) {
         if let Some(key) = cloud_key(&lane) {
             refresh_cloud_lane(dir, &key, false);
+            if has_warm_task_cache(dir) {
+                return select_subtree_entries(
+                    scan_complete_entries(dir, None)?,
+                    root,
+                    include_root,
+                    include_terminal,
+                );
+            }
             return indexed_read_subtree(
                 &lane,
                 "cloud",
@@ -252,17 +260,60 @@ pub(crate) fn scan_subtree_indexed(
             },
         );
     }
-    let filter = TaskFilter {
-        bodies: false,
-        ..TaskFilter::everything()
-    };
-    let records = scan_complete_matching(dir, None, &filter)?;
-    Ok(select_subtree_records(
-        records,
+    select_subtree_entries(
+        scan_complete_entries(dir, None)?,
         root,
         include_root,
         include_terminal,
-    ))
+    )
+}
+
+fn select_subtree_entries(
+    entries: Vec<MirrorEntry>,
+    root: &str,
+    include_root: bool,
+    include_terminal: bool,
+) -> Result<(Vec<TaskRecord>, BTreeSet<String>)> {
+    let mut terminal = BTreeSet::new();
+    let mut root_entry = None;
+    let mut children: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if entry.status().is_terminal() {
+            terminal.insert(entry.id().to_owned());
+        }
+        if include_root && entry.id() == root {
+            root_entry = Some(idx);
+            continue;
+        }
+        children.entry(entry.parent_id()).or_default().push(idx);
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::from([root]);
+    let mut pending: Vec<&str> = vec![root];
+    let mut wanted = Vec::new();
+    if let Some(idx) = root_entry {
+        wanted.push(idx);
+    }
+    while let Some(id) = pending.pop() {
+        if let Some(kids) = children.get(&Some(id)) {
+            for &idx in kids {
+                let kid = &entries[idx];
+                if seen.insert(kid.id()) {
+                    pending.push(kid.id());
+                    if include_terminal || !kid.status().is_terminal() {
+                        wanted.push(idx);
+                    }
+                }
+            }
+        }
+    }
+    let mut result = Vec::with_capacity(wanted.len());
+    for idx in wanted {
+        let mut record = Arc::unwrap_or_clone(entries[idx].materialize()?);
+        record.body.clear();
+        result.push(record);
+    }
+    result.sort_by(TaskRecord::cmp_newest_first);
+    Ok((result, terminal))
 }
 
 pub(super) fn select_subtree_records(
@@ -949,18 +1000,49 @@ pub(super) fn load_lane_read_index(
     Ok(entries)
 }
 
-pub(super) fn open_lane_index_writer(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    lane_read_phase(LaneReadPhase::OpeningIndexWriter);
-    let connection = rusqlite::Connection::open(path)?;
-    lane_read_phase(LaneReadPhase::SettingIndexJournalMode);
-    // cache updates are optional; another writer may save its own snapshot meanwhile.
-    connection.busy_timeout(Duration::ZERO)?;
-    let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    if mode != "wal" {
-        connection.pragma_update(None, "journal_mode", "WAL")?;
+fn is_corrupt_sqlite(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+fn remove_corrupt_lane_index(path: &Path, error: &rusqlite::Error) -> bool {
+    if !is_corrupt_sqlite(error) {
+        return false;
     }
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
-    Ok(connection)
+    tracing::warn!(
+        path = %path.display(),
+        %error,
+        "removing corrupt derived task read index so the next write rebuilds it"
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        let mut target = path.as_os_str().to_os_string();
+        target.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(target));
+    }
+    true
+}
+
+pub(super) fn open_lane_index_writer(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    let open = || -> rusqlite::Result<rusqlite::Connection> {
+        lane_read_phase(LaneReadPhase::OpeningIndexWriter);
+        let connection = rusqlite::Connection::open(path)?;
+        lane_read_phase(LaneReadPhase::SettingIndexJournalMode);
+        // cache updates are optional; another writer may save its own snapshot meanwhile.
+        connection.busy_timeout(Duration::ZERO)?;
+        let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if mode != "wal" {
+            connection.pragma_update(None, "journal_mode", "WAL")?;
+        }
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(connection)
+    };
+    match open() {
+        Ok(connection) => Ok(connection),
+        Err(error) if remove_corrupt_lane_index(path, &error) => open(),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn upgrade_lane_read_index(
@@ -1089,7 +1171,11 @@ pub(super) fn save_lane_read_index<'a>(
         }
         transaction.commit()
     };
-    let _ = write(connection);
+    if let Err(error) = write(connection)
+        && let Some(path) = connection.path().filter(|path| !path.is_empty())
+    {
+        remove_corrupt_lane_index(Path::new(path), &error);
+    }
 }
 
 pub(super) fn lane_input_hashes(dir: &Path, lane: &GitTaskLane) -> Result<BTreeMap<String, u64>> {
@@ -1275,7 +1361,13 @@ pub(super) fn indexed_read_subtree(
         .git_dir
         .join(format!("team-machine/task-read-index-{kind}.sqlite"));
     let stamp = format!("{LANE_READ_INDEX_VERSION} {reader}");
-    let mut meta = load_lane_entry_meta(&path, &stamp, reader).unwrap_or_default();
+    let mut meta = match load_lane_entry_meta(&path, &stamp, reader) {
+        Ok(meta) => meta,
+        Err(error) => {
+            remove_corrupt_lane_index(&path, &error);
+            BTreeMap::new()
+        }
+    };
     let stale: BTreeSet<String> = now
         .iter()
         .filter(|(id, hash)| meta.get(*id).map(|entry| entry.inputs) != Some(**hash))
@@ -1383,8 +1475,13 @@ pub(super) fn indexed_read_subtree(
             open_ids.push(id);
         }
     }
-    let mut loaded =
-        load_lane_records_by_ids(&path, &stamp, &open_ids, &closed_ids).unwrap_or_default();
+    let mut loaded = match load_lane_records_by_ids(&path, &stamp, &open_ids, &closed_ids) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            remove_corrupt_lane_index(&path, &error);
+            HashMap::new()
+        }
+    };
     let mut missing = BTreeSet::new();
     for id in open_ids.into_iter().chain(closed_ids) {
         if let Some(record) = loaded.remove(&id) {
@@ -1437,7 +1534,13 @@ pub(super) fn indexed_read(
         .git_dir
         .join(format!("team-machine/task-read-index-{kind}.sqlite"));
     let stamp = format!("{LANE_READ_INDEX_VERSION} {reader}");
-    let mut entries = load_lane_read_index(&path, &stamp, reader, filter).unwrap_or_default();
+    let mut entries = match load_lane_read_index(&path, &stamp, reader, filter) {
+        Ok(entries) => entries,
+        Err(error) => {
+            remove_corrupt_lane_index(&path, &error);
+            BTreeMap::new()
+        }
+    };
     let stale: BTreeSet<String> = now
         .iter()
         .filter(|(id, hash)| entries.get(*id).map(|entry| entry.inputs) != Some(**hash))
@@ -1512,4 +1615,72 @@ pub(super) fn indexed_read(
         );
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod read_index_tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_lane_read_index_is_replaced_on_next_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_dir = dir.path().join(".git");
+        let tm_dir = git_dir.join("team-machine");
+        let tasks_dir = tm_dir.join("tasks");
+        fs::create_dir_all(&tasks_dir).unwrap();
+        fs::write(
+            tasks_dir.join("t-open.md"),
+            "---\nid: t-open\ntitle: Open task\nstatus: open\n---\nbody\n",
+        )
+        .unwrap();
+        fs::write(
+            tasks_dir.join("t-done.md"),
+            "---\nid: t-done\ntitle: Done task\nstatus: done\n---\nbody\n",
+        )
+        .unwrap();
+
+        let index_path = tm_dir.join("task-read-index-cloud.sqlite");
+        fs::write(&index_path, b"not a valid sqlite database").unwrap();
+
+        let lane = GitTaskLane {
+            scope: TaskLaneScope::Project,
+            git_dir,
+            remote: None,
+        };
+        let filter = TaskFilter {
+            include_terminal: false,
+            bodies: false,
+            ..TaskFilter::everything()
+        };
+        let records = indexed_read(
+            &lane,
+            "cloud",
+            &filter,
+            || cache_file_hashes(&tasks_dir),
+            |only| {
+                let ids = only.map(|ids| Arc::new(ids.clone()));
+                let everything = TaskFilter {
+                    ids,
+                    ..TaskFilter::everything()
+                };
+                Ok((
+                    scan_complete_matching(&tasks_dir, None, &everything)?,
+                    false,
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, "t-open");
+
+        let reloaded = load_lane_read_index(
+            &index_path,
+            &format!("{LANE_READ_INDEX_VERSION} cloud"),
+            "cloud",
+            &filter,
+        )
+        .unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert!(reloaded["t-open"].record.is_some());
+    }
 }

@@ -594,6 +594,17 @@ pub(super) fn writable_task_lane(dir: &Path) -> Result<Option<GitTaskLane>> {
     Ok(lane)
 }
 
+pub(super) fn has_warm_task_cache(dir: &Path) -> bool {
+    listing_cache()
+        .lock()
+        .ok()
+        .is_some_and(|cache| cache.contains_key(dir))
+        && PARSED_TASKS
+            .read()
+            .ok()
+            .is_some_and(|cache| !cache.is_empty())
+}
+
 pub(super) fn cloud_records_for_read(
     dir: &Path,
     lane: &GitTaskLane,
@@ -602,6 +613,13 @@ pub(super) fn cloud_records_for_read(
     filter: &TaskFilter,
 ) -> Result<Vec<TaskRecord>> {
     refresh_cloud_lane(dir, key, false);
+    // a daemon already holds the directory listing and parsed task summaries in memory; non-terminal reads skip both the sqlite index and every unchanged terminal file on disk.
+    if !filter.include_terminal
+        && filter.status.is_none_or(|status| !status.is_terminal())
+        && has_warm_task_cache(dir)
+    {
+        return scan_complete_matching(dir, project, filter);
+    }
     // a one-shot command parses no cache file twice only through the index: a cloud lane holds tens of thousands of files and a cold full scan outlasted finish's lane-read bound.
     let mut records = indexed_read(
         lane,
@@ -710,13 +728,16 @@ pub(super) fn reconcile_stale_cloud_cache_with(
     seen: &std::collections::HashSet<String>,
     mut fetch: impl FnMut(&str) -> Result<Option<crate::fleet::FleetTask>>,
 ) -> Result<()> {
-    let open_filter = TaskFilter {
-        include_terminal: false,
-        bodies: false,
-        ..TaskFilter::everything()
-    };
-    let open = match git_lane(dir) {
-        Some(lane) => indexed_read(
+    let warm_in_memory = listing_cache()
+        .lock()
+        .is_ok_and(|cache| cache.contains_key(dir));
+    let open_ids: Vec<String> = if let Some(lane) = git_lane(dir).filter(|_| !warm_in_memory) {
+        let open_filter = TaskFilter {
+            include_terminal: false,
+            bodies: false,
+            ..TaskFilter::everything()
+        };
+        indexed_read(
             &lane,
             "cloud",
             &open_filter,
@@ -729,29 +750,37 @@ pub(super) fn reconcile_stale_cloud_cache_with(
                 };
                 Ok((scan_complete_matching(dir, None, &everything)?, false))
             },
-        )?,
-        None => scan_complete_matching(dir, None, &open_filter)?,
+        )?
+        .into_iter()
+        .map(|record| record.id)
+        .collect()
+    } else {
+        scan_files_listed_cached(dir, true, &Cell::new(false))?
+            .into_iter()
+            .filter(|(_, _, cached)| !cached.status().is_terminal())
+            .map(|(_, _, cached)| cached.id().to_string())
+            .collect()
     };
-    for record in open {
-        if seen.contains(&record.id) {
+    for id in open_ids {
+        if seen.contains(&id) {
             continue;
         }
-        let path = paths::task_record_path(dir, &record.id)?;
+        let path = paths::task_record_path(dir, &id)?;
         if cached_cloud_version(&path)?.is_none() {
             continue;
         }
-        match fetch(&record.id)? {
+        match fetch(&id)? {
             Some(task) if task.project == key => {
                 cache_cloud_fleet_task(dir, &task)?;
             }
             Some(task) => {
-                evict_cloud_cache_record(dir, &record.id, Some(task.version), None)?;
+                evict_cloud_cache_record(dir, &id, Some(task.version), None)?;
                 if let Ok(Some(home)) = configured_cloud_lane(&task.project) {
                     let _ = cache_cloud_fleet_task(&home, &task);
                 }
             }
             None => {
-                evict_cloud_cache_record(dir, &record.id, None, Some(started))?;
+                evict_cloud_cache_record(dir, &id, None, Some(started))?;
             }
         }
     }
@@ -1291,6 +1320,7 @@ pub(super) struct TerminalTaskSummary {
     pub(super) labels: Box<[Box<str>]>,
     pub(super) sessions: Box<[Box<str>]>,
     pub(super) claim_history_holders: Box<[Box<str>]>,
+    pub(super) blockers: Box<[Box<str>]>,
 }
 
 impl TerminalTaskSummary {
@@ -1319,6 +1349,11 @@ impl TerminalTaskSummary {
             labels: record.labels.iter().map(|s| s.as_str().into()).collect(),
             sessions: record.sessions.iter().map(|s| s.as_str().into()).collect(),
             claim_history_holders: holders.into_boxed_slice(),
+            blockers: record
+                .blockers()
+                .into_iter()
+                .map(String::into_boxed_str)
+                .collect(),
         }
     }
 }
@@ -1384,6 +1419,13 @@ impl CachedTask {
         match self {
             Self::Full(r) => r.extra.contains_key("slots"),
             Self::Terminal(s) => s.has_slot_rule,
+        }
+    }
+
+    pub(super) fn blockers(&self) -> Vec<String> {
+        match self {
+            Self::Full(r) => r.blockers(),
+            Self::Terminal(s) => s.blockers.iter().map(|b| b.to_string()).collect(),
         }
     }
 

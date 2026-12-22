@@ -1092,9 +1092,8 @@ pub(crate) fn active_ownership_for_session(
     let census_started = std::time::Instant::now();
     let global = global_tasks_dir()?;
     let mut covered = vec![global.clone()];
-    let mut owned: Vec<_> = scan_complete(&global, None)?
+    let mut owned: Vec<_> = scan_complete_matching(&global, None, &filter)?
         .into_iter()
-        .filter(|record| filter.keep(record))
         .map(|record| (global.clone(), record))
         .collect();
     let global_ms = census_started.elapsed().as_millis();
@@ -1134,10 +1133,7 @@ pub(crate) fn active_ownership_for_session(
                         }
                         records
                     } else {
-                        scan_complete(dir, None)?
-                            .into_iter()
-                            .filter(|record| filter.keep(record))
-                            .collect()
+                        scan_complete_matching(dir, None, filter)?
                     };
                     let timing = format!(
                         "{}={}",
@@ -2013,6 +2009,19 @@ impl MirrorEntry {
         self.task.has_slot_rule()
     }
 
+    pub(crate) fn blockers(&self) -> Vec<String> {
+        self.task.blockers()
+    }
+
+    pub(crate) fn from_record(record: Arc<TaskRecord>, project: Option<Arc<str>>) -> Self {
+        Self {
+            path: PathBuf::new(),
+            fingerprint: None,
+            project,
+            task: CachedTask::Full(record),
+        }
+    }
+
     pub(crate) fn is_cloud_authority(&self) -> bool {
         self.task.is_cloud_authority(self.project.as_deref())
     }
@@ -2060,6 +2069,22 @@ impl MirrorEntry {
         }
         Ok(record)
     }
+}
+
+/// Scans `dir` into compact `MirrorEntry` records (full for open tasks, compact
+/// summaries for terminal tasks), reusing `PARSED_TASKS` without re-reading or
+/// re-parsing unchanged closed task files.
+pub(crate) fn scan_complete_entries(dir: &Path, project: Option<&str>) -> Result<Vec<MirrorEntry>> {
+    let project_arc: Option<Arc<str>> = project.map(Arc::from);
+    Ok(scan_files_listed_cached(dir, true, &Cell::new(false))?
+        .into_iter()
+        .map(|(path, fingerprint, task)| MirrorEntry {
+            path,
+            fingerprint,
+            project: project_arc.clone(),
+            task,
+        })
+        .collect())
 }
 
 /// scans `dir` and auto-releases claims the lease no longer covers, writing reverted files back; returns the reconciled entry set (full records for open tasks, compact summaries for terminal tasks) which the daemon projects to Zero.

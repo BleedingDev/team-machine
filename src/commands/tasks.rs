@@ -797,19 +797,19 @@ fn list_reads(cwd: &Path, all_projects: bool, global: bool) -> Result<Vec<ListRe
 }
 
 struct DependencyLane {
-    records: Vec<std::sync::Arc<TaskRecord>>,
+    records: Vec<tasks::MirrorEntry>,
     project: Option<String>,
     by_id: std::collections::HashMap<String, Vec<usize>>,
     reverse: std::collections::HashMap<String, Vec<usize>>,
 }
 
 impl DependencyLane {
-    fn new(records: Vec<std::sync::Arc<TaskRecord>>, project: Option<String>) -> Self {
+    fn new(records: Vec<tasks::MirrorEntry>, project: Option<String>) -> Self {
         let mut by_id = std::collections::HashMap::<String, Vec<usize>>::new();
         let mut reverse = std::collections::HashMap::<String, Vec<usize>>::new();
-        for (index, record) in records.iter().enumerate() {
-            by_id.entry(record.id.clone()).or_default().push(index);
-            for blocker in record.blockers() {
+        for (index, entry) in records.iter().enumerate() {
+            by_id.entry(entry.id().to_string()).or_default().push(index);
+            for blocker in entry.blockers() {
                 reverse.entry(blocker).or_default().push(index);
             }
         }
@@ -829,27 +829,24 @@ impl ListRead {
     ) -> Result<(PathBuf, std::sync::Arc<DependencyLane>)> {
         type Snapshot = Option<(tasks::DependencyLaneStamp, std::sync::Arc<DependencyLane>)>;
         type Cache = std::collections::HashMap<
-            (u8, PathBuf, String),
+            (PathBuf, Option<String>),
             std::sync::Arc<std::sync::Mutex<Snapshot>>,
         >;
         static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-        // keyed by the lane, not the caller's directory: every worktree of a project shares one snapshot.
-        let (key, dir, git_root) = match self {
+        // keyed by `(dir, project)` so `Current` and `Other` share one snapshot per repo lane.
+        let (dir, project, git_root) = match self {
             ListRead::Current(cwd, project) => {
                 let (dir, git) = tasks::project_read_dir(cwd);
-                (
-                    (0, dir.clone(), project.clone()),
-                    dir,
-                    git.then_some(cwd.as_path()),
-                )
+                (dir, Some(project.clone()), git.then_some(cwd.as_path()))
             }
             ListRead::Other(dir, project) => (
-                (1, dir.clone(), project.project_id.clone()),
                 dir.clone(),
+                Some(project.project_id.clone()),
                 project.git_root.as_deref().map(Path::new),
             ),
-            ListRead::Global(dir) => ((2, dir.clone(), String::new()), dir.clone(), None),
+            ListRead::Global(dir) => (dir.clone(), None, None),
         };
+        let key = (dir.clone(), project.clone());
         let slot = {
             let mut cache = CACHE
                 .get_or_init(Default::default)
@@ -867,21 +864,26 @@ impl ListRead {
         {
             return Ok((dir, snapshot.clone()));
         }
-        let project = match self {
-            ListRead::Current(_, project) => Some(project.clone()),
-            ListRead::Other(_, project) => Some(project.project_id.clone()),
-            ListRead::Global(_) => None,
-        };
+        let project_arc: Option<std::sync::Arc<str>> = project.as_deref().map(std::sync::Arc::from);
         let (actual_dir, records) = if stamp
             .as_ref()
             .is_some_and(tasks::DependencyLaneStamp::reads_cloud_cache)
             || git_root.is_none()
         {
-            let records = tasks::scan_complete_shared(&dir, filter)?;
+            let records = tasks::scan_complete_entries(&dir, project.as_deref())?;
             (dir, records)
         } else {
             let (dir, records) = self.records(filter)?;
-            (dir, records.into_iter().map(std::sync::Arc::new).collect())
+            let records = records
+                .into_iter()
+                .map(|record| {
+                    tasks::MirrorEntry::from_record(
+                        std::sync::Arc::new(record),
+                        project_arc.clone(),
+                    )
+                })
+                .collect();
+            (dir, records)
         };
         let snapshot = std::sync::Arc::new(DependencyLane::new(records, project));
         *cached = stamp.map(|stamp| (stamp, snapshot.clone()));
@@ -930,7 +932,7 @@ fn select_task_dependencies(
     wanted.insert(record.id.clone());
     for lane in lanes {
         if let Some(indices) = lane.reverse.get(&record.id) {
-            wanted.extend(indices.iter().map(|&i| lane.records[i].id.clone()));
+            wanted.extend(indices.iter().map(|&i| lane.records[i].id().to_string()));
         }
     }
     let mut status_inputs = wanted.clone();
@@ -952,12 +954,14 @@ fn select_task_dependencies(
             .copied()
             .collect();
         indices.sort_unstable();
-        records.extend(indices.into_iter().map(|i| {
-            let mut record = TaskRecord::clone(&lane.records[i]);
+        indices.dedup();
+        records.extend(indices.into_iter().filter_map(|i| {
+            let mut record = std::sync::Arc::unwrap_or_clone(lane.records[i].materialize().ok()?);
+            record.body.clear();
             if lane.project.is_some() {
                 record.project.clone_from(&lane.project);
             }
-            record
+            Some(record)
         }));
     }
     let mut records = tasks::merge_copies(records);
@@ -3277,5 +3281,55 @@ mod tests {
         assert_eq!(membership.get(&abbrev), Some(&Some(true)));
         assert_eq!(membership.get(&first_sha), Some(&Some(false)));
         assert_eq!(membership.get(&missing), Some(&None));
+    }
+
+    #[test]
+    fn dependency_lane_keeps_terminal_summaries_compact_and_resolves_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |id: &str, yaml: &str| {
+            std::fs::write(
+                root.join(format!("{id}.md")),
+                format!("---\n{yaml}\n---\nbody\n"),
+            )
+            .unwrap();
+        };
+        write(
+            "t-done-blocker",
+            "id: t-done-blocker\ntitle: Done blocker\nstatus: done",
+        );
+        write(
+            "t-target",
+            "id: t-target\ntitle: Target\nstatus: open\nfield_marks:\n  'blocker_added:t-done-blocker': 1",
+        );
+        write(
+            "t-done-blocked",
+            "id: t-done-blocked\ntitle: Done blocked\nstatus: done\nfield_marks:\n  'blocker_added:t-target': 1",
+        );
+        write(
+            "t-unrelated-done",
+            "id: t-unrelated-done\ntitle: Unrelated\nstatus: done",
+        );
+
+        let entries = crate::tasks::scan_complete_entries(root, Some("p-test")).unwrap();
+        assert_eq!(entries.len(), 4);
+        // terminal tasks stay compact (as_full() == None), never pinning full TaskRecords
+        assert!(
+            entries
+                .iter()
+                .filter(|e| e.status().is_terminal())
+                .all(|e| e.as_full().is_none())
+        );
+
+        let lane = std::sync::Arc::new(super::DependencyLane::new(entries, Some("p-test".into())));
+        let target = crate::tasks::load_record(root, "t-target").unwrap();
+        let deps = super::select_task_dependencies(&[lane], &target);
+        let ids: std::collections::BTreeSet<&str> = deps.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains("t-done-blocker"));
+        assert!(ids.contains("t-target"));
+        assert!(ids.contains("t-done-blocked"));
+        assert!(!ids.contains("t-unrelated-done"));
+        assert!(deps.iter().all(|r| r.body.is_empty()));
+        assert!(deps.iter().all(|r| r.project.as_deref() == Some("p-test")));
     }
 }

@@ -141,6 +141,14 @@ private actor FluidSpeechEngine {
 
   func isLoaded(_ id: String) -> Bool { ready(id) != nil }
 
+  // checking the files costs tens of milliseconds, so it runs here instead of on the main
+  // thread, and only until the model is loaded.
+  func isDownloaded(_ id: String) -> Bool {
+    if ready(id) != nil || loading?.model == id { return true }
+    guard let version = try? asrVersion(id) else { return false }
+    return AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
+  }
+
   private func ready(_ id: String) -> AsrManager? {
     if let loaded, loaded.model == id { return loaded.manager }
     if let interim, interim.model == id { return interim.manager }
@@ -159,8 +167,7 @@ private actor FluidSpeechEngine {
 
   private func load(_ id: String) throws {
     let version = try asrVersion(id)
-    guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
-    else { throw FluidSpeechError.notDownloaded }
+    guard isDownloaded(id) else { throw FluidSpeechError.notDownloaded }
     loadError = nil
     loading?.task.cancel()
     loading = (id, Task(priority: .userInitiated) {
@@ -393,9 +400,8 @@ private final class AudioCapture: @unchecked Sendable {
     (try? ensureSupported(id)) != nil
   }
 
-  func isModelReady(_ id: String) -> Bool {
-    guard let version = try? asrVersion(id) else { return false }
-    return AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
+  func isModelReady(_ id: String) async throws -> Bool {
+    await engine.isDownloaded(id)
   }
 
   func downloadModel(_ id: String) async throws {
@@ -429,7 +435,7 @@ private final class AudioCapture: @unchecked Sendable {
     starting = true
     defer { starting = false }
     guard await AVAudioApplication.requestRecordPermission() else { throw FluidSpeechError.permissionDenied }
-    guard isModelReady(id) else { throw FluidSpeechError.notDownloaded }
+    guard await engine.isDownloaded(id) else { throw FluidSpeechError.notDownloaded }
     await engine.reset()
     try await capture.start(sampleBuffer)
     recordingModel = id
