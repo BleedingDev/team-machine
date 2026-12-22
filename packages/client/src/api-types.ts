@@ -5861,7 +5861,7 @@ export interface components {
             downloaded_model: boolean;
         };
         /**
-         * @description Resource windows on a machine (plans/fleet-policy.md §3), carried in its
+         * @description Resource windows on a machine (docs/placement.md), carried in its
          *     load sample so placement and fleet status see them. Absent means unknown
          *     (an older binary), never "no windows held".
          */

@@ -623,7 +623,7 @@ impl PlacementSettings {
     }
 }
 
-/// Per-machine policy (plans/fleet-policy.md), keyed by machine label or id.
+/// Per-machine policy (docs/placement.md), keyed by machine label or id.
 /// The reserved key `defaults` fills every field a machine leaves unset.
 pub type MachinesSettings = BTreeMap<String, MachinePolicyOverride>;
 
@@ -1601,7 +1601,7 @@ impl Default for LoadGovernorSettings {
     }
 }
 
-/// Resource window policy (plans/fleet-policy.md §3): the quiet bound, the
+/// Resource window policy (docs/placement.md): the quiet bound, the
 /// idle-heavy lending preference, and the generic dispatcher path mac work
 /// routes through. Portable work goes to automatic execution (`execution`).
 /// Empty is neutral: no dispatcher means no forced routing, and the bounds

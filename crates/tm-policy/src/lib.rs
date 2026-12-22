@@ -182,7 +182,7 @@ pub struct HeavyCommandsPolicy {
     /// block a heavy command (other than a simulator claim or boot, which
     /// `scripts/sim-claim.sh` admits) unless it runs through
     /// `tm window run heavy`, so every agent's heavy work takes a window
-    /// (plans/fleet-policy.md §3).
+    /// (docs/placement.md).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_window: bool,
 }

@@ -1053,7 +1053,7 @@ pub enum MachineRequest {
     SetLabel { label: String },
     /// choose the permanent compact-session prefix before the first session.
     SetSessionPrefix { prefix: String },
-    /// Print resolved machine policy (plans/fleet-policy.md).
+    /// Print resolved machine policy (docs/placement.md).
     Policy {
         machine: Option<String>,
         all: bool,
@@ -1749,7 +1749,7 @@ enum Command {
     #[command(
         hide = true,
         about = "Run a command in a heavy or quiet resource window granted from machine policy, or list windows",
-        long_about = "Run a command in a resource window granted from machine policy (plans/fleet-policy.md).\n\n\
+        long_about = "Run a command in a resource window granted from machine policy (docs/placement.md).\n\n\
                       `tm window run heavy -- <command>` runs admitted heavy work in one of this machine's \
                       `machines.<m>.heavy_windows` slots. A heavy window without `--timeout` never queues: a refused heavy admission \
                       exits 75 at once unless `--wait` or `--service` holds it, and `--local` keeps that on this host. `tm window run quiet -- <command>` is exclusive: \

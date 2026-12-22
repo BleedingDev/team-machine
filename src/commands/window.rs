@@ -1,5 +1,5 @@
 //! `tm window run|status`: resource windows granted from machine policy
-//! (plans/fleet-policy.md §3, `crate::windows`).
+//! (docs/placement.md, `crate::windows`).
 
 use std::collections::HashMap;
 use std::os::unix::process::{CommandExt, ExitStatusExt};

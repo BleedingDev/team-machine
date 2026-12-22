@@ -1,4 +1,4 @@
-//! per-machine resource windows (plans/fleet-policy.md §3) granted from policy, so no agent asks a person for a build slot or a quiet measurement.
+//! per-machine resource windows (docs/placement.md) granted from policy, so no agent asks a person for a build slot or a quiet measurement.
 //!
 //! `heavy` admits by requested cores (`heavy_windows = 0` disables it) and refuses while the machine is under its CPU floor or cannot fit the cores beside all consumers and reservations. a held heavy job idle for [`IDLE_HEAVY_LEND_MS`] lends its slot to heavy and quiet waiters, still subject to the CPU, disk and memory floors; idle streaks live in the gate state, sampled by every admission check. `quiet` is exclusive once granted, and a waiting quiet request drains later heavy work; later quiet requests wait behind queued heavy work, except one bounded quiet run may pass a queue whose earlier heavy requests lack memory. quiet holds end when the command exits or its max duration passes. on Macs with quiet simulator isolation, quiet also drains simulator claims and shuts down idle foreign claimed devices unless a window on this host owns the claim.
 //!

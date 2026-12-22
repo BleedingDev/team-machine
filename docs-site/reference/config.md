@@ -214,7 +214,7 @@ Placement, windows, disk floors, execution targets, machine overrides and the en
 | `session` | object | Fields: `finish_grace_ms`, `finish_backstop_idle_ms`, `finish_notify_retry_ms`, `restart_death_window_ms` |
 | `tasks` | object | Task storage authority. New lanes use machine-local files by default. |
 | `terminal` | object | Fields: `history_page_kb`, `scrollback_mb`, `pty_log_max_mb` |
-| `windows` | object | Resource window policy (plans/fleet-policy.md §3): the quiet bound, the idle-heavy lending preference, and the generic dispatcher path mac work routes through. Portable work goes to automatic execution (`execution`). Empty is neutral: no dispatcher means no forced routing, and the bounds below are the minute-scale admission limits, not owner checkout paths. The dispatcher path resolves against HOME when relative. |
+| `windows` | object | Resource window policy (docs/placement.md): the quiet bound, the idle-heavy lending preference, and the generic dispatcher path mac work routes through. Portable work goes to automatic execution (`execution`). Empty is neutral: no dispatcher means no forced routing, and the bounds below are the minute-scale admission limits, not owner checkout paths. The dispatcher path resolves against HOME when relative. |
 | `worktree` | object | Fields: `fetch_timeout_secs`, `git_timeout_secs`, `setup_timeout_secs`, `lock_timeout_secs`, `share_budget_secs`, and 8 more |
 
 #### `accounts`
@@ -384,7 +384,7 @@ Task storage authority. New lanes use machine-local files by default.
 
 #### `windows`
 
-Resource window policy (plans/fleet-policy.md §3): the quiet bound, the idle-heavy lending preference, and the generic dispatcher path mac work routes through. Portable work goes to automatic execution (`execution`). Empty is neutral: no dispatcher means no forced routing, and the bounds below are the minute-scale admission limits, not owner checkout paths. The dispatcher path resolves against HOME when relative.
+Resource window policy (docs/placement.md): the quiet bound, the idle-heavy lending preference, and the generic dispatcher path mac work routes through. Portable work goes to automatic execution (`execution`). Empty is neutral: no dispatcher means no forced routing, and the bounds below are the minute-scale admission limits, not owner checkout paths. The dispatcher path resolves against HOME when relative.
 
 | Key | Type | Notes |
 | --- | --- | --- |

@@ -1632,7 +1632,7 @@
       ]
     },
     "WindowsSettings": {
-      "description": "Resource window policy (plans/fleet-policy.md §3): the quiet bound, the\nidle-heavy lending preference, and the generic dispatcher path mac work\nroutes through. Portable work goes to automatic execution (`execution`).\nEmpty is neutral: no dispatcher means no forced routing, and the bounds\nbelow are the minute-scale admission limits, not owner checkout paths. The\ndispatcher path resolves against HOME when relative.",
+      "description": "Resource window policy (docs/placement.md): the quiet bound, the\nidle-heavy lending preference, and the generic dispatcher path mac work\nroutes through. Portable work goes to automatic execution (`execution`).\nEmpty is neutral: no dispatcher means no forced routing, and the bounds\nbelow are the minute-scale admission limits, not owner checkout paths. The\ndispatcher path resolves against HOME when relative.",
       "type": "object",
       "properties": {
         "quiet_max_ms": {
@@ -4440,7 +4440,7 @@
           "default": []
         },
         "require_window": {
-          "description": "block a heavy command (other than a simulator claim or boot, which\n`scripts/sim-claim.sh` admits) unless it runs through\n`tm window run heavy`, so every agent's heavy work takes a window\n(plans/fleet-policy.md §3).",
+          "description": "block a heavy command (other than a simulator claim or boot, which\n`scripts/sim-claim.sh` admits) unless it runs through\n`tm window run heavy`, so every agent's heavy work takes a window\n(docs/placement.md).",
           "type": "boolean"
         }
       }
