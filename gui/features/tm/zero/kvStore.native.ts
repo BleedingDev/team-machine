@@ -28,11 +28,15 @@ class OneSQLiteDatabase implements SQLiteDatabase {
 
   async prepare(sql: string) {
     const statement = await (await this.open()).prepare(sql)
-    return {
+    const prepared = {
       async exec(params: (string | null)[]) {
-        await statement.run(params)
+        await statement.run(...params)
       },
-      all: (params: (string | null)[]) => statement.values(params),
+      all: async (params: (string | null)[]) => statement.values(...params),
+    }
+    if (!('iterateValues' in statement)) return prepared
+    return {
+      ...prepared,
       iterate: (params: (string | null)[]) => statement.iterateValues(params),
       batch: (rows: string[][]) => statement.runBatch(rows),
     }

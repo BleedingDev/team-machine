@@ -8,12 +8,7 @@ import {
 import type { ReadonlyJSONValue } from 'limesync/zero'
 import type { TeamMachineLocalSchema } from './localSchema'
 import { teamMachineLocalQuery } from './localSchema'
-import {
-  openSQLiteDatabaseAsync,
-  openSQLiteDatabaseSync,
-  sqliteDirectory,
-  sqlitePathSync,
-} from './sqliteStorage.native'
+import { openSQLiteDatabaseAsync, sqliteDirectory } from './sqliteStorage.native'
 
 const LOCAL_STORAGE_KEY = 'team-machine'
 const LOCAL_DB_FILENAME = 'team-machine-local.db'
@@ -146,20 +141,8 @@ export function deleteNativeUiStateRowsSync(): void {
   })
 }
 
-type OpenedLegacyDb = {
-  exec(sql: string): Promise<void> | void
-  prepare(sql: string):
-    | Promise<{ all(...args: unknown[]): Promise<unknown[]> | unknown[]; finalize(): Promise<void> | void }>
-    | { all(...args: unknown[]): unknown[]; finalize(): void }
-  close(): Promise<void> | void
-}
-
-async function openLegacySQLiteDatabase(filename: string): Promise<OpenedLegacyDb> {
-  const db: OpenedLegacyDb =
-    One.platform === 'ios'
-      ? ((await openSQLiteDatabaseAsync(filename)) as unknown as OpenedLegacyDb)
-      : (await One.FileSystem.makeDirectory(sqliteDirectory().uri),
-        openSQLiteDatabaseSync(sqlitePathSync(filename)))
+async function openLegacySQLiteDatabase(filename: string) {
+  const db = await openSQLiteDatabaseAsync(filename)
   try {
     await db.exec('PRAGMA busy_timeout = 5000')
     return db
@@ -180,7 +163,7 @@ async function readLegacySQLiteRows(
   try {
     const stmt = await db.prepare(sql)
     try {
-      const rows = await (stmt.all as () => Promise<unknown[]> | unknown[])()
+      const rows = await stmt.all()
       return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : []
     } finally {
       await stmt.finalize()
