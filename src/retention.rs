@@ -1401,6 +1401,7 @@ fn apply_plan(plan: &RetentionPlan, yield_to_quiet: bool) -> Result<bool> {
                 fs::remove_file(&log.path)
                     .with_context(|| format!("remove {}", log.path.display()))?;
             }
+            remove_session_log_helpers(&events_path, &victim.session_id);
             let record = session::load_record(&victim.session_id)?;
             with_inventory(|db| {
                 db.execute(
@@ -1412,6 +1413,42 @@ fn apply_plan(plan: &RetentionPlan, yield_to_quiet: bool) -> Result<bool> {
         }
     }
     retention_outcome(&errors, true)
+}
+
+const SESSION_LOG_HELPER_SUFFIXES: &[&str] = &[
+    ".events.delivery-receipts",
+    ".events.cleanup.log",
+    ".events.timeline-cursor.json",
+    ".events.causes.lock",
+    ".events.causes.json",
+    ".events.recent-sends",
+    ".events.budget-notified.json",
+    ".artifact-sync.log",
+    ".codex-app-server.log",
+    ".stream.jsonl",
+    ".sidecar.log",
+    // remove the history lock last while the exclusive lock fd is still held.
+    ".events.history.lock",
+];
+
+fn remove_session_log_helpers(events_path: &Path, session_id: &str) {
+    let Some(dir) = events_path.parent() else {
+        return;
+    };
+    for suffix in SESSION_LOG_HELPER_SUFFIXES {
+        let helper = dir.join(format!("{session_id}{suffix}"));
+        match fs::remove_file(&helper) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::debug!(
+                    path = %helper.display(),
+                    %error,
+                    "failed to remove session log helper"
+                );
+            }
+        }
+    }
 }
 
 fn retention_outcome(errors: &[String], completed: bool) -> Result<bool> {
@@ -1742,6 +1779,16 @@ esac
                 }
                 let run = events.with_file_name(format!("{id}.run.log"));
                 fs::write(&run, b"runner output").unwrap();
+                for suffix in [
+                    ".events.delivery-receipts",
+                    ".events.cleanup.log",
+                    ".events.timeline-cursor.json",
+                    ".events.causes.lock",
+                    ".events.causes.json",
+                    ".artifact-sync.log",
+                ] {
+                    fs::write(events.with_file_name(format!("{id}{suffix}")), b"helper").unwrap();
+                }
                 for path in [&events, &run] {
                     fs::File::open(path)
                         .unwrap()
@@ -1847,6 +1894,28 @@ esac
                         .exists(),
                     index != 0
                 );
+                for suffix in [
+                    ".events.delivery-receipts",
+                    ".events.cleanup.log",
+                    ".events.timeline-cursor.json",
+                    ".events.causes.lock",
+                    ".events.causes.json",
+                    ".events.history.lock",
+                    ".artifact-sync.log",
+                ] {
+                    if suffix == ".events.history.lock" && index != 0 {
+                        continue;
+                    }
+                    assert_eq!(
+                        record
+                            .events_path
+                            .with_file_name(format!("{}{suffix}", record.id))
+                            .exists(),
+                        index != 0,
+                        "helper {suffix} for {}",
+                        record.id
+                    );
+                }
             }
             let narrowed = records.last().unwrap();
             assert!(narrowed.pty_log_path.exists());

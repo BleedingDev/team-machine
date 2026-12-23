@@ -292,7 +292,7 @@ pub(super) fn lane_sync_turn(dir: &Path) -> Result<Option<TaskFileLock>> {
 }
 
 pub(super) const NOTES_SYNC_MARKER: &str = ".notes-sync-stamp";
-pub(super) const NOTES_SYNC_INTERVAL: Duration = Duration::from_secs(60);
+pub(super) const NOTES_SYNC_INTERVAL: Duration = Duration::from_secs(300);
 pub(super) const NOTES_READ_ONLY_MARKER: &str = ".notes-push-read-only";
 pub(super) const NOTES_READ_ONLY_RETRY: Duration = Duration::from_secs(10 * 60);
 

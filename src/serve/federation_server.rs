@@ -1289,8 +1289,10 @@ async fn token_rotation_loop(state: AppState, peer: Arc<PeerFanout>) {
         .map_or(federation::MAX_PEER_TOKEN_AGE_MS, |age| {
             age.get().min(federation::MAX_PEER_TOKEN_AGE_MS)
         });
-    // poll often so short test windows fire promptly; decision gates on token_is_stale
-    let mut interval = time::interval(Duration::from_secs(2));
+    // scale poll cadence with the rotation window (bounded to [2s, 60s]) so short test
+    // windows fire promptly without hammering disk + spawn_blocking every 2s per peer.
+    let poll_ms = (rotate_after_ms / 10).clamp(2_000, 60_000);
+    let mut interval = time::interval(Duration::from_millis(poll_ms));
     interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
@@ -1302,20 +1304,19 @@ async fn token_rotation_loop(state: AppState, peer: Arc<PeerFanout>) {
             return;
         }
         let machine_id = peer.machine_id.clone();
-        let new_token = federation::random_hex(32);
-        let token_for_disk = new_token.clone();
-        let rotated = tokio::task::spawn_blocking(move || -> Result<Option<bool>> {
+        let rotated = tokio::task::spawn_blocking(move || -> Result<Option<Option<String>>> {
             match PeerRecord::stored_token_is_stale(&machine_id, events::now_ms(), rotate_after_ms)?
             {
                 None => return Ok(None),
-                Some(false) => return Ok(Some(false)),
+                Some(false) => return Ok(Some(None)),
                 Some(true) => {}
             }
             let Some(mut record) = PeerRecord::load(&machine_id)? else {
                 return Ok(None);
             };
-            record.rotate_token(&token_for_disk)?;
-            Ok(Some(true))
+            let new_token = federation::random_hex(32);
+            record.rotate_token(&new_token)?;
+            Ok(Some(Some(new_token)))
         })
         .await;
         let rotated = match rotated {
@@ -1332,10 +1333,10 @@ async fn token_rotation_loop(state: AppState, peer: Arc<PeerFanout>) {
         let Some(rotated) = rotated else {
             return;
         };
-        if !rotated {
+        let Some(new_token) = rotated else {
             drop(peer_record_guard);
             continue;
-        }
+        };
         tracing::info!("federation: rotated bearer for peer {}", peer.machine_id);
         permit.send(FedServerMsg::Rotate { new_token });
         drop(peer_record_guard);

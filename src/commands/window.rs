@@ -811,10 +811,13 @@ fn run_in_window_terms(
                 let mut environment = local_heavy_environment(kind, local)?;
                 environment.insert("TM_WINDOW".into(), ancestor_kind.as_str().into());
                 if let Some(grant) = ancestor.filter(|grant| grant.kind == WindowKind::Heavy) {
-                    environment.insert("TM_EXEC_CPU_CORES".into(), grant.cores.to_string());
-                    if !caller_jobs() {
-                        environment.insert("JOBS".into(), grant.cores.to_string());
+                    let cores = grant.cores.to_string();
+                    for var in RUNTIME_THREAD_BUDGET_VARS {
+                        if !caller_budget_var(var) {
+                            environment.insert((*var).into(), cores.clone());
+                        }
                     }
+                    environment.insert("TM_EXEC_CPU_CORES".into(), cores);
                 }
                 return exec_in_place(command, &environment);
             }
@@ -2266,10 +2269,17 @@ fn mac_route(
     Ok(Ok(routed))
 }
 
-/// a JOBS equal to the inherited cpu budget came from that budget, not the caller.
-fn caller_jobs() -> bool {
-    std::env::var_os("JOBS")
-        .is_some_and(|jobs| Some(&jobs) != std::env::var_os("TM_EXEC_CPU_CORES").as_ref())
+const RUNTIME_THREAD_BUDGET_VARS: &[&str] = &[
+    "JOBS",
+    "GOMAXPROCS",
+    "RAYON_NUM_THREADS",
+    "TOKIO_WORKER_THREADS",
+];
+
+/// a budget variable equal to the inherited cpu budget came from that budget, not the caller.
+fn caller_budget_var(name: &str) -> bool {
+    std::env::var_os(name)
+        .is_some_and(|val| Some(&val) != std::env::var_os("TM_EXEC_CPU_CORES").as_ref())
 }
 
 /// an agent shell's scope holds a plain command to the shell's default budget;
@@ -2707,12 +2717,14 @@ fn run_command(
     });
     apply_window_env(&mut child, kind, data_dir, &environment);
     if kind == WindowKind::Heavy {
-        child.env("TM_EXEC_CPU_CORES", me.cores.to_string());
-        // builds that read only JOBS take the grant, as tm exec and mac admission export it;
-        // a caller that set its own JOBS keeps it
-        if !caller_jobs() {
-            child.env("JOBS", me.cores.to_string());
+        let cores = me.cores.to_string();
+        // builds and Go/Rust runtimes inherit the grant unless the caller set its own value
+        for var in RUNTIME_THREAD_BUDGET_VARS {
+            if !caller_budget_var(var) {
+                child.env(var, &cores);
+            }
         }
+        child.env("TM_EXEC_CPU_CORES", cores);
     }
     child.env("TM_WINDOW_GRANT", &me.id);
     if me.independent.is_some() {

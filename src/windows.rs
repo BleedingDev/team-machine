@@ -661,7 +661,9 @@ pub(crate) fn heavy_admission_counts(
     live_agents: u32,
 ) -> crate::machine::HeavyAdmissionCounts {
     let held_jobs = counted_heavy(&state.grants)
-        .filter(|grant| !grant.service && !grant.id.starts_with("maintenance-"))
+        .filter(|grant| {
+            !grant.service && !light_heavy(grant) && !grant.id.starts_with("maintenance-")
+        })
         .count();
     crate::machine::HeavyAdmissionCounts {
         live_agents,
@@ -3787,5 +3789,24 @@ mod tests {
             recorded.average.expect("cpu average").cores > 8.0,
             "reaped children CPU must keep average cores high"
         );
+    }
+
+    #[test]
+    fn heavy_admission_counts_ignore_narrow_and_resource_sized_grants() {
+        let wide = entry("wide-build", WindowKind::Heavy);
+        let mut narrow = entry("fleet-sampler", WindowKind::Heavy);
+        narrow.narrow = true;
+        let mut sized = entry("narrow-probe", WindowKind::Heavy);
+        sized.resource_sized = true;
+        let mut service = entry("dev-server", WindowKind::Heavy);
+        service.service = true;
+        let maint = entry("maintenance-sweep", WindowKind::Heavy);
+        let state = WindowState {
+            grants: vec![wide, narrow, sized, service, maint],
+            ..Default::default()
+        };
+        let counts = super::heavy_admission_counts(&state, 4);
+        assert_eq!(counts.held_jobs, 1);
+        assert_eq!(counts.live_agents, 4);
     }
 }

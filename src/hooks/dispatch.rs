@@ -133,6 +133,8 @@ impl Drop for SocketPath {
 const MAX_PARALLEL: usize = 8;
 const LIVE_LOG_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 const LIVE_LOG_WINDOW: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+#[cfg(not(target_os = "macos"))]
+const RECENT_SCOPE_WINDOW: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(PartialEq, Eq, Hash)]
 enum WatchPath {
@@ -214,8 +216,11 @@ async fn dispatch(
             }
             let _ = files_tx.try_send(());
         })?;
+    #[cfg(target_os = "macos")]
+    watcher.watch(&root, RecursiveMode::Recursive)?;
+    #[cfg(not(target_os = "macos"))]
     watch_scopes(&mut watcher, Some(&root), scope_dirs(&root)?)?;
-    let (mut tail, initial) = Tail::new(started_at, &root)?;
+    let (mut tail, initial) = Tail::new(started_at)?;
     let mut buffer = [0; 16 * 1024];
     let (queue, pending) = tokio::sync::mpsc::channel(128);
     let receive = async {
@@ -245,14 +250,19 @@ async fn dispatch(
                     let WatchBatch { rescan, changed } = std::mem::take(&mut *changes.lock().unwrap());
                     let mut paths = HashSet::new();
                     if rescan {
+                        #[cfg(not(target_os = "macos"))]
                         watch_scopes(&mut watcher, None, scope_dirs(&root)?)?;
-                        paths.extend(log_paths(&root)?);
+                        paths.extend(tail.live.iter().cloned());
+                        paths.extend(active_log_paths());
                     } else {
-                        let new_scopes = changed.iter().filter_map(|path| match path {
-                            WatchPath::LogsDir(dir) => dir.parent().map(Path::to_path_buf),
-                            WatchPath::Log(_) => None,
-                        });
-                        watch_scopes(&mut watcher, None, new_scopes.collect())?;
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let new_scopes = changed.iter().filter_map(|path| match path {
+                                WatchPath::LogsDir(dir) => dir.parent().map(Path::to_path_buf),
+                                WatchPath::Log(_) => None,
+                            });
+                            watch_scopes(&mut watcher, None, new_scopes.collect())?;
+                        }
                     }
                     for path in changed {
                         match path {
@@ -473,17 +483,28 @@ fn is_log(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".events.jsonl"))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn dir_is_recent(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified.elapsed().unwrap_or_default() <= RECENT_SCOPE_WINDOW)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn scope_dirs(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(std::fs::read_dir(root)?
         .flatten()
         .map(|scope| scope.path())
-        .filter(|scope| scope.is_dir())
+        .filter(|scope| {
+            scope.is_dir() && (dir_is_recent(scope) || dir_is_recent(&scope.join("logs")))
+        })
         .collect())
 }
 
-/// watches only what is read: the root for new scopes, each scope for a new
-/// logs dir, and each logs dir. a recursive watch costs one inotify watch per
+/// watches only what is read: the root for new scopes, each recent scope for a new
+/// logs dir, and each logs dir. a recursive watch on linux costs one inotify watch per
 /// directory under every scope's mailbox, artifacts and sessions.
+#[cfg(not(target_os = "macos"))]
 fn watch_scopes(
     watcher: &mut notify::RecommendedWatcher,
     root: Option<&Path>,
@@ -509,11 +530,19 @@ fn watch_scopes(
     Ok(())
 }
 
-fn log_paths(root: &Path) -> Result<Vec<PathBuf>> {
-    Ok(std::fs::read_dir(root)?
-        .flatten()
-        .flat_map(|scope| log_paths_in(scope.path().join("logs")))
-        .collect())
+/// reads event log paths only for sessions in `~/.team-machine/sessions` rather than
+/// walking `scopes/*/logs` (which can hold hundreds of thousands of archived logs).
+fn active_log_paths() -> Vec<PathBuf> {
+    crate::session::list_stored_live_records(crate::session::ScopeFilter {
+        scope: None,
+        all_scopes: true,
+        include_exited: true,
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .map(|record| record.events_path)
+    .filter(|path| is_log(path))
+    .collect()
 }
 
 fn log_paths_in(dir: PathBuf) -> impl Iterator<Item = PathBuf> {
@@ -533,12 +562,12 @@ struct Tail {
 }
 
 impl Tail {
-    fn new(started_at: u64, root: &Path) -> Result<(Self, Vec<PathBuf>)> {
+    fn new(started_at: u64) -> Result<(Self, Vec<PathBuf>)> {
         let mut offsets = HashMap::new();
         let mut live = HashSet::new();
         let mut fresh = Vec::new();
         let startup = std::time::UNIX_EPOCH + std::time::Duration::from_millis(started_at);
-        for log in log_paths(root)? {
+        for log in active_log_paths() {
             if let Ok(meta) = std::fs::metadata(&log) {
                 if let Ok(modified) = meta.modified()
                     && modified < startup

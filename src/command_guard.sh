@@ -98,7 +98,7 @@ if [ -z "$real" ]; then
 fi
 if [ -n "$simulator_work" ] && [ -n "${TM_SESSION:-}" ] && ! tm machine grant show >/dev/null; then
   if [ "$simulator_work" = record ]; then
-    exec tm run --here --window heavy --wait --wait-timeout 2m -- "$real" "$@"
+    exec tm run --here --window heavy --cores 2 --wait --wait-timeout 2m -- "$real" "$@"
   fi
   exec tm run --here --window heavy --wait --wait-timeout 2m --param profile=simulator-boot -- /bin/sh -c '
     real=$1; shift

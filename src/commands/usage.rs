@@ -76,16 +76,13 @@ enum DedupKey {
     },
 }
 
-#[derive(Serialize, Deserialize)]
 struct UsageRow {
     ts_ms: u64,
     provider_message_id: Option<String>,
-    #[serde(flatten)]
     usage: ModelUsage,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct SessionRows {
+struct SessionRows {
     id: String,
     started_at_ms: u64,
     label: String,
@@ -96,12 +93,6 @@ pub(crate) struct SessionRows {
     runner_group: Option<String>,
     runner_member: Option<String>,
     rows: Vec<UsageRow>,
-}
-
-impl SessionRows {
-    pub(crate) fn timestamps(&self) -> impl Iterator<Item = u64> + '_ {
-        self.rows.iter().map(|row| row.ts_ms)
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -133,7 +124,27 @@ pub(crate) struct FleetUsage {
     pub sessions: Vec<SessionTally>,
 }
 
-pub(crate) fn meter(sessions: &[SessionRows], cutoff_ms: u64) -> Vec<SessionTally> {
+/// this machine's tallies. rows stay here: a long window holds hundreds of megabytes of them.
+pub(crate) fn machine_sessions(cutoff_ms: u64) -> Result<Vec<SessionTally>> {
+    Ok(meter(&collect(cutoff_ms)?, cutoff_ms))
+}
+
+/// a session that moved left a copy of its log behind; the longer log includes the shorter one.
+pub(crate) fn merge_machines(tallies: Vec<SessionTally>) -> Vec<SessionTally> {
+    let size = |tally: Tally| tally.fresh_total() + tally.cached_input_tokens;
+    let mut sessions: BTreeMap<String, SessionTally> = BTreeMap::new();
+    for tally in tallies {
+        match sessions.get(&tally.session) {
+            Some(held) if size(held.tally) >= size(tally.tally) => {}
+            _ => {
+                sessions.insert(tally.session.clone(), tally);
+            }
+        }
+    }
+    sessions.into_values().collect()
+}
+
+fn meter(sessions: &[SessionRows], cutoff_ms: u64) -> Vec<SessionTally> {
     let mut sessions: Vec<_> = sessions.iter().collect();
     sessions.sort_by(|a, b| (a.started_at_ms, &a.id).cmp(&(b.started_at_ms, &b.id)));
     let mut seen: HashMap<DedupKey, (usize, ModelUsage)> = HashMap::new();
@@ -232,11 +243,7 @@ fn group(sessions: &[SessionTally], key: impl Fn(&SessionTally) -> String) -> Ve
     rows
 }
 
-fn read_rows(
-    path: &Path,
-    cutoff_ms: u64,
-    before_ms: Option<u64>,
-) -> Result<(Vec<UsageRow>, Option<String>)> {
+fn read_rows(path: &Path, cutoff_ms: u64) -> Result<(Vec<UsageRow>, Option<String>)> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -270,7 +277,7 @@ fn read_rows(
         if is_usage && value.get("type").and_then(Value::as_str) == Some("model_usage") {
             let field = |name: &str| value.get(name).and_then(Value::as_u64).unwrap_or(0);
             let ts_ms = field("ts_ms");
-            if ts_ms < cutoff_ms || before_ms.is_some_and(|end| ts_ms >= end) {
+            if ts_ms < cutoff_ms {
                 continue;
             }
             rows.push(UsageRow {
@@ -342,7 +349,7 @@ fn account_name(record: &SessionRecord) -> String {
     }
 }
 
-pub(crate) fn collect(cutoff_ms: u64, before_ms: Option<u64>) -> Result<Vec<SessionRows>> {
+fn collect(cutoff_ms: u64) -> Result<Vec<SessionRows>> {
     let lanes = session_lanes()?;
     let mut records = session::list_stored_live_records(ScopeFilter {
         scope: None,
@@ -364,7 +371,7 @@ pub(crate) fn collect(cutoff_ms: u64, before_ms: Option<u64>) -> Result<Vec<Sess
         if !seen.insert(record.id.clone()) {
             continue;
         }
-        let (rows, thread) = read_rows(&record.events_path, cutoff_ms, before_ms)?;
+        let (rows, thread) = read_rows(&record.events_path, cutoff_ms)?;
         if rows.is_empty() {
             continue;
         }
@@ -568,12 +575,13 @@ pub fn run(request: UsageRequest) -> Result<i32> {
     } = match client {
         Some(client) => client.get_json_with_timeout(
             &format!("/api/usage?cutoff_ms={cutoff_ms}"),
-            std::time::Duration::from_secs(120),
+            // the daemon runs one fleet scan at a time, so allow for a few ahead of this one.
+            OWNER_BUDGET * 5,
         )?,
         None => FleetUsage {
             machines: vec![crate::machine::Machine::load_or_init()?.current_label()],
             errors: Vec::new(),
-            sessions: meter(&collect(cutoff_ms, None)?, cutoff_ms),
+            sessions: machine_sessions(cutoff_ms)?,
         },
     };
     let complete = errors.is_empty();
