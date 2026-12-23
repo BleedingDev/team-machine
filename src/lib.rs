@@ -576,6 +576,7 @@ fn run() -> Result<i32> {
                     anyhow::bail!("tm send --stdin received an empty message");
                 }
             }
+            request.text = redaction::strip_typed("tm send", request.text);
             let local_machine = machine::Machine::load_or_init()?;
             let is_agent = authorization::current_session().is_some();
             let is_service = request

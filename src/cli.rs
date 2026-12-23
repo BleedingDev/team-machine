@@ -8296,7 +8296,7 @@ fn command_invocation(command: Command) -> Result<Invocation> {
                             }
                             None => append,
                         },
-                        note,
+                        note: note.map(|text| crate::redaction::strip_typed("tm task note", text)),
                         priority,
                         assignees,
                         unassign,

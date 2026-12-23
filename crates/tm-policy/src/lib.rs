@@ -6593,6 +6593,40 @@ fn script_dumps_env(script: &str) -> bool {
     })
 }
 
+// a traced shell prints its startup files as it reads them, and those export the machine's secrets.
+// zsh always reads .zshenv unless told not to; bash and sh read theirs only as a login or
+// interactive shell.
+fn shell_traces_startup(program: &str, args: &[String]) -> bool {
+    let (mut traced, mut reads_startup) = (false, program == "zsh");
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let option = match arg {
+            "--" => break,
+            "-o" => args.next().unwrap_or_default().replace('_', ""),
+            _ if arg.starts_with("--") => arg[2..].replace(['-', '_'], ""),
+            _ if arg.starts_with('-') && arg.len() > 1 => {
+                traced |= arg.contains(['x', 'v']);
+                match program {
+                    "zsh" => reads_startup &= !arg.contains('f'),
+                    _ => reads_startup |= arg.contains(['l', 'i']),
+                }
+                if arg.contains('c') {
+                    break;
+                }
+                continue;
+            }
+            _ => break,
+        };
+        match option.to_ascii_lowercase().as_str() {
+            "xtrace" | "verbose" => traced = true,
+            "norcs" => reads_startup = false,
+            "login" => reads_startup = true,
+            _ => {}
+        }
+    }
+    traced && reads_startup
+}
+
 fn segment_reads_env(segment: &ShellSegment) -> bool {
     let Some((_, start)) = skip_transparent_wrappers(segment) else {
         return false;
@@ -6605,6 +6639,11 @@ fn segment_reads_env(segment: &ShellSegment) -> bool {
         "env" => {
             !matches!(args, [flag] if matches!(flag.as_str(), "-i" | "--ignore-environment" | "--help" | "--version"))
         }
+        // given no name, these builtins print every variable; `-f` prints functions.
+        "set" => args.is_empty(),
+        "local" | "export" | "declare" | "typeset" | "readonly" => args
+            .iter()
+            .all(|arg| arg.starts_with('-') && !arg.contains(['f', 'F'])),
         "printenv" => {
             let mut first_name = 0;
             skip_leading_flags(args, &mut first_name);
@@ -6628,6 +6667,7 @@ fn segment_reads_env(segment: &ShellSegment) -> bool {
                 "-e" | "--eval" | "-p" | "--print" | "eval"
             ) && script_dumps_env(&pair[1])
         }),
+        name @ ("zsh" | "bash" | "sh") if shell_traces_startup(name, args) => true,
         "echo" | "printf" | "ls" | "stat" | "test" | "[" | "[[" => false,
         _ => args.iter().any(|arg| is_proc_environ(arg)),
     }
@@ -9176,6 +9216,13 @@ say = "pushing to main is guarded for one — get explicit user permission first
             "command /usr/bin/printenv -0",
             "env -u TERM # prints the rest",
             "printf '%s' \"$(env)\"",
+            "tm send s1 \"switch off beast2 (`tm session shell beast` or `local`) please\"",
+            "set | grep API",
+            "sh -c 'export -p'",
+            "zsh -x deploy.sh",
+            "zsh -o xtrace -c 'make'",
+            "ssh studio-64 'zsh -lxc make'",
+            "bash -lxc make",
             "cat <(cat .env)",
             "cat .env",
             "cat .env.example .env.local",
@@ -9215,6 +9262,11 @@ say = "pushing to main is guarded for one — get explicit user permission first
             "env -u NAME node app.js",
             "env -i",
             "printenv PATH",
+            "set -eu; export NAME=value; declare -f greet; declare -p PATH",
+            "zsh -f -x deploy.sh",
+            "zsh -lc 'set -x; make'",
+            "bash -x deploy.sh",
+            "tm send s1 --stdin <<'EOF'\nrun `local` or `set`\nEOF",
             "bun -e 'console.log(process.env.PATH, Object.keys(process.env))'",
             "node -e 'spawn(tool, { env: { ...process.env } })'",
             "test -f .env",

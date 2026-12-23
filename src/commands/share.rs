@@ -122,6 +122,7 @@ fn create(request: ShareCreate) -> Result<i32> {
         bail!("--message is empty; pass the text to share or omit -m");
     }
     if let Some(question) = question {
+        let question = crate::redaction::strip_typed("tm share", question);
         crate::commands::inbox::validate_new_question(&question)?;
         let mut payload = crate::inbox::InboxPayload::default();
         let mut session_id = None;

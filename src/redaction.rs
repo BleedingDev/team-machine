@@ -319,7 +319,7 @@ const PATTERNS: &[PatternSpec] = &[
     PatternSpec {
         // supports single/double/escaped quotes, `$'...'`, and adjacent shell quote fragments; bare KEY/PAT/DSN require uppercase
         kind: "shell-env-assignment",
-        regex: r#"(?i)(?P<keep>(?-u:\b)(?:[A-Z0-9_]*(?:API[_-]?KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|DATABASE[_-]?URL|REDIS[_-]?URL|WEBHOOK|CREDENTIALS?|COOKIE|BEARER)[A-Z0-9_]*|(?-i:(?:[A-Z0-9_]*_)?(?:KEY|PAT|DSN)(?:_[A-Z0-9_]*)?))=)(?P<value>(?:\$'(?:[^'\\\n]|\\{1,2}'|\\.)*'|'[^'\n]+'|"[^"\\\n,]+"|\\"[^"\\]+\\"|["']?(?:[^\s"'\\;&|)`]|\\{1,2}'){6,})(?:'[^'\n]*'|\\{1,2}'|"'"|[^\s"'\\;&|)`]+)*)"#,
+        regex: r#"(?i)(?P<keep>(?-u:\b)(?:[A-Z0-9_]*(?:API[_-]?KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|DATABASE[_-]?URL|REDIS[_-]?URL|WEBHOOK|CREDENTIALS?|COOKIE|BEARER|PASSPHRASE|MNEMONIC|SEED_PHRASE|WALLET|CERTIFICATE)[A-Z0-9_]*|(?-i:(?:[A-Z0-9_]*_)?(?:KEY|PAT|DSN)(?:_[A-Z0-9_]*)?))=)(?P<value>(?:\$'(?:[^'\\\n]|\\{1,2}'|\\.)*'|'[^'\n]+'|"[^"\\\n,]+"|\\"[^"\\]+\\"|["']?(?:[^\s"'\\;&|)`]|\\{1,2}'){6,})(?:'[^'\n]*'|\\{1,2}'|"'"|[^\s"'\\;&|)`]+)*)"#,
     },
 ];
 
@@ -346,6 +346,18 @@ fn compiled() -> &'static CompiledPatterns {
 
 pub fn redact(input: &str) -> String {
     redact_counted(input).0
+}
+
+/// a backtick or $() in a double-quoted argument can paste the sender's whole environment.
+pub(crate) fn strip_typed(command: &str, text: String) -> String {
+    let (clean, removed) = redact_counted(&text);
+    if removed == 0 {
+        return text;
+    }
+    eprintln!(
+        "{command}: removed {removed} secret value(s) from the text. If you did not type them, a backtick or $() in it ran as a command: pass the text in single quotes or a quoted heredoc."
+    );
+    clean
 }
 
 pub fn redact_counted(input: &str) -> (String, usize) {
